@@ -12,7 +12,9 @@ stock package.
   `versions.env`.
 - A host GPU with a working Vulkan driver (`vulkaninfo --summary` should list
   it). Mesa's drivers come in `mesa-vulkan-drivers`; NVIDIA needs its own
-  driver. Tested on Intel (i915/ANV).
+  driver. Tested on Intel (i915/ANV). Newer Mesa is faster: on an HD 630,
+  glmark2 scored 923 with Proxmox 9.1's Mesa 25.0.7 and 1010 with Mesa 26.2.4,
+  with identical Piglit results.
 - Guests: Linux with the in-kernel `vmwgfx` driver and Mesa's SVGA driver,
   which most distributions already include. Nothing is installed in the guest.
 
