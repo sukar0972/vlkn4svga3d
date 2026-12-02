@@ -13,6 +13,7 @@
 #include "qemu/units.h"
 #include "qemu/rcu.h"
 #include "qemu/main-loop.h"
+#include "qemu/timer.h"
 #include <poll.h>
 #include "vlkn-svga.h"
 #undef PCI_VENDOR_ID_VMWARE
@@ -45,7 +46,13 @@ struct VlknSvga {
     struct { int fd; uint32_t value; } fences[VLKN_SVGA_MAX_PENDING_FENCES];
     unsigned fence_head, fence_count;
     int watched_fd;
+    /* While the guest has fence interrupts unmasked, someone is waiting:
+     * re-raise ANY_FENCE periodically so a missed wakeup costs at most one
+     * period. vmwgfx treats the interrupt as "re-read FIFO_FENCE". */
+    QEMUTimer *fence_rearm;
 };
+
+#define VLKN_SVGA_FENCE_REARM_MS 20
 
 /* Callbacks run under the BQL. Only ordinary RAM is accessible: routing a
  * guest-supplied GMR through MMIO could reenter this device under core locks.
@@ -120,6 +127,14 @@ static void signal_fence(VlknSvga *s, uint32_t value)
 }
 
 static void fence_ready(void *opaque);
+
+static void fence_rearm(void *opaque)
+{
+    VlknSvga *s = opaque;
+    if (!(s->irq_mask & SVGA_IRQFLAG_ANY_FENCE)) return;
+    raise_irq(s, SVGA_IRQFLAG_ANY_FENCE);
+    timer_mod(s->fence_rearm, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + VLKN_SVGA_FENCE_REARM_MS);
+}
 
 static void watch_oldest_fence(VlknSvga *s)
 {
@@ -209,6 +224,8 @@ void vlkn_svga_set_async_fences(VlknSvga *s, bool enabled)
         enabled = false;
     }
     s->async_fences = enabled;
+    if (enabled && !s->fence_rearm)
+        s->fence_rearm = timer_new_ms(QEMU_CLOCK_VIRTUAL, fence_rearm, s);
 }
 
 uint32_t vlkn_svga_irq_status(VlknSvga *s)
@@ -229,6 +246,15 @@ void vlkn_svga_reg_write(VlknSvga *s, uint32_t reg, uint32_t value)
     if (reg == SVGA_REG_IRQMASK) {
         s->irq_mask = value;
         update_irq(s);
+        if (s->fence_rearm) {
+            if (value & SVGA_IRQFLAG_ANY_FENCE) {
+                if (!timer_pending(s->fence_rearm))
+                    timer_mod(s->fence_rearm, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) +
+                              VLKN_SVGA_FENCE_REARM_MS);
+            } else {
+                timer_del(s->fence_rearm);
+            }
+        }
     }
 }
 
@@ -275,6 +301,7 @@ void vlkn_svga_free(VlknSvga *s)
         return;
     }
     discard_fences(s);
+    if (s->fence_rearm) timer_free(s->fence_rearm);
     migrate_del_blocker(&s->migration_blocker);
     svga3_vlkn_device_destroy(s->device);
     g_free(s);
@@ -286,6 +313,7 @@ void vlkn_svga_reset(VlknSvga *s)
     s->screen_active = false;
     s->gmrfb_defined = false;
     discard_fences(s);
+    if (s->fence_rearm) timer_del(s->fence_rearm);
     s->irq_mask = s->irq_status = 0;
     update_irq(s);
     if (svga3_vlkn_device_reset(s->device) != SVGA3_VLKN_SUCCESS) {
