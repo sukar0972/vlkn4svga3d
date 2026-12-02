@@ -3,11 +3,23 @@
 #define QEMU_VLKN_SVGA_H
 /* Keep VMware's protocol names out of vmware_vga.c's legacy enum namespace. */
 typedef struct VlknSvga VlknSvga;
+/* Called when the guest defines the primary screen object: switch the
+ * console to a packed 32-bit width x height scanout of VRAM offset 0. */
+typedef void VlknSvgaSetMode(void *opaque, uint32_t width, uint32_t height);
 VlknSvga *vlkn_svga_new(PCIDevice *pci, QemuConsole *console,
-                       MemoryRegion *vram, Error **errp);
+                       MemoryRegion *vram, VlknSvgaSetMode *set_mode,
+                       void *mode_opaque, Error **errp);
 void vlkn_svga_free(VlknSvga *renderer);
-void vlkn_svga_submit(VlknSvga *renderer);
+/* End of a FIFO batch: submit queued GPU work and clear FIFO_BUSY. */
+void vlkn_svga_submit(VlknSvga *renderer, uint8_t *fifo, uint32_t min);
 void vlkn_svga_reset(VlknSvga *renderer);
+/* Asynchronous fences: FENCE no longer waits for the GPU. Completion writes
+ * SVGA_FIFO_FENCE from the main loop and raises SVGA_IRQFLAG_ANY_FENCE, so
+ * the device must expose an interrupt pin and the IRQ status port. */
+void vlkn_svga_set_async_fences(VlknSvga *renderer, bool enabled);
+uint32_t vlkn_svga_irq_status(VlknSvga *renderer);
+void vlkn_svga_irq_ack(VlknSvga *renderer, uint32_t flags);
+void vlkn_svga_reg_write(VlknSvga *renderer, uint32_t reg, uint32_t value);
 void vlkn_svga_fifo_init(VlknSvga *renderer, uint32_t *fifo);
 uint32_t vlkn_svga_reg(VlknSvga *renderer, uint32_t reg);
 /* Returns consumed bytes, 0 for legacy commands, -1 for incomplete/error. */
