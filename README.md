@@ -57,6 +57,12 @@ cc examples/embed.c $(pkg-config --cflags --libs svga3-vlkn) -o embed
 
 The API is declared in [include/svga3_vlkn.h](include/svga3_vlkn.h). Initialize a configuration with `svga3_vlkn_config_init()`, then create a device with `svga3_vlkn_device_create_ex()`.
 
+## Install on Proxmox VE
+
+Proxmox VE 9 hosts can install a rebuilt `pve-qemu-kvm` package from the
+[releases](https://github.com/sukar0972/vlkn4svga3d/releases) and turn the
+renderer on per VM. See the [Proxmox package guide](packaging/proxmox/README.md).
+
 ## Use with QEMU
 
 The [QEMU integration guide](integrations/qemu/README.md) explains how to build the patched QEMU 9.2.0 device. Enable the renderer with:
