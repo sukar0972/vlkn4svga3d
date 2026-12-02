@@ -14,6 +14,7 @@
 #define ___VLKN_RESOURCE_BUDGETS_H___
 
 #include <cstdint>
+#include <functional>
 #include <mutex>
 
 namespace svga3_vlkn {
@@ -31,18 +32,37 @@ public:
     /* Reserve `bytes` of surface (image + buffer) memory. Returns false and
      * reserves nothing when the reservation would exceed the cap. */
     bool tryReserveSurfaceBytes(uint64_t bytes) {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        if (bytes > m_maxSurfaceBytes) return false;
-        if (m_surfaceBytes > m_maxSurfaceBytes - bytes) return false;
-        m_surfaceBytes += bytes;
-        return true;
+        if (reserveSurfaceBytesLocked(bytes)) return true;
+        /* Memory of destroyed surfaces stays charged until the GPU is done
+         * with it. Reclaim completed retirements, then retry once. */
+        if (m_surfaceReclaimer && m_surfaceReclaimer()) return reserveSurfaceBytesLocked(bytes);
+        return false;
     }
+
+    /* Charge memory that must stay accounted until reclaimed, regardless of
+     * the cap: it is already allocated and only awaiting GPU completion. */
+    void chargeSurfaceBytes(uint64_t bytes) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_surfaceBytes = (bytes > UINT64_MAX - m_surfaceBytes) ? UINT64_MAX : m_surfaceBytes + bytes;
+    }
+
+    /* Called without the budget lock when a reservation would exceed the
+     * cap; returns true when it released anything. */
+    void setSurfaceReclaimer(std::function<bool()> reclaimer) { m_surfaceReclaimer = std::move(reclaimer); }
 
     /* Release a previous reservation. Saturates at zero rather than
      * wrapping: an accounting bug must not corrupt the budget. */
     void releaseSurfaceBytes(uint64_t bytes) {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_surfaceBytes = (bytes >= m_surfaceBytes) ? 0 : m_surfaceBytes - bytes;
+    }
+
+    bool reserveSurfaceBytesLocked(uint64_t bytes) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (bytes > m_maxSurfaceBytes) return false;
+        if (m_surfaceBytes > m_maxSurfaceBytes - bytes) return false;
+        m_surfaceBytes += bytes;
+        return true;
     }
 
     bool tryReserveShaderBytes(uint64_t bytes) {
@@ -99,6 +119,7 @@ public:
 private:
     mutable std::mutex m_mutex;
     uint64_t m_surfaceBytes = 0;
+    std::function<bool()> m_surfaceReclaimer;
     uint64_t m_shaderBytecodeBytes = 0;
     uint64_t m_shaderModuleCount = 0;
     uint64_t m_maxSurfaceBytes = SVGA3_BUDGET_MAX_SURFACE_BYTES;

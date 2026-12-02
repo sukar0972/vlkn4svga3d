@@ -118,6 +118,13 @@ public:
                               const void *guestData,
                               size_t guestStride,
                               bool isLinear, uint32_t face = 0);
+    /* SURFACE_DMA suffix hints for the next buffer uploads. discard: prior
+     * contents may be dropped. unsynchronized: the guest does not overwrite
+     * data pending commands read, so no copy-on-write is needed. Either
+     * being wrong only affects what the guest itself sees. */
+    void setUploadHints(bool discard, bool unsynchronized) {
+        m_uploadDiscard = discard; m_uploadUnsynchronized = unsynchronized;
+    }
     Svga3VlknStatus dmaUpload(uint32_t mipLevel,
                               const SVGA3dBox *box,
                               const void *guestData,
@@ -182,6 +189,7 @@ private:
     VkBuffer m_buffer;
     VkDeviceMemory m_bufferMemory;
     void *m_bufferMapped = nullptr;
+    bool m_uploadDiscard = false, m_uploadUnsynchronized = false;
     size_t m_bufferSize;
     uint64_t m_lastBoundDrawSerial = 0;
 

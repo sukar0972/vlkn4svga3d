@@ -5,6 +5,7 @@
 #ifndef ___SVGA3_CONTEXT_H___
 #define ___SVGA3_CONTEXT_H___
 
+#include <deque>
 #include "svga3_vlkn.h"
 #include "vlkn_backend.h"
 #include "svga3_surface.h"
@@ -297,13 +298,14 @@ public:
     }
 
     void endRenderPassIfActive();
-    void invalidateSurface(uint32_t sid);
+    Svga3VlknStatus invalidateSurface(uint32_t sid);
 
 private:
     void initDefaultRenderStates();
     std::array<float, 16> getTransformOrDefault(SVGA3dTransformType type) const;
     VkSampler getOrCreateSampler(uint32_t stage);
     void clearDescriptorSetCache();
+    void retireDescriptorSetCache();   // deferred free, safe with pending draws
     VkPipeline getOrCreatePipeline(SVGA3dPrimitiveType primitiveType,
                                    const SVGA3dVertexDecl *decls,
                                    uint32_t numDecls,
@@ -394,7 +396,13 @@ private:
     size_t m_constantRingStride;
     uint32_t m_vsConstDynamicOffset;
     uint32_t m_psConstDynamicOffset;
-    uint64_t m_constantRingSubmissionSerial;
+    uint64_t m_constantRingSubmissionSerial;   // serial of the newest slice
+    /* In-use ring ranges, oldest first: (command serial, end offset). A range
+     * is free once its serial completes; m_constantRingTail is where the
+     * oldest in-use range starts. */
+    std::deque<std::pair<uint64_t, size_t>> m_constantRingMarks;
+    size_t m_constantRingTail = 0;
+    bool allocateConstantSlice(size_t size, size_t *offset);
 
     /* Dummy 1x1 textures. Unbound stages and missing views sample white (1,1,1,1)
        so multitexture modulate operations preserve identity. */
@@ -468,7 +476,7 @@ public:
     void endAllRenderPasses();
     void endAllRenderPassesExcept(uint32_t cid);
     void clearPendingWindowPresents();
-    void invalidateSurface(uint32_t sid);
+    Svga3VlknStatus invalidateSurface(uint32_t sid);
 
 private:
     VlknBackend *m_backend;

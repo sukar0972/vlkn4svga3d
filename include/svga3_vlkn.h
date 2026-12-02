@@ -104,6 +104,16 @@ Svga3VlknStatus  svga3_vlkn_device_reset(Svga3VlknDevice *dev);
  * copied before returning. wait_idle, guest fences and readbacks drain it. */
 Svga3VlknStatus svga3_vlkn_device_submit(Svga3VlknDevice *dev);
 Svga3VlknStatus  svga3_vlkn_device_wait_idle(Svga3VlknDevice *dev);
+/* Asynchronous guest fences, for hosts that can signal completion to the
+ * guest themselves. When enabled, SVGA_CMD_FENCE submits without waiting and
+ * eligible image transfers stay queued; the host must not report a fence as
+ * passed until svga3_vlkn_device_export_completion_fd says the work behind it
+ * has finished. Disabled by default: every fence drains the GPU. */
+Svga3VlknStatus svga3_vlkn_device_set_async_fences(Svga3VlknDevice *dev, bool enabled);
+/* Submits recorded work and stores in *fd a sync_file that becomes readable
+ * once everything submitted so far has completed, or -1 when it already has.
+ * The caller owns and closes fd. Its status is negative on GPU error. */
+Svga3VlknStatus svga3_vlkn_device_export_completion_fd(Svga3VlknDevice *dev, int *fd);
 void             svga3_vlkn_get_stats(Svga3VlknDevice *dev, Svga3VlknStats *outStats);
 
 /*

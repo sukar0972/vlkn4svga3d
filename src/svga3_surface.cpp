@@ -785,13 +785,24 @@ bool VlknSurface::ensureViewMipLevels(uint32_t levels) {
 }
 
 void VlknSurface::destroy() {
-    if (m_backend && m_backend->flushCommandBuffer() != SVGA3_VLKN_SUCCESS) {
+    /* Recorded or in-flight commands may still use these objects. Retire them
+     * to the current command serial instead of waiting for the GPU. */
+    if (m_backend && m_backend->device()) {
         std::vector<VkImageView> views;
         if (m_imageView) views.push_back(m_imageView);
         for (auto &view:m_rtViews) views.push_back(view.second);
         views.insert(views.end(),m_previousSampledViews.begin(),m_previousSampledViews.end());
-        if (m_image || m_memory || !views.empty()) m_backend->retireImage(m_image,m_memory,std::move(views));
-        m_backend->retireBuffer(m_buffer,m_bufferMemory,m_bufferMapped,m_backend->recordingSerial(),0);
+        /* The surface budget was released by its owner; keep its bytes
+         * charged until the retired allocations are actually freed. */
+        const bool hasImage = m_image || m_memory || !views.empty();
+        const bool hasBuffer = m_buffer || m_bufferMemory;
+        const size_t charge = (hasImage || hasBuffer) ? m_budgetedBytes : 0;
+        if (hasBuffer) {
+            if (charge) m_backend->resourceBudgets().chargeSurfaceBytes(hasImage ? 0 : charge);
+            m_backend->retireBuffer(m_buffer,m_bufferMemory,m_bufferMapped,m_backend->recordingSerial(),
+                                    hasImage ? 0 : charge);
+        }
+        if (hasImage) m_backend->retireImage(m_image,m_memory,std::move(views),charge);
         m_rtViews.clear(); m_previousSampledViews.clear();
         m_image=VK_NULL_HANDLE; m_imageView=VK_NULL_HANDLE; m_memory=VK_NULL_HANDLE;
         m_buffer=VK_NULL_HANDLE; m_bufferMemory=VK_NULL_HANDLE; m_bufferMapped=nullptr; m_bufferSize=0;
@@ -1067,8 +1078,10 @@ Svga3VlknStatus VlknSurface::dmaUpload(uint32_t mipLevel,
         if (!m_buffer || !m_bufferMemory) return SVGA3_VLKN_ERROR_INVALID_PARAM;
 
         /* Preserve recorded vertices/indices without a queue-idle per upload.
-         * Charge both allocations until the retired one is completed. */
-        if (m_lastBoundDrawSerial > m_backend->completedSubmissionSerial()) {
+         * Charge both allocations until the retired one is completed. An
+         * unsynchronized upload promises not to touch data in use, so it is
+         * written in place; a discarding one needs no old contents. */
+        if (m_lastBoundDrawSerial > m_backend->completedSubmissionSerial() && !m_uploadUnsynchronized) {
             const bool reserved = m_backend->resourceBudgets().tryReserveSurfaceBytes(m_bufferSize);
             VkBuffer newBuffer = VK_NULL_HANDLE;
             VkDeviceMemory newMemory = VK_NULL_HANDLE;
@@ -1086,8 +1099,8 @@ Svga3VlknStatus VlknSurface::dmaUpload(uint32_t mipLevel,
                 // draws continue to use the untouched old allocation.
                 const size_t begin = std::min(size_t(offset), m_bufferSize);
                 const size_t end = begin + std::min(len, m_bufferSize-begin);
-                if (begin) memcpy(newMapped, m_bufferMapped, begin);
-                if (end < m_bufferSize)
+                if (begin && !m_uploadDiscard) memcpy(newMapped, m_bufferMapped, begin);
+                if (end < m_bufferSize && !m_uploadDiscard)
                     memcpy(static_cast<uint8_t *>(newMapped)+end,
                            static_cast<const uint8_t *>(m_bufferMapped)+end, m_bufferSize-end);
                 m_backend->retireBuffer(m_buffer, m_bufferMemory, m_bufferMapped,
@@ -1777,7 +1790,13 @@ Svga3VlknStatus VlknSurfaceManager::defineSurface(uint32_t sid,
         return st;
     }
 
-    if (it != m_surfaces.end() && m_contextMgr) m_contextMgr->invalidateSurface(sid);
+    if (it != m_surfaces.end() && m_contextMgr) {
+        st = m_contextMgr->invalidateSurface(sid);
+        if (st != SVGA3_VLKN_SUCCESS) {
+            m_backend->resourceBudgets().releaseSurfaceBytes(extraBytes);
+            return st;
+        }
+    }
     if (oldBytes > needBytes) m_backend->resourceBudgets().releaseSurfaceBytes(oldBytes - needBytes);
     m_surfaces[sid] = std::move(surf);
     return SVGA3_VLKN_SUCCESS;
@@ -1790,7 +1809,10 @@ Svga3VlknStatus VlknSurfaceManager::destroySurface(uint32_t sid) {
         return SVGA3_VLKN_ERROR_NOT_FOUND;
     }
 
-    if (m_contextMgr) m_contextMgr->invalidateSurface(sid);
+    if (m_contextMgr) {
+        const auto status = m_contextMgr->invalidateSurface(sid);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
     m_backend->resourceBudgets().releaseSurfaceBytes(it->second->budgetedBytes());
     m_surfaces.erase(it);
     return SVGA3_VLKN_SUCCESS;
@@ -1800,7 +1822,10 @@ Svga3VlknStatus VlknSurfaceManager::ensureVolumeSurface(uint32_t sid) {
     auto *surface = getSurface(sid);
     if (!surface) return SVGA3_VLKN_ERROR_NOT_FOUND;
     if (surface->isVolumeImage()) return SVGA3_VLKN_SUCCESS;
-    if (m_contextMgr) m_contextMgr->invalidateSurface(sid);
+    if (m_contextMgr) {
+        const auto status = m_contextMgr->invalidateSurface(sid);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
     return surface->ensureVolumeImage();
 }
 
@@ -1823,7 +1848,7 @@ void VlknSurfaceManager::clear() {
     if (m_backend) m_backend->waitIdle();
     if (m_contextMgr) {
         for (const auto &pair : m_surfaces) {
-            m_contextMgr->invalidateSurface(pair.first);
+            if (m_contextMgr->invalidateSurface(pair.first) != SVGA3_VLKN_SUCCESS) return;
         }
     }
     if (m_backend) {
@@ -2099,7 +2124,13 @@ Svga3VlknStatus VlknSurfaceManager::defineSurfaceV2(uint32_t sid,
         return st;
     }
 
-    if (it != m_surfaces.end() && m_contextMgr) m_contextMgr->invalidateSurface(sid);
+    if (it != m_surfaces.end() && m_contextMgr) {
+        st = m_contextMgr->invalidateSurface(sid);
+        if (st != SVGA3_VLKN_SUCCESS) {
+            m_backend->resourceBudgets().releaseSurfaceBytes(extraBytes);
+            return st;
+        }
+    }
     if (oldBytes > needBytes) m_backend->resourceBudgets().releaseSurfaceBytes(oldBytes - needBytes);
     m_surfaces[sid] = std::move(surf);
     return SVGA3_VLKN_SUCCESS;
