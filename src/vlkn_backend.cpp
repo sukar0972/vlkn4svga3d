@@ -111,6 +111,7 @@ Svga3VlknStatus VlknBackend::init(const Svga3VlknConfig *config) {
 }
 
 void VlknBackend::shutdown() {
+    m_budgets.setSurfaceReclaimer(nullptr);
     if (waitIdle() != SVGA3_VLKN_SUCCESS) {
         // Completion is unknown: retain allocations until a later reset or process exit.
         log_msg("[libqemu_svga3d] Retaining Vulkan resources after failed shutdown idle\n");
@@ -258,16 +259,25 @@ void VlknBackend::pollCompletedSubmissions() {
     if (!pending) advanceCompletedSerial(m_lastSubmittedSerial);
 }
 
+/* Recorded commands may reference these objects; when nothing is being
+ * recorded, the newest such command is the last submitted one, which is
+ * m_recordingSerial. Already-completed retirements are freed at once. */
 void VlknBackend::retireFramebuffer(VkFramebuffer framebuffer) {
     if (framebuffer == VK_NULL_HANDLE) return;
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_retiredObjects.push_back({framebuffer, {}, nextCommandSerial()});
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_retiredObjects.push_back({framebuffer, {}, m_recordingSerial});
+    }
+    if (m_recordingSerial <= m_completedSubmissionSerial) cleanupRetiredObjects(false);
 }
 
 void VlknBackend::retireDescriptorSets(std::vector<VkDescriptorSet> sets) {
     if (sets.empty()) return;
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_retiredObjects.push_back({VK_NULL_HANDLE, std::move(sets), nextCommandSerial()});
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_retiredObjects.push_back({VK_NULL_HANDLE, std::move(sets), m_recordingSerial});
+    }
+    if (m_recordingSerial <= m_completedSubmissionSerial) cleanupRetiredObjects(false);
 }
 
 void VlknBackend::cleanupRetiredObjects(bool forceAll) {
@@ -633,6 +643,7 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
         if (res != VK_SUCCESS) return SVGA3_VLKN_ERROR_VULKAN_INIT_FAILED;
     }
     m_cmdBuffer = m_submissions[0].commands;
+    m_budgets.setSurfaceReclaimer([this]() { return reclaimRetired(); });
     if (!m_dispatch.isMock && m_dispatch.vkGetDeviceProcAddr)
         m_getFenceStatus = (PFN_vkGetFenceStatus)m_dispatch.vkGetDeviceProcAddr(m_device, "vkGetFenceStatus");
     if (syncFdFences) {
@@ -1207,13 +1218,37 @@ void VlknBackend::setGraphicsDrawState(VkCommandBuffer commands, const GraphicsD
 
 void VlknBackend::retireBuffer(VkBuffer buffer, VkDeviceMemory memory, void *mapped, uint64_t serial, size_t budgetBytes) {
     if (buffer == VK_NULL_HANDLE && memory == VK_NULL_HANDLE) return;
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_retiredBuffers.push_back({buffer, memory, mapped, serial, budgetBytes});
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_retiredBuffers.push_back({buffer, memory, mapped, serial, budgetBytes});
+    }
+    if (serial <= m_completedSubmissionSerial) cleanupRetiredBuffers(false);
 }
 
-void VlknBackend::retireImage(VkImage image, VkDeviceMemory memory, std::vector<VkImageView> views) {
+void VlknBackend::retireImage(VkImage image, VkDeviceMemory memory, std::vector<VkImageView> views,
+                              size_t budgetBytes) {
+    if (budgetBytes) m_budgets.chargeSurfaceBytes(budgetBytes);
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_retiredImages.push_back({image,memory,std::move(views),m_recordingSerial,budgetBytes});
+    }
+    // Unused by any pending command: free now rather than at the next advance.
+    if (m_recordingSerial <= m_completedSubmissionSerial) cleanupRetiredImages();
+}
+
+bool VlknBackend::reclaimRetired() {
+    size_t before;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        before = m_retiredImages.size() + m_retiredBuffers.size() + m_retiredObjects.size();
+    }
+    if (!before || m_deviceLost) return false;
+    pollCompletedSubmissions();
+    cleanupRetiredBuffers(false);
+    cleanupRetiredImages();
+    cleanupRetiredObjects(false);
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_retiredImages.push_back({image,memory,std::move(views),m_recordingSerial});
+    return m_retiredImages.size() + m_retiredBuffers.size() + m_retiredObjects.size() < before;
 }
 
 void VlknBackend::cleanupRetiredImages() {
@@ -1223,6 +1258,7 @@ void VlknBackend::cleanupRetiredImages() {
         for (auto view:it->views) if (view) m_dispatch.vkDestroyImageView(m_device,view,nullptr);
         if (it->image) m_dispatch.vkDestroyImage(m_device,it->image,nullptr);
         if (it->memory) m_dispatch.vkFreeMemory(m_device,it->memory,nullptr);
+        m_budgets.releaseSurfaceBytes(it->budgetBytes);
         it=m_retiredImages.erase(it);
     }
 }
@@ -1313,7 +1349,9 @@ Svga3VlknStatus VlknBackend::exportCompletionFd(int *fd) {
      * so the same fence is reusable immediately. */
     VkResult result = m_dispatch.vkQueueSubmit(m_queue, 0, nullptr, m_completionFence);
     observeDeviceResult(result);
-    if (result != VK_SUCCESS) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    // A recoverable failure leaves the real work pending: wait it out so
+    // that -1 still means "complete". drainSubmissions reports device loss.
+    if (result != VK_SUCCESS) return m_deviceLost ? SVGA3_VLKN_ERROR_DEVICE_LOST : drainSubmissions();
     VkFenceGetFdInfoKHR info{};
     info.sType = VK_STRUCTURE_TYPE_FENCE_GET_FD_INFO_KHR;
     info.fence = m_completionFence;

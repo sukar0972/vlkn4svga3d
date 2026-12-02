@@ -109,10 +109,14 @@ public:
     uint64_t recordingSerial() const { return m_recordingSerial; }
     void retireBuffer(VkBuffer buffer, VkDeviceMemory memory, void *mapped, uint64_t serial, size_t budgetBytes);
     void cleanupRetiredBuffers(bool forceAll = false);
-    void retireImage(VkImage image, VkDeviceMemory memory, std::vector<VkImageView> views);
+    /* budgetBytes is charged until the retired allocation is destroyed. */
+    void retireImage(VkImage image, VkDeviceMemory memory, std::vector<VkImageView> views,
+                     size_t budgetBytes = 0);
+    /* Frees retirements whose work has completed; true if any were freed. */
+    bool reclaimRetired();
     void cleanupRetiredImages();
     /* Destroyed once the command buffer currently being recorded (or, when
-     * none is, the last submitted one) completes. */
+     * none is, the last submitted one) completes; at once if that has. */
     void retireFramebuffer(VkFramebuffer framebuffer);
     void retireDescriptorSets(std::vector<VkDescriptorSet> sets);
     /* Serial of the command buffer the next recorded command will join. */
@@ -292,6 +296,7 @@ private:
         VkDeviceMemory memory;
         std::vector<VkImageView> views;
         uint64_t serial;
+        size_t budgetBytes;
     };
     std::vector<RetiredImage> m_retiredImages;
     struct RetiredObjects {

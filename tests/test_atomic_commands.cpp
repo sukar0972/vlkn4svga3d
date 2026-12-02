@@ -151,6 +151,8 @@ static int checkSurfaceInvalidationDefersDestruction() {
         dispatch.vkWaitForFences = savedWait;
         CHECK(status == SVGA3_VLKN_SUCCESS && !backend.isDeviceLost());
         CHECK(mayWait || (waitCalls == 0 && framebufferDestroys == 0));
+        // Destroyed memory stays charged until the commands using it finish.
+        if (operation == Operation::Destroy) CHECK(backend.resourceBudgets().surfaceBytes() != 0);
         CHECK(backend.flushCommandBuffer() == SVGA3_VLKN_SUCCESS);
         CHECK(framebufferDestroys == 1);
         if (dev->surfaceMgr->exists(sid)) CHECK(svga3_vlkn_surface_destroy(dev, sid) == SVGA3_VLKN_SUCCESS);

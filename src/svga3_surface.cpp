@@ -792,8 +792,17 @@ void VlknSurface::destroy() {
         if (m_imageView) views.push_back(m_imageView);
         for (auto &view:m_rtViews) views.push_back(view.second);
         views.insert(views.end(),m_previousSampledViews.begin(),m_previousSampledViews.end());
-        if (m_image || m_memory || !views.empty()) m_backend->retireImage(m_image,m_memory,std::move(views));
-        m_backend->retireBuffer(m_buffer,m_bufferMemory,m_bufferMapped,m_backend->recordingSerial(),0);
+        /* The surface budget was released by its owner; keep its bytes
+         * charged until the retired allocations are actually freed. */
+        const bool hasImage = m_image || m_memory || !views.empty();
+        const bool hasBuffer = m_buffer || m_bufferMemory;
+        const size_t charge = (hasImage || hasBuffer) ? m_budgetedBytes : 0;
+        if (hasBuffer) {
+            if (charge) m_backend->resourceBudgets().chargeSurfaceBytes(hasImage ? 0 : charge);
+            m_backend->retireBuffer(m_buffer,m_bufferMemory,m_bufferMapped,m_backend->recordingSerial(),
+                                    hasImage ? 0 : charge);
+        }
+        if (hasImage) m_backend->retireImage(m_image,m_memory,std::move(views),charge);
         m_rtViews.clear(); m_previousSampledViews.clear();
         m_image=VK_NULL_HANDLE; m_imageView=VK_NULL_HANDLE; m_memory=VK_NULL_HANDLE;
         m_buffer=VK_NULL_HANDLE; m_bufferMemory=VK_NULL_HANDLE; m_bufferMapped=nullptr; m_bufferSize=0;

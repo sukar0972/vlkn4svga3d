@@ -107,11 +107,16 @@ static void raise_irq(VlknSvga *s, uint32_t flags)
 
 static void signal_fence(VlknSvga *s, uint32_t value)
 {
+    uint32_t flags = SVGA_IRQFLAG_ANY_FENCE;
     if (s->fifo) {
         stl_le_p(&s->fifo[SVGA_FIFO_FENCE], value);
         smp_wmb();
+        /* IRQMASK implies goal interrupts. Fence values wrap, so compare
+         * signed differences; a coalesced value covers every goal below it. */
+        if ((int32_t)(value - ldl_le_p(&s->fifo[SVGA_FIFO_FENCE_GOAL])) >= 0)
+            flags |= SVGA_IRQFLAG_FENCE_GOAL;
     }
-    raise_irq(s, SVGA_IRQFLAG_ANY_FENCE);
+    raise_irq(s, flags);
 }
 
 static void fence_ready(void *opaque);
@@ -178,8 +183,10 @@ static void discard_fences(VlknSvga *s)
 static void queue_fence(VlknSvga *s, uint32_t value)
 {
     int fd = -1;
+    /* Export fails only once the device is lost. Signal anyway: the guest
+     * must not wait forever on work that will never complete. */
     if (svga3_vlkn_device_export_completion_fd(s->device, &fd) != SVGA3_VLKN_SUCCESS)
-        error_report_once("SVGA3D fence export failed; signalling without completion");
+        error_report_once("SVGA3D device lost; signalling fences without completion");
     if (fd < 0) {
         /* Everything submitted has finished, so every queued fence has too. */
         while (s->fence_count) retire_fences(s, true);
@@ -369,10 +376,27 @@ static bool gmrfb_usable(VlknSvga *s)
            s->gmrfb.format.s.bitsPerPixel == 32 && s->gmrfb.format.s.colorDepth == 24;
 }
 
-static void screen_command(VlknSvga *s, uint32_t cmd, const uint8_t *p)
+/* Highest 32-bit word each handler reads, including the opcode word. */
+static size_t screen_command_min_size(uint32_t cmd)
+{
+    switch (cmd) {
+    case SVGA_CMD_DEFINE_SCREEN: return 11 * 4;
+    case SVGA_CMD_DESTROY_SCREEN: return 2 * 4;
+    case SVGA_CMD_DEFINE_GMRFB: return 5 * 4;
+    case SVGA_CMD_BLIT_GMRFB_TO_SCREEN:
+    case SVGA_CMD_BLIT_SCREEN_TO_GMRFB: return 8 * 4;
+    default: return 4;
+    }
+}
+
+static void screen_command(VlknSvga *s, uint32_t cmd, const uint8_t *p, size_t size)
 {
     const uint32_t *w = (const uint32_t *)p;  /* p is a g_malloc'd copy */
 #define W(i) ldl_le_p(&w[i])
+    if (size < screen_command_min_size(cmd)) {
+        error_report_once("SVGA3D: truncated screen command %u", cmd);
+        return;
+    }
     switch (cmd) {
     case SVGA_CMD_DEFINE_SCREEN: {
         const uint32_t id = W(2), flags = W(3), width = W(4), height = W(5);
@@ -462,18 +486,21 @@ int vlkn_svga_dispatch(VlknSvga *s, uint8_t *fifo, uint32_t min,
         ((min | max | stop | next) & 3) != 0) {
         return -1;
     }
-    uint32_t cmd = ldl_le_p(fifo + stop);
+    uint32_t available = next >= stop ? next - stop : max - stop + next - min;
+    uint8_t header[32];
+    uint32_t header_avail = MIN(available, (uint32_t)sizeof(header));
+    uint32_t header_tail = MIN(header_avail, max - stop);
+    if (header_avail < 4) return -1;
+    /* FIFO RAM is guest-writable at any time: classify, frame and execute
+     * from private copies, never from a second read of the shared ring. */
+    memcpy(header, fifo + stop, header_tail);
+    memcpy(header + header_tail, fifo + min, header_avail - header_tail);
+    uint32_t cmd = ldl_le_p(header);
     if (!(cmd >= SVGA_3D_CMD_BASE && cmd < SVGA_3D_CMD_FUTURE_MAX) &&
         cmd != SVGA_CMD_FENCE && cmd != SVGA_CMD_DEFINE_GMR2 &&
         cmd != SVGA_CMD_REMAP_GMR2 && !is_screen_command(cmd)) {
         return 0;
     }
-    uint32_t available = next >= stop ? next - stop : max - stop + next - min;
-    uint8_t header[32];
-    uint32_t header_avail = MIN(available, (uint32_t)sizeof(header));
-    uint32_t header_tail = MIN(header_avail, max - stop);
-    memcpy(header, fifo + stop, header_tail);
-    memcpy(header + header_tail, fifo + min, header_avail - header_tail);
     size_t packet_size = 0;
     if (svga3_vlkn_fifo_packet_size(header, available, &packet_size) != SVGA3_VLKN_SUCCESS) {
         return -1;
@@ -482,8 +509,11 @@ int vlkn_svga_dispatch(VlknSvga *s, uint8_t *fifo, uint32_t min,
     uint32_t tail = MIN((uint32_t)packet_size, max - stop);
     memcpy(packet, fifo + stop, tail);
     memcpy(packet + tail, fifo + min, packet_size - tail);
+    if (packet_size < 4 || ldl_le_p(packet) != cmd) {
+        return -1;   /* rewritten while being copied */
+    }
     if (is_screen_command(cmd)) {
-        screen_command(s, cmd, packet);
+        screen_command(s, cmd, packet, packet_size);
         return (int)packet_size;
     }
     DisplaySurface *surface = qemu_console_surface(s->console);

@@ -93,7 +93,7 @@
  
          switch (cmd = vmsvga_fifo_read(s)) {
          case SVGA_CMD_UPDATE:
-@@ -790,9 +832,42 @@
+@@ -790,9 +832,47 @@
          }
      }
  
@@ -112,19 +112,24 @@
 +        qemu_event_wait(&s->vlkn_kick);
 +        qemu_event_reset(&s->vlkn_kick);
 +        /* vmsvga_fifo_run clears FIFO_BUSY when it finishes. The guest only
-+         * rings SYNC after setting BUSY, so commands committed between the
-+         * last read and that clear would wait for the next ring: run again
-+         * while the FIFO is non-empty and the previous pass made progress.
-+         * An incomplete command makes no progress and waits for its ring. */
++         * rings SYNC after setting BUSY, so commands committed after this
++         * pass sampled NEXT_CMD but before BUSY was cleared get no ring: run
++         * again while the FIFO is non-empty and either this pass made
++         * progress or NEXT_CMD moved since it was sampled. An incomplete
++         * command with nothing appended waits for its own ring. */
 +        bool again;
 +        do {
 +            bql_lock();
 +            uint32_t before = s->fifo_stop;
++            uint32_t next_seen = s->fifo ? le32_to_cpu(qatomic_read(&s->fifo[SVGA_FIFO_NEXT])) : 0;
 +            vmsvga_fifo_run(s);
 +            smp_mb();
-+            again = !qatomic_read(&s->vlkn_thread_exit) && s->config && s->enable && s->fifo &&
-+                    s->fifo_stop != before &&
-+                    le32_to_cpu(qatomic_read(&s->fifo[SVGA_FIFO_NEXT])) != s->fifo_stop;
++            again = false;
++            if (!qatomic_read(&s->vlkn_thread_exit) && s->config && s->enable && s->fifo) {
++                uint32_t next_now = le32_to_cpu(qatomic_read(&s->fifo[SVGA_FIFO_NEXT]));
++                again = next_now != s->fifo_stop &&
++                        (s->fifo_stop != before || next_now != next_seen);
++            }
 +            bql_unlock();
 +        } while (again);
 +    }
@@ -136,7 +141,7 @@
  static uint32_t vmsvga_index_read(void *opaque, uint32_t address)
  {
      struct vmsvga_state_s *s = opaque;
-@@ -907,6 +982,9 @@
+@@ -907,6 +987,9 @@
          caps |= SVGA_CAP_CURSOR | SVGA_CAP_CURSOR_BYPASS_2 |
                  SVGA_CAP_CURSOR_BYPASS;
  #endif
@@ -146,7 +151,7 @@
          ret = caps;
          break;
  
-@@ -950,11 +1028,21 @@
+@@ -950,11 +1033,21 @@
          ret = s->cursor.on;
          break;
  
@@ -168,7 +173,7 @@
      case SVGA_REG_NUM_DISPLAYS:
      case SVGA_REG_PITCHLOCK:
      case SVGA_PALETTE_BASE ... SVGA_PALETTE_END:
-@@ -1051,6 +1139,12 @@
+@@ -1051,6 +1144,12 @@
  
      case SVGA_REG_SYNC:
          s->syncing = 1;
@@ -181,7 +186,7 @@
          vmsvga_fifo_run(s); /* Or should we just wait for update_display? */
          break;
  
-@@ -1087,6 +1181,11 @@
+@@ -1087,6 +1186,11 @@
  #endif
          break;
  
@@ -193,7 +198,7 @@
      case SVGA_REG_DEPTH:
      case SVGA_REG_MEM_REGS:
      case SVGA_REG_NUM_DISPLAYS:
-@@ -1135,6 +1234,18 @@
+@@ -1135,6 +1239,18 @@
      }
  }
  
@@ -212,7 +217,7 @@
  static void vmsvga_update_display(void *opaque)
  {
      struct vmsvga_state_s *s = opaque;
-@@ -1161,6 +1272,12 @@
+@@ -1161,6 +1277,12 @@
      struct pci_vmsvga_state_s *pci = VMWARE_SVGA(dev);
      struct vmsvga_state_s *s = &pci->chip;
  
@@ -225,7 +230,7 @@
      s->index = 0;
      s->enable = 0;
      s->config = 0;
-@@ -1256,6 +1373,11 @@
+@@ -1256,6 +1378,11 @@
      s->vga.con = graphic_console_init(dev, 0, &vmsvga_ops, s);
  
      s->fifo_size = SVGA_FIFO_SIZE;
@@ -237,7 +242,7 @@
      memory_region_init_ram(&s->fifo_ram, NULL, "vmsvga.fifo", s->fifo_size,
                             &error_fatal);
      s->fifo_ptr = memory_region_get_ram_ptr(&s->fifo_ram);
-@@ -1274,6 +1396,10 @@
+@@ -1274,6 +1401,10 @@
      case SVGA_IO_MUL * SVGA_INDEX_PORT: return vmsvga_index_read(s, addr);
      case SVGA_IO_MUL * SVGA_VALUE_PORT: return vmsvga_value_read(s, addr);
      case SVGA_IO_MUL * SVGA_BIOS_PORT: return vmsvga_bios_read(s, addr);
@@ -248,7 +253,7 @@
      default: return -1u;
      }
  }
-@@ -1293,6 +1419,11 @@
+@@ -1293,6 +1424,11 @@
      case SVGA_IO_MUL * SVGA_BIOS_PORT:
          vmsvga_bios_write(s, addr, data);
          break;
@@ -260,7 +265,7 @@
      }
  }
  
-@@ -1326,13 +1457,57 @@
+@@ -1326,13 +1462,57 @@
      vmsvga_init(DEVICE(dev), &s->chip,
                  pci_address_space(dev), pci_address_space_io(dev));
  
@@ -318,7 +323,7 @@
      DEFINE_PROP_UINT32("vgamem_mb", struct pci_vmsvga_state_s,
                         chip.vga.vram_size_mb, 16),
      DEFINE_PROP_BOOL("global-vmstate", struct pci_vmsvga_state_s,
-@@ -1345,6 +1520,7 @@
+@@ -1345,6 +1525,7 @@
      PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
  
      k->realize = pci_vmsvga_realize;
