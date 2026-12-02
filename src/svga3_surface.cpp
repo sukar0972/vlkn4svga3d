@@ -785,7 +785,9 @@ bool VlknSurface::ensureViewMipLevels(uint32_t levels) {
 }
 
 void VlknSurface::destroy() {
-    if (m_backend && m_backend->flushCommandBuffer() != SVGA3_VLKN_SUCCESS) {
+    /* Recorded or in-flight commands may still use these objects. Retire them
+     * to the current command serial instead of waiting for the GPU. */
+    if (m_backend && m_backend->device()) {
         std::vector<VkImageView> views;
         if (m_imageView) views.push_back(m_imageView);
         for (auto &view:m_rtViews) views.push_back(view.second);
@@ -1067,8 +1069,10 @@ Svga3VlknStatus VlknSurface::dmaUpload(uint32_t mipLevel,
         if (!m_buffer || !m_bufferMemory) return SVGA3_VLKN_ERROR_INVALID_PARAM;
 
         /* Preserve recorded vertices/indices without a queue-idle per upload.
-         * Charge both allocations until the retired one is completed. */
-        if (m_lastBoundDrawSerial > m_backend->completedSubmissionSerial()) {
+         * Charge both allocations until the retired one is completed. An
+         * unsynchronized upload promises not to touch data in use, so it is
+         * written in place; a discarding one needs no old contents. */
+        if (m_lastBoundDrawSerial > m_backend->completedSubmissionSerial() && !m_uploadUnsynchronized) {
             const bool reserved = m_backend->resourceBudgets().tryReserveSurfaceBytes(m_bufferSize);
             VkBuffer newBuffer = VK_NULL_HANDLE;
             VkDeviceMemory newMemory = VK_NULL_HANDLE;
@@ -1086,8 +1090,8 @@ Svga3VlknStatus VlknSurface::dmaUpload(uint32_t mipLevel,
                 // draws continue to use the untouched old allocation.
                 const size_t begin = std::min(size_t(offset), m_bufferSize);
                 const size_t end = begin + std::min(len, m_bufferSize-begin);
-                if (begin) memcpy(newMapped, m_bufferMapped, begin);
-                if (end < m_bufferSize)
+                if (begin && !m_uploadDiscard) memcpy(newMapped, m_bufferMapped, begin);
+                if (end < m_bufferSize && !m_uploadDiscard)
                     memcpy(static_cast<uint8_t *>(newMapped)+end,
                            static_cast<const uint8_t *>(m_bufferMapped)+end, m_bufferSize-end);
                 m_backend->retireBuffer(m_buffer, m_bufferMemory, m_bufferMapped,

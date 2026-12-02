@@ -126,6 +126,7 @@ void VlknBackend::shutdown() {
                 (unsigned long long)c.identicalShaderDefinitions);
     }
     cleanupRetiredBuffers(true);
+    cleanupRetiredObjects(true);
     releaseFramebufferImport();
 
     for (auto &rp : m_renderPasses) {
@@ -163,6 +164,9 @@ void VlknBackend::shutdown() {
     }
     m_fallbackSize = 0;
 
+    if (m_completionFence) m_dispatch.vkDestroyFence(m_device, m_completionFence, nullptr);
+    m_completionFence = VK_NULL_HANDLE;
+    m_getFenceFd = nullptr;
     for (auto &slot : m_submissions) {
         if (slot.fence) m_dispatch.vkDestroyFence(m_device, slot.fence, nullptr);
         slot.fence = VK_NULL_HANDLE;
@@ -219,7 +223,63 @@ Svga3VlknStatus VlknBackend::waitIdle() {
     m_stagingBump = 0;
     cleanupRetiredBuffers(false);
     cleanupRetiredImages();
+    cleanupRetiredObjects(false);
     return SVGA3_VLKN_SUCCESS;
+}
+
+void VlknBackend::advanceCompletedSerial(uint64_t serial) {
+    if (serial <= m_completedSubmissionSerial) return;
+    m_completedSubmissionSerial = serial;
+    // Queue order: every submission up to this serial has finished too.
+    for (auto &slot : m_submissions)
+        if (slot.pending && slot.serial <= serial) slot.pending = false;
+    cleanupRetiredBuffers(false);
+    cleanupRetiredImages();
+    cleanupRetiredObjects(false);
+}
+
+/* Called before a command buffer begins. Staging is not rewound here:
+ * callers allocate staging before starting the command buffer that copies
+ * from it, so those ranges are live although nothing has been submitted. */
+void VlknBackend::pollCompletedSubmissions() {
+    if (m_getFenceStatus) {
+        // Newest signalled submission wins; older ones are implied by order.
+        uint64_t newest = 0;
+        for (auto &slot : m_submissions) {
+            if (!slot.pending || slot.serial <= newest) continue;
+            VkResult result = m_getFenceStatus(m_device, slot.fence);
+            if (result == VK_SUCCESS) newest = slot.serial;
+            else if (result != VK_NOT_READY) observeDeviceResult(result);
+        }
+        advanceCompletedSerial(newest);
+    }
+    bool pending = false;
+    for (const auto &slot : m_submissions) pending |= slot.pending;
+    if (!pending) advanceCompletedSerial(m_lastSubmittedSerial);
+}
+
+void VlknBackend::retireFramebuffer(VkFramebuffer framebuffer) {
+    if (framebuffer == VK_NULL_HANDLE) return;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_retiredObjects.push_back({framebuffer, {}, nextCommandSerial()});
+}
+
+void VlknBackend::retireDescriptorSets(std::vector<VkDescriptorSet> sets) {
+    if (sets.empty()) return;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_retiredObjects.push_back({VK_NULL_HANDLE, std::move(sets), nextCommandSerial()});
+}
+
+void VlknBackend::cleanupRetiredObjects(bool forceAll) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto it = m_retiredObjects.begin(); it != m_retiredObjects.end();) {
+        if (!forceAll && it->serial > m_completedSubmissionSerial) { ++it; continue; }
+        if (it->framebuffer && m_dispatch.vkDestroyFramebuffer)
+            m_dispatch.vkDestroyFramebuffer(m_device, it->framebuffer, nullptr);
+        if (!it->sets.empty() && m_dispatch.vkFreeDescriptorSets)
+            m_dispatch.vkFreeDescriptorSets(m_device, m_descriptorPool, uint32_t(it->sets.size()), it->sets.data());
+        it = m_retiredObjects.erase(it);
+    }
 }
 
 Svga3VlknStatus VlknBackend::prepareSubmissionSlot() {
@@ -233,6 +293,7 @@ Svga3VlknStatus VlknBackend::prepareSubmissionSlot() {
         observeDeviceResult(result);
         if (result != VK_SUCCESS) return SVGA3_VLKN_ERROR_DEVICE_LOST;
         slot.pending = false;
+        advanceCompletedSerial(slot.serial);
     }
     m_cmdBuffer = slot.commands;
     if (slot.needsReset) {
@@ -260,6 +321,7 @@ Svga3VlknStatus VlknBackend::drainSubmissions() {
     m_stagingBump = 0;
     cleanupRetiredBuffers(false);
     cleanupRetiredImages();
+    cleanupRetiredObjects(false);
     return SVGA3_VLKN_SUCCESS;
 }
 
@@ -455,6 +517,7 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
     VkPhysicalDeviceCustomBorderColorFeaturesEXT borderFeatures = {};
     borderFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT;
     const char *borderExtension = VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME;
+    bool syncFdFences = false;
     const uint32_t requestedVersion = config && config->apiVersion ? config->apiVersion : VK_API_VERSION_1_1;
     if (requestedVersion >= VK_API_VERSION_1_1 && !m_dispatch.isMock && m_dispatch.vkGetInstanceProcAddr) {
         auto enumerate = (PFN_vkEnumerateDeviceExtensionProperties)m_dispatch.vkGetInstanceProcAddr(m_instance, "vkEnumerateDeviceExtensionProperties");
@@ -476,6 +539,20 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
                     if (requestedVersion >= VK_API_VERSION_1_1 && m_props.apiVersion >= VK_API_VERSION_1_1 &&
                         strcmp(extension.extensionName, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME) == 0)
                         m_imageFormatList = true;
+                    if (requestedVersion >= VK_API_VERSION_1_1 && m_props.apiVersion >= VK_API_VERSION_1_1 &&
+                        strcmp(extension.extensionName, VK_KHR_EXTERNAL_FENCE_FD_EXTENSION_NAME) == 0) {
+                        auto fenceProperties = (PFN_vkGetPhysicalDeviceExternalFenceProperties)
+                            m_dispatch.vkGetInstanceProcAddr(m_instance, "vkGetPhysicalDeviceExternalFenceProperties");
+                        if (fenceProperties) {
+                            VkPhysicalDeviceExternalFenceInfo info{};
+                            info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_FENCE_INFO;
+                            info.handleType = VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT;
+                            VkExternalFenceProperties result{};
+                            result.sType = VK_STRUCTURE_TYPE_EXTERNAL_FENCE_PROPERTIES;
+                            fenceProperties(m_physicalDevice, &info, &result);
+                            syncFdFences = (result.externalFenceFeatures & VK_EXTERNAL_FENCE_FEATURE_EXPORTABLE_BIT) != 0;
+                        }
+                    }
                     if (requestedVersion >= VK_API_VERSION_1_1 && m_props.apiVersion >= VK_API_VERSION_1_1 &&
                         strcmp(extension.extensionName, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME) == 0) {
                         auto properties = (PFN_vkGetPhysicalDeviceProperties2)m_dispatch.vkGetInstanceProcAddr(m_instance, "vkGetPhysicalDeviceProperties2");
@@ -505,6 +582,7 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
         }
     }
     std::vector<const char *> deviceExtensions;
+    if (syncFdFences) deviceExtensions.push_back(VK_KHR_EXTERNAL_FENCE_FD_EXTENSION_NAME);
     if (m_imageFormatList) deviceExtensions.push_back(VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME);
     if (m_hostImportAlignment) deviceExtensions.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
     if (m_customBorderColors) {
@@ -555,6 +633,21 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
         if (res != VK_SUCCESS) return SVGA3_VLKN_ERROR_VULKAN_INIT_FAILED;
     }
     m_cmdBuffer = m_submissions[0].commands;
+    if (!m_dispatch.isMock && m_dispatch.vkGetDeviceProcAddr)
+        m_getFenceStatus = (PFN_vkGetFenceStatus)m_dispatch.vkGetDeviceProcAddr(m_device, "vkGetFenceStatus");
+    if (syncFdFences) {
+        auto getFd = (PFN_vkGetFenceFdKHR)m_dispatch.vkGetDeviceProcAddr(m_device, "vkGetFenceFdKHR");
+        VkExportFenceCreateInfo exportInfo{};
+        exportInfo.sType = VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO;
+        exportInfo.handleTypes = VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT;
+        VkFenceCreateInfo completionInfo{};
+        completionInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        completionInfo.pNext = &exportInfo;
+        if (getFd && m_dispatch.vkCreateFence(m_device, &completionInfo, nullptr, &m_completionFence) == VK_SUCCESS)
+            m_getFenceFd = getFd;
+        else
+            m_completionFence = VK_NULL_HANDLE;
+    }
 
     /* Create Descriptor Pool for shader uniform buffers and texture samplers */
     VkDescriptorPoolSize poolSizes[] = {
@@ -1037,6 +1130,7 @@ VkCommandBuffer VlknBackend::getActiveCommandBuffer() {
             m_completedSubmissionSerial = m_lastSubmittedSerial;
             cleanupRetiredBuffers(false);
             cleanupRetiredImages();
+            cleanupRetiredObjects(false);
             uint64_t slotResults[16] = {};
             VkResult qRes = m_dispatch.vkGetQueryPoolResults(
                 m_device, m_activeQueryPool, 0, 16, sizeof(slotResults), slotResults,
@@ -1047,6 +1141,7 @@ VkCommandBuffer VlknBackend::getActiveCommandBuffer() {
             m_activeQuerySlot = UINT32_MAX;
         }
         if (prepareSubmissionSlot() != SVGA3_VLKN_SUCCESS) return VK_NULL_HANDLE;
+        pollCompletedSubmissions();
         VkCommandBufferBeginInfo beginInfo = {};
         beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -1203,6 +1298,40 @@ VkResult VlknBackend::waitForSubmission(VkFence fence) {
     return result == VK_NOT_READY ? m_waitSubmissionFence(m_device, 1, &fence, VK_TRUE, UINT64_MAX) : result;
 }
 
+Svga3VlknStatus VlknBackend::exportCompletionFd(int *fd) {
+    if (!fd) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    *fd = -1;
+    Svga3VlknStatus status = submitCommandBuffer();
+    if (status != SVGA3_VLKN_SUCCESS) return status;
+    bool pending = false;
+    for (const auto &slot : m_submissions) pending |= slot.pending;
+    if (!pending) return SVGA3_VLKN_SUCCESS;
+    if (!m_getFenceFd) return drainSubmissions();
+    /* A submission with no batches signals its fence once all work earlier
+     * on the queue has completed. SYNC_FD export has copy transference: it
+     * resets the fence, leaving the sync file as the only completion handle,
+     * so the same fence is reusable immediately. */
+    VkResult result = m_dispatch.vkQueueSubmit(m_queue, 0, nullptr, m_completionFence);
+    observeDeviceResult(result);
+    if (result != VK_SUCCESS) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    VkFenceGetFdInfoKHR info{};
+    info.sType = VK_STRUCTURE_TYPE_FENCE_GET_FD_INFO_KHR;
+    info.fence = m_completionFence;
+    info.handleType = VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT;
+    result = m_getFenceFd(m_device, &info, fd);
+    if (result == VK_SUCCESS) return SVGA3_VLKN_SUCCESS;
+    // Export failed and the fence may still be pending: wait it out and reset
+    // it so later exports start from an unsignalled fence.
+    *fd = -1;
+    observeDeviceResult(result);
+    result = m_dispatch.vkWaitForFences(m_device, 1, &m_completionFence, VK_TRUE, UINT64_MAX);
+    observeDeviceResult(result);
+    if (result != VK_SUCCESS) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    result = m_dispatch.vkResetFences(m_device, 1, &m_completionFence);
+    observeDeviceResult(result);
+    return result == VK_SUCCESS ? SVGA3_VLKN_SUCCESS : SVGA3_VLKN_ERROR_DEVICE_LOST;
+}
+
 Svga3VlknStatus VlknBackend::flushCommandBuffer() {
     Svga3VlknStatus status = submitCommandBuffer();
     if (status != SVGA3_VLKN_SUCCESS) return status;
@@ -1272,6 +1401,7 @@ Svga3VlknStatus VlknBackend::submitCommandBuffer() {
     }
     slot.pending = true;
     slot.needsReset = true;
+    slot.serial = m_recordingSerial;
     m_lastSubmittedSerial = m_recordingSerial;
     if (m_measurePerformance) ++m_performanceCounters.queueSubmissions;
     m_currentSlot = (m_currentSlot + 1) % kSubmissionSlots;

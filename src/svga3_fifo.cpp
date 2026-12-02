@@ -137,6 +137,15 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
             size_t offset = sizeof(SVGA3dCmdSurfaceDMA);
 
             size_t remaining = payloadSize - offset;
+            /* vmwgfx appends an SVGA3dCmdSurfaceDMASuffix after the boxes.
+             * Its flags are hints only; maximumOffset needs no handling since
+             * every guest access is bounds-checked anyway. */
+            SVGA3dSurfaceDMAFlags dmaFlags{};
+            if (remaining % sizeof(SVGA3dCopyBox) == sizeof(SVGA3dCmdSurfaceDMASuffix)) {
+                SVGA3dCmdSurfaceDMASuffix suffix;
+                memcpy(&suffix, payload + payloadSize - sizeof(suffix), sizeof(suffix));
+                if (suffix.suffixSize == sizeof(suffix)) dmaFlags = suffix.flags;
+            }
             uint32_t numBoxes = remaining / sizeof(SVGA3dCopyBox);
             const auto *boxes = reinterpret_cast<const SVGA3dCopyBox*>(payload + offset);
 
@@ -155,10 +164,13 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                 }
             }
 
+            auto *hinted = pCmd->transfer == SVGA3D_WRITE_HOST_VRAM ? dev->surfaceMgr->getSurface(pCmd->host.sid) : nullptr;
+            if (hinted) hinted->setUploadHints(dmaFlags.discard, dmaFlags.unsynchronized);
             Svga3VlknStatus st = dev->surfaceMgr->surfaceDMA(
                 pCmd->guest, pCmd->host, pCmd->transfer,
                 boxes, numBoxes, dev->guestMem.get()
             );
+            if (hinted) hinted->setUploadHints(false, false);
 
             *bytesRead = payloadSize;
             return st;
@@ -855,7 +867,9 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
             }
             if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
             if (dev->backend && !dev->backend->isDeviceLost()) {
-                Svga3VlknStatus fst = dev->backend->flushCommandBuffer();
+                // Async hosts learn completion via export_completion_fd.
+                Svga3VlknStatus fst = dev->asyncFences ? dev->backend->submitCommandBuffer()
+                                                       : dev->backend->flushCommandBuffer();
                 if (fst != SVGA3_VLKN_SUCCESS && !dev->backend->isDeviceLost()) return fst;
             }
             *bytesRead = sizeof(uint32_t);

@@ -263,6 +263,22 @@ Svga3VlknStatus svga3_vlkn_device_submit(Svga3VlknDevice *dev) {
     return dev->backend->submitCommandBuffer();
 }
 
+Svga3VlknStatus svga3_vlkn_device_set_async_fences(Svga3VlknDevice *dev, bool enabled) {
+    if (!dev || !dev->backend || !dev->surfaceMgr) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    std::lock_guard<std::mutex> lock(dev->mutex);
+    dev->asyncFences = enabled;
+    dev->surfaceMgr->enableImageTransferBatching(enabled);
+    return SVGA3_VLKN_SUCCESS;
+}
+
+Svga3VlknStatus svga3_vlkn_device_export_completion_fd(Svga3VlknDevice *dev, int *fd) {
+    if (fd) *fd = -1;
+    if (!dev || !dev->backend || !fd) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    std::lock_guard<std::mutex> lock(dev->mutex);
+    if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
+    return dev->backend->exportCompletionFd(fd);
+}
+
 Svga3VlknStatus svga3_vlkn_device_wait_idle(Svga3VlknDevice *dev)
 {
     if (!dev || !dev->backend) return SVGA3_VLKN_ERROR_INVALID_PARAM;

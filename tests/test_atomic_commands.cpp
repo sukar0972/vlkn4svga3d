@@ -100,7 +100,10 @@ static void VKAPI_CALL countFramebufferDestroys(VkDevice device, VkFramebuffer f
     savedDestroyFramebuffer(device, framebuffer, allocator);
 }
 
-static int checkSurfaceInvalidationWaitFailure() {
+/* Invalidating a surface used by pending commands must not wait for the GPU:
+ * its framebuffer is retired with the recording serial and destroyed exactly
+ * once, after those commands complete. Even a failing fence wait is never hit. */
+static int checkSurfaceInvalidationDefersDestruction() {
     Svga3VlknConfig cfg{};
     cfg.forceMockBackend = true;
     auto *dev = svga3_vlkn_device_create(&cfg);
@@ -108,28 +111,28 @@ static int checkSurfaceInvalidationWaitFailure() {
     const SVGA3dSize size{4, 4, 1};
     const SVGA3dSize replacementSize{8, 8, 1};
     const uint32_t sid = 1;
-    CHECK(svga3_vlkn_surface_define(dev, sid, 0, SVGA3D_A8R8G8B8, &size, 1) == SVGA3_VLKN_SUCCESS);
     CHECK(dev->contextMgr->createContext(1) == SVGA3_VLKN_SUCCESS);
     auto *ctx = dev->contextMgr->getContext(1);
-    CHECK(ctx->setRenderTarget(SVGA3D_RT_COLOR0, sid, 0, 0) == SVGA3_VLKN_SUCCESS);
-    auto *surface = dev->surfaceMgr->getSurface(sid);
     auto &backend = *dev->backend;
     auto &dispatch = backend.dispatch();
     const auto savedWait = dispatch.vkWaitForFences;
     savedDestroyFramebuffer = dispatch.vkDestroyFramebuffer;
     dispatch.vkDestroyFramebuffer = countFramebufferDestroys;
-    framebufferDestroys = 0;
-    const auto surfaceBytes = backend.resourceBudgets().surfaceBytes();
 
     enum class Operation { Destroy, Redefine, RedefineV2, ConvertToVolume };
     for (const auto operation : {Operation::Destroy, Operation::Redefine,
                                  Operation::RedefineV2, Operation::ConvertToVolume}) {
+        CHECK(svga3_vlkn_surface_define(dev, sid, 0, SVGA3D_A8R8G8B8, &size, 1) == SVGA3_VLKN_SUCCESS);
+        CHECK(ctx->setRenderTarget(SVGA3D_RT_COLOR0, sid, 0, 0) == SVGA3_VLKN_SUCCESS);
         CHECK(ctx->clear(SVGA3D_CLEAR_COLOR, 0, 1, 0, nullptr, 0) == SVGA3_VLKN_SUCCESS);
         CHECK(backend.isRenderPassActive());
+        framebufferDestroys = 0;
         waitCalls = 0;
+        // Volume conversion copies the old image and may wait; the rest must not.
+        const bool mayWait = operation == Operation::ConvertToVolume;
         failWaitAt = 1;
-        dispatch.vkWaitForFences = failQueueWait;
-        auto status = SVGA3_VLKN_SUCCESS;
+        if (!mayWait) dispatch.vkWaitForFences = failQueueWait;
+        auto status = SVGA3_VLKN_ERROR_DEVICE_LOST;
         switch (operation) {
         case Operation::Destroy:
             status = svga3_vlkn_surface_destroy(dev, sid);
@@ -146,17 +149,18 @@ static int checkSurfaceInvalidationWaitFailure() {
             break;
         }
         dispatch.vkWaitForFences = savedWait;
-        CHECK(status == SVGA3_VLKN_ERROR_DEVICE_LOST && !backend.isDeviceLost());
-        CHECK(waitCalls >= 1 && framebufferDestroys == 0);
-        CHECK(dev->surfaceMgr->getSurface(sid) == surface && !surface->isVolumeImage());
-        CHECK(backend.resourceBudgets().surfaceBytes() == surfaceBytes);
+        CHECK(status == SVGA3_VLKN_SUCCESS && !backend.isDeviceLost());
+        CHECK(mayWait || (waitCalls == 0 && framebufferDestroys == 0));
+        CHECK(backend.flushCommandBuffer() == SVGA3_VLKN_SUCCESS);
+        CHECK(framebufferDestroys == 1);
+        if (dev->surfaceMgr->exists(sid)) CHECK(svga3_vlkn_surface_destroy(dev, sid) == SVGA3_VLKN_SUCCESS);
+        CHECK(backend.flushCommandBuffer() == SVGA3_VLKN_SUCCESS);
+        CHECK(framebufferDestroys == 1 && !dev->surfaceMgr->exists(sid));
+        CHECK(backend.resourceBudgets().surfaceBytes() == 0);
     }
-
-    CHECK(svga3_vlkn_surface_destroy(dev, sid) == SVGA3_VLKN_SUCCESS);
-    CHECK(framebufferDestroys == 1 && !dev->surfaceMgr->exists(sid));
-    CHECK(backend.resourceBudgets().surfaceBytes() == 0);
+    dispatch.vkDestroyFramebuffer = savedDestroyFramebuffer;
     svga3_vlkn_device_destroy(dev);
-    std::puts("Surface and framebuffer survive failed fence wait, then destroy succeeds on retry: PASS");
+    std::puts("Surface invalidation defers framebuffer destruction past pending commands without waiting: PASS");
     return 0;
 }
 
@@ -211,7 +215,7 @@ static int checkStickyLossModes() {
 int main() {
     CHECK(checkStickyLossModes()==0);
     CHECK(checkDeferredImages()==0);
-    CHECK(checkSurfaceInvalidationWaitFailure()==0);
+    CHECK(checkSurfaceInvalidationDefersDestruction()==0);
     Svga3VlknConfig cfg{}; cfg.forceMockBackend = true;
     auto *dev = svga3_vlkn_device_create(&cfg); CHECK(dev);
     CHECK(dev->contextMgr->createContext(1) == SVGA3_VLKN_SUCCESS);

@@ -1555,6 +1555,8 @@ static void TestFramebufferCacheLifetime() {
     auto &dispatch=dev->backend->dispatch(); savedDestroyFramebuffer=dispatch.vkDestroyFramebuffer;
     dispatch.vkDestroyFramebuffer=countDestroyFramebuffer; destroyedFramebufferCount=0;
     TEST_CHECK(svga3_vlkn_surface_destroy(dev,90)==SVGA3_VLKN_SUCCESS, "Destroy inactive cached target");
+    TEST_CHECK(destroyedFramebufferCount==0, "Destroyed target's framebuffer outlives recorded commands");
+    TEST_CHECK(dev->backend->flushCommandBuffer()==SVGA3_VLKN_SUCCESS, "Complete commands using the target");
     TEST_CHECK(destroyedFramebufferCount==1, "Retire inactive destroyed target without discarding unrelated framebuffer");
     dispatch.vkDestroyFramebuffer=savedDestroyFramebuffer;
     svga3_vlkn_device_destroy(dev);

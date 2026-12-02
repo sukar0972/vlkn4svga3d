@@ -17,12 +17,14 @@
 
 namespace svga3_vlkn {
 
-/* Device-level calls are externally serialized. Three command buffers share
- * one queue; each submission owns a fence until its buffer can be reused.
- * Uploads retain disjoint staging ranges across submissions. Staging wraps,
- * CPU readbacks, guest fences and resource destruction drain all submissions
- * before reusing memory. Completion serials advance only at these drains, so
- * context constant rings cannot reset over another in-flight draw.
+/* Device-level calls are externally serialized. kSubmissionSlots command
+ * buffers share one queue; each submission owns a fence and the recording
+ * serial it carried. Submissions complete in queue order, so the completed
+ * serial advances to the newest signalled submission whenever a new command
+ * buffer begins, a slot is reused or the queue drains; retired resources
+ * tagged with a serial are freed once it completes. Uploads retain disjoint
+ * staging ranges until a full drain rewinds staging. Users of shared
+ * rings must track their own per-serial ranges: completion can be partial.
  * The pre-flush hook only ends render passes; it must not call transfer APIs
  * because callers may hold the non-recursive staging mutex. */
 struct PerformanceCounters {
@@ -52,6 +54,11 @@ public:
     void shutdown();
     const char *initializationError() const { return m_initializationError; }
     Svga3VlknStatus waitIdle();
+    /* Submits recorded work, then stores in *fd a sync_file that signals once
+     * everything submitted so far has completed, or -1 when that is already
+     * true. The caller owns fd. Without SYNC_FD fence export this drains and
+     * returns -1, preserving synchronous semantics. */
+    Svga3VlknStatus exportCompletionFd(int *fd);
     bool isDeviceLost() const { return m_deviceLost; }
     uint64_t completedSubmissionSerial() const { return m_completedSubmissionSerial; }
 
@@ -104,6 +111,12 @@ public:
     void cleanupRetiredBuffers(bool forceAll = false);
     void retireImage(VkImage image, VkDeviceMemory memory, std::vector<VkImageView> views);
     void cleanupRetiredImages();
+    /* Destroyed once the command buffer currently being recorded (or, when
+     * none is, the last submitted one) completes. */
+    void retireFramebuffer(VkFramebuffer framebuffer);
+    void retireDescriptorSets(std::vector<VkDescriptorSet> sets);
+    /* Serial of the command buffer the next recorded command will join. */
+    uint64_t nextCommandSerial() const { return m_cmdBufferRecording ? m_recordingSerial : m_recordingSerial + 1; }
 
     /* Render pass execution with state tracking and safety guard */
     bool isRenderPassActive() const { return m_renderPassActive; }
@@ -228,21 +241,28 @@ private:
     size_t m_framebufferSize = 0;
     VkPhysicalDeviceMemoryProperties m_memProps;
 
-    static constexpr uint32_t kSubmissionSlots = 3;
+    static constexpr uint32_t kSubmissionSlots = 16;
     struct SubmissionSlot {
         VkCommandBuffer commands = VK_NULL_HANDLE;
         VkFence fence = VK_NULL_HANDLE;
         bool pending = false;
         bool needsReset = false;
+        uint64_t serial = 0;
     };
     std::array<SubmissionSlot, kSubmissionSlots> m_submissions{};
     uint32_t m_currentSlot = 0;
     uint64_t m_lastSubmittedSerial = 0;
     Svga3VlknStatus prepareSubmissionSlot();
+    void pollCompletedSubmissions();
+    void advanceCompletedSerial(uint64_t serial);
+    PFN_vkGetFenceStatus m_getFenceStatus = nullptr;
     Svga3VlknStatus drainSubmissions();
     VkResult waitForSubmission(VkFence fence);
     VkCommandPool m_cmdPool;
     VkCommandBuffer m_cmdBuffer;
+    // Exportable fence signalled by an empty submission after earlier work.
+    VkFence m_completionFence = VK_NULL_HANDLE;
+    PFN_vkGetFenceFdKHR m_getFenceFd = nullptr;
     PFN_vkResetFences m_resetSubmissionFence = nullptr;
     PFN_vkGetFenceStatus m_submissionFenceStatus = nullptr;
     PFN_vkWaitForFences m_waitSubmissionFence = nullptr;
@@ -274,6 +294,13 @@ private:
         uint64_t serial;
     };
     std::vector<RetiredImage> m_retiredImages;
+    struct RetiredObjects {
+        VkFramebuffer framebuffer;
+        std::vector<VkDescriptorSet> sets;
+        uint64_t serial;
+    };
+    std::vector<RetiredObjects> m_retiredObjects;
+    void cleanupRetiredObjects(bool forceAll);
 
     VkDescriptorPool m_descriptorPool;
 

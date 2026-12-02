@@ -22,6 +22,7 @@ struct Svga3VlknDevice {
 
     std::unordered_set<uint32_t> dxContexts;
     size_t dxContextLimit = 256;
+    bool asyncFences = false;  // FENCE submits; the host reports completion
 
     Svga3VlknStats stats;
     std::mutex mutex;

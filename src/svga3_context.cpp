@@ -1852,6 +1852,17 @@ void VlknContext::endRenderPassIfActive() {
     }
 }
 
+void VlknContext::retireDescriptorSetCache() {
+    std::vector<VkDescriptorSet> sets;
+    sets.reserve(m_descriptorSetCache.size());
+    for (const auto &entry : m_descriptorSetCache) sets.push_back(entry.second);
+    m_backend->retireDescriptorSets(std::move(sets));
+    m_descriptorSetCache.clear();
+    m_descriptorSet = VK_NULL_HANDLE;
+    m_descriptorSetInitialized = false;
+    m_descriptorSetDirty = true;
+}
+
 void VlknContext::clearDescriptorSetCache() {
     if (m_backend && m_backend->isDeviceLost()) return;
     if (!m_backend || m_descriptorSetCache.empty()) {
@@ -1874,14 +1885,36 @@ void VlknContext::clearDescriptorSetCache() {
     m_descriptorSetInitialized = false;
 }
 
+bool VlknContext::allocateConstantSlice(size_t size, size_t *offset) {
+    const uint64_t completed = m_backend->completedSubmissionSerial();
+    while (!m_constantRingMarks.empty() && m_constantRingMarks.front().first <= completed) {
+        m_constantRingTail = m_constantRingMarks.front().second;
+        m_constantRingMarks.pop_front();
+    }
+    if (m_constantRingMarks.empty()) m_constantRingCursor = m_constantRingTail = 0;
+    if (size > m_constantRingSize) return false;
+    /* Free space is [cursor, size) + [0, tail) when the cursor is ahead of
+     * the tail, else [cursor, tail). Keep the cursor strictly behind the
+     * tail so a full ring is never mistaken for an empty one. */
+    size_t start = m_constantRingCursor;
+    if (m_constantRingMarks.empty() || start >= m_constantRingTail) {
+        if (start + size > m_constantRingSize) {
+            if (!m_constantRingMarks.empty() && size >= m_constantRingTail) return false;
+            start = 0;
+        }
+    } else if (start + size >= m_constantRingTail) {
+        return false;
+    }
+    *offset = start;
+    return true;
+}
+
 Svga3VlknStatus VlknContext::invalidateSurface(uint32_t sid) {
     endRenderPassIfActive();
-    /* The surface may still be referenced by recorded draws or descriptors. */
-    const auto status = m_backend->flushCommandBuffer();
-    if (status != SVGA3_VLKN_SUCCESS) return status;
-    /* Descriptor sets are immutable while commands using them are pending.
-     * Retire the cache after the flush so destroyed image views are released. */
-    clearDescriptorSetCache();
+    /* Recorded draws may still reference the surface through framebuffers
+     * and descriptor sets. Retire those with the current command serial;
+     * the surface's own image is retired the same way when destroyed. */
+    retireDescriptorSetCache();
     m_descriptorSetDirty = true;
 
     /* A destroyed surface can belong to an inactive cached framebuffer.
@@ -1899,9 +1932,7 @@ Svga3VlknStatus VlknContext::invalidateSurface(uint32_t sid) {
             m_fbColorView = VK_NULL_HANDLE;
             m_fbDepthView = VK_NULL_HANDLE;
         }
-        if (it->second != VK_NULL_HANDLE) {
-            m_backend->dispatch().vkDestroyFramebuffer(m_backend->device(), it->second, nullptr);
-        }
+        m_backend->retireFramebuffer(it->second);
         it = m_framebufferCache.erase(it);
     }
 
@@ -2992,25 +3023,30 @@ Svga3VlknStatus VlknContext::draw(SVGA3dPrimitiveType primitiveType,
      * derived matrix and viewport constants on every draw. */
     {
         if (m_constantRingMapped && m_constantRingBuffer) {
-            const uint64_t submissionSerial = m_backend->completedSubmissionSerial();
-            if (submissionSerial != m_constantRingSubmissionSerial) {
-                m_constantRingCursor = 0;
-                m_constantRingSubmissionSerial = submissionSerial;
+            /* A slice is protected only by the serial that allocated it, so a
+             * draw in a newer command buffer must not reuse an older one. */
+            if (m_constantRingSubmissionSerial != m_backend->nextCommandSerial())
                 m_constantsDirty = true;
-            }
             if (m_constantsDirty || m_boundVS == SVGA3D_INVALID_ID || pretransformed) {
                 const size_t slotSize = m_constantRingStride * 2;
-                if (m_constantRingCursor + slotSize > m_constantRingSize) {
-                    /* The ring is full. Submit and wait before reusing any slice. */
+                size_t sliceOffset = 0;
+                if (!allocateConstantSlice(slotSize, &sliceOffset)) {
+                    /* Every range is still in flight. Wait, then start over. */
                     endRenderPassIfActive();
                     Svga3VlknStatus fst = m_backend->flushCommandBuffer();
                     if (fst != SVGA3_VLKN_SUCCESS) return fst;
-                    m_constantRingCursor = 0;
-                    m_constantRingSubmissionSerial = m_backend->completedSubmissionSerial();
                     rpStatus = ensureRenderPassActive();
                     if (rpStatus != SVGA3_VLKN_SUCCESS) return rpStatus;
-                    m_constantRingSubmissionSerial = m_backend->completedSubmissionSerial();
+                    if (!allocateConstantSlice(slotSize, &sliceOffset))
+                        return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
                 }
+                const uint64_t sliceSerial = m_backend->nextCommandSerial();
+                if (!m_constantRingMarks.empty() && m_constantRingMarks.back().first == sliceSerial)
+                    m_constantRingMarks.back().second = sliceOffset + slotSize;
+                else
+                    m_constantRingMarks.emplace_back(sliceSerial, sliceOffset + slotSize);
+                m_constantRingSubmissionSerial = sliceSerial;
+                m_constantRingCursor = sliceOffset;
 
                 const size_t vsOffset = m_constantRingCursor;
                 const size_t psOffset = vsOffset + m_constantRingStride;
