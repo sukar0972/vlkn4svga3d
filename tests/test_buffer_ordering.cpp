@@ -787,10 +787,9 @@ int main() {
   const uint32_t depthPixel = pixels[48 * 64 + 40];
   correct &= (depthPixel & 0x00ffffff) == 0x00404040;
   printf("depth texture sample pixel=0x%08x expected=0xff404040\n", depthPixel);
-  // The guest's normalized 24-bit texture fallback uses D24S8_INT when
-  // floating DF24 is unavailable. Keep raw depth sampling valid for that
-  // fallback and both ordinary packed 24-bit formats.
-  for (auto format : {SVGA3D_Z_D24S8_INT, SVGA3D_Z_D24X8, SVGA3D_Z_D24S8}) {
+  // Stock Mesa samples DF24 and D24S8_INT as raw depth; the legacy packed
+  // 24-bit formats must stay valid too.
+  for (auto format : {SVGA3D_Z_DF24, SVGA3D_Z_D24S8_INT, SVGA3D_Z_D24X8, SVGA3D_Z_D24S8}) {
     correct &= svga3_vlkn_surface_define(d, 5, 0, format, &depthSize, 1) ==
                SVGA3_VLKN_SUCCESS;
     correct &= svga3_vlkn_context_set_render_target(d, 1, SVGA3D_RT_DEPTH,

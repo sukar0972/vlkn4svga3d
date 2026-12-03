@@ -880,7 +880,9 @@ Svga3VlknStatus VlknContext::setRenderState(SVGA3dRenderStateName state, uint32_
         return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
     if (state == SVGA3D_RS_POINTSIZE || state == SVGA3D_RS_POINTSIZEMIN || state == SVGA3D_RS_POINTSIZEMAX) {
         float size; memcpy(&size, &value, sizeof(size));
-        if (!std::isfinite(size) || size != 1.0f) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        if (!std::isfinite(size) || size < 0.0f) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        /* Point sizes reach the vertex shader through its constant bank. */
+        if (renderState(state) != value) m_constantsDirty = true;
     }
     if (state == SVGA3D_RS_OUTPUTGAMMA) {
         float gamma; memcpy(&gamma, &value, sizeof(gamma));
@@ -3085,6 +3087,14 @@ Svga3VlknStatus VlknContext::draw(SVGA3dPrimitiveType primitiveType,
                     }
                 };
                 uploadIntegerBanks(vsOffset,m_vsConsts); uploadIntegerBanks(psOffset,m_psConsts);
+                {
+                    float point[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+                    const uint32_t states[3] = {SVGA3D_RS_POINTSIZE, SVGA3D_RS_POINTSIZEMIN, SVGA3D_RS_POINTSIZEMAX};
+                    for (unsigned i = 0; i < 3; ++i) { uint32_t v = renderState(states[i]); memcpy(&point[i], &v, 4); }
+                    point[2] = std::min(point[2], m_backend->maxPointSize());
+                    point[1] = std::min(point[1], point[2]);
+                    memcpy(mapped + vsOffset + kShaderPointOffset * 16, point, sizeof(point));
+                }
                 m_vsConstDynamicOffset = static_cast<uint32_t>(vsOffset);
                 m_psConstDynamicOffset = static_cast<uint32_t>(psOffset);
                 m_constantRingCursor += slotSize;

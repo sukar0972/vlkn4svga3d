@@ -20,7 +20,9 @@ Support is incomplete. DirectX 10/11 rendering is unsupported, and guest compati
 
 **Specs:** Intel Core i5-7500T · Intel HD Graphics 630 at default clocks · Proxmox VE 9.1 with the v0.1.0 package · Debian 12 guest · 2 vCPUs · 800×600.
 
-¹ vlkn4svga3d scores are from v0.1.0 (Piglit focused selection 140 pass / 1 fail / 5 skip on both drivers); repeated runs vary by about 1%. Terrain is unsupported by vlkn4svga3d.
+¹ vlkn4svga3d scores are from v0.1.0; repeated runs vary by about 1%. Terrain is unsupported by vlkn4svga3d.
+
+**Accuracy** (Piglit focused selection, 146 cases): **137 pass / 5 fail / 4 skip** with the guest's stock Mesa 22.3.6. Four of those failures come from stock Mesa's VGPU9 driver and cannot be fixed on the host: constant-alpha blending, separate front/back stencil state, RGB12/RGB16 destination alpha, and flipped D24S8 blits. The optional [guest Mesa patch](tools/mesa-guest/README.md) passes them, giving 141 / 1 / 4. The remaining failure is a Piglit error-code expectation, and the skips need OpenGL 3.0 / GLSL 1.30 or vertex-shader textures, which Mesa's VGPU9 driver does not expose.
 
 ## Build
 

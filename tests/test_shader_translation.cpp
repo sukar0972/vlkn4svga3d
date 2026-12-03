@@ -124,6 +124,21 @@ int main() {
     res = backend->dispatch().vkCreateShaderModule(backend->device(), &smInfo, nullptr, &psModule);
     TEST_CHECK(res == VK_SUCCESS, "Create VkShaderModule from translated PS SPIR-V on Lavapipe");
 
+    /* 2b. Stock Mesa declares 1D/rect shadow samplers as SVGA3DSAMP_UNKNOWN (0). */
+    std::vector<uint32_t> unknownSampler(std::begin(psBytecode), std::end(psBytecode));
+    /* D3DSPR_SAMPLER (10) splits across bits 30:28 and 12:11. */
+    unknownSampler[12] = 0x80000000u | (2u << 28) | (1u << 11) | (0xFu << 16);
+    unknownSampler[16] = 0x80000000u | (2u << 28) | (1u << 11) | (0xE4u << 16);
+    unknownSampler[11] = 0x80000000u; /* DCL sampler type 0 */
+    std::vector<uint32_t> unknownSpirv;
+    st = svga3_vlkn::svga3_translate_shader_d3d9(
+        SVGA3D_SHADERTYPE_PS, unknownSampler.data(), uint32_t(unknownSampler.size()), unknownSpirv, err);
+    TEST_CHECK(st == SVGA3_VLKN_SUCCESS, "Unknown sampler type translates as 2D");
+    unknownSampler[11] = 0x80000000u | (1u << 27); /* type 1 is not a D3D9 sampler type */
+    st = svga3_vlkn::svga3_translate_shader_d3d9(
+        SVGA3D_SHADERTYPE_PS, unknownSampler.data(), uint32_t(unknownSampler.size()), unknownSpirv, err);
+    TEST_CHECK(st != SVGA3_VLKN_SUCCESS, "Invalid sampler type rejected: " + err);
+
     /* 3. Negative Control: Malformed / Unsupported Opcode */
     const uint32_t badBytecode[] = {
         0xFFFF0300,
