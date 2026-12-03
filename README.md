@@ -14,12 +14,13 @@ Support is incomplete. DirectX 10/11 rendering is unsupported, and guest compati
 
 | Renderer | glmark2 score¹ | Relative score |
 | --- | ---: | --- |
-| **vlkn4svga3d** | **647** | ████████████████████ |
-| Mesa llvmpipe | 193 | ██████ |
+| **vlkn4svga3d** (host Mesa 26.2.4) | **1010** | ████████████████████ |
+| **vlkn4svga3d** (Proxmox 9.1 Mesa 25.0.7) | **923** | ██████████████████ |
+| Mesa llvmpipe | 193 | ████ |
 
-**Specs:** Intel Core i5-7500T · Intel HD Graphics 630 · Debian 12 guest · 2 vCPUs · 800×600.
+**Specs:** Intel Core i5-7500T · Intel HD Graphics 630 at default clocks · Proxmox VE 9.1 with the v0.1.0 package · Debian 12 guest · 2 vCPUs · 800×600.
 
-¹ Median scores from separate runs; terrain is unsupported by vlkn4svga3d.
+¹ vlkn4svga3d scores are from v0.1.0 (Piglit focused selection 140 pass / 1 fail / 5 skip on both drivers); repeated runs vary by about 1%. Terrain is unsupported by vlkn4svga3d.
 
 ## Build
 
