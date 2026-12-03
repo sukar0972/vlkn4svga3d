@@ -73,6 +73,7 @@ enum SpvOp {
     SpvOpSLessThan = 177,
     SpvOpFOrdEqual = 180,
     SpvOpFOrdNotEqual = 182,
+    SpvOpIsNan = 156,
     SpvOpFOrdLessThan = 184,
     SpvOpFOrdGreaterThan = 186,
     SpvOpFOrdLessThanEqual = 188,

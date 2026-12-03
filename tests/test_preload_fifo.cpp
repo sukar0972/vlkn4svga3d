@@ -103,10 +103,11 @@ int main() {
   Svga3VlknConfig capConfig{}; capConfig.forceMockBackend = true;
   g_vlknDev = svga3_vlkn_device_create(&capConfig);
   if (!g_vlknDev) return 1;
-  bool depthCaps=false,df24Enabled=false,displayCaps=true;
+  bool depthCaps=false,df24Hidden=false,displayCaps=true;
   for (const auto &cap:g_DevCaps) {
     if (cap.id==SVGA3D_DEVCAP_SURFACEFMT_Z_D16) depthCaps=advertised_devcap(cap)!=0;
-    if (cap.id==SVGA3D_DEVCAP_SURFACEFMT_Z_DF24) df24Enabled=advertised_devcap(cap)!=0;
+    // Windows maps DF24 to D24FS8 (with stencil); our DF24 is depth-only.
+    if (cap.id==SVGA3D_DEVCAP_SURFACEFMT_Z_DF24) df24Hidden=advertised_devcap(cap)==0;
     if (cap.id==SVGA3D_DEVCAP_SURFACEFMT_X8R8G8B8 ||
         cap.id==SVGA3D_DEVCAP_SURFACEFMT_R5G6B5) {
       const uint32_t required=SVGA3DFORMAT_OP_DISPLAYMODE | SVGA3DFORMAT_OP_3DACCELERATION |
@@ -122,7 +123,7 @@ int main() {
     }
   }
   printf("display formats support matching render targets without alpha display modes: %s\n",displayCaps?"PASS":"FAIL");
-  if (!depthCaps || !df24Enabled || !displayCaps) return 1;
+  if (!depthCaps || !df24Hidden || !displayCaps) return 1;
   const char *opengl = getenv("SVGA3_VLKN_WINDOWS_OPENGL");
   const std::string savedOpenGL = opengl ? opengl : "";
   bool shaderProfileOk = true;

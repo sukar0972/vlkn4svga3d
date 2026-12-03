@@ -827,7 +827,7 @@ void VlknContext::initDefaultRenderStates() {
     renderState(SVGA3D_RS_SCISSORTESTENABLE) = 0;
     renderState(SVGA3D_RS_POINTSIZE) = 0x3f800000;
     renderState(SVGA3D_RS_POINTSIZEMIN) = 0x3f800000;
-    renderState(SVGA3D_RS_POINTSIZEMAX) = 0x3f800000;
+    renderState(SVGA3D_RS_POINTSIZEMAX) = 0x42800000; /* D3D9 default 64, clamped to the device */
     renderState(SVGA3D_RS_POINTSPRITEENABLE) = 0;
     renderState(SVGA3D_RS_OUTPUTGAMMA) = 0x3f800000;
     renderState(SVGA3D_RS_SLOPESCALEDEPTHBIAS) = 0;
@@ -1396,7 +1396,12 @@ Svga3VlknStatus VlknContext::defineShader(uint32_t shid, SVGA3dShaderType type, 
                 const uint32_t reg = bytecode[pc+2];
                 const uint32_t type = ((reg >> 28) & 7) | ((reg >> 8) & 0x18);
                 if (type == 10 && (reg & 0x7FF) < 16)
-                    shader.samplerDimensions[reg & 0x7FF] = (bytecode[pc+1] >> 27) & 15;
+                {
+                    /* Type 0 (SVGA3DSAMP_UNKNOWN) is translated as 2D; record
+                     * it as 2D so draw-time checks see the same dimension. */
+                    const uint32_t dimension = (bytecode[pc+1] >> 27) & 15;
+                    shader.samplerDimensions[reg & 0x7FF] = dimension ? dimension : 2;
+                }
             }
             if (!length) break;
             pc += 1 + length;
@@ -3091,8 +3096,12 @@ Svga3VlknStatus VlknContext::draw(SVGA3dPrimitiveType primitiveType,
                     float point[4] = {1.0f, 1.0f, 1.0f, 0.0f};
                     const uint32_t states[3] = {SVGA3D_RS_POINTSIZE, SVGA3D_RS_POINTSIZEMIN, SVGA3D_RS_POINTSIZEMAX};
                     for (unsigned i = 0; i < 3; ++i) { uint32_t v = renderState(states[i]); memcpy(&point[i], &v, 4); }
-                    point[2] = std::min(point[2], m_backend->maxPointSize());
-                    point[1] = std::min(point[1], point[2]);
+                    /* Vulkan needs a size inside the device's range (exactly 1
+                     * without largePoints), so clamp the bounds before the shader
+                     * clamps the chosen size to them. */
+                    const float deviceMin = m_backend->minPointSize(), deviceMax = m_backend->maxPointSize();
+                    point[1] = std::clamp(point[1], deviceMin, deviceMax);
+                    point[2] = std::clamp(point[2], point[1], deviceMax);
                     memcpy(mapped + vsOffset + kShaderPointOffset * 16, point, sizeof(point));
                 }
                 m_vsConstDynamicOffset = static_cast<uint32_t>(vsOffset);

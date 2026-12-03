@@ -161,6 +161,12 @@ public:
     float maxPointSize() const {
         return m_features.largePoints ? std::max(1.0f, m_props.limits.pointSizeRange[1]) : 1.0f;
     }
+    /* Smallest valid point; always positive. */
+    float minPointSize() const {
+        if (!m_features.largePoints) return 1.0f;
+        const float low = m_props.limits.pointSizeRange[0];
+        return low > 0.0f ? std::min(low, maxPointSize()) : 1.0f;
+    }
     const VkPhysicalDeviceFeatures& features() const { return m_features; }
     bool customBorderColors() const { return m_customBorderColors; }
     bool imageFormatList() const { return m_imageFormatList; }

@@ -720,6 +720,11 @@ static uint32_t advertised_devcap(const DevCapInfo &cap) {
         return value;
     }
     switch (cap.id) {
+    case SVGA3D_DEVCAP_SURFACEFMT_Z_DF24:
+        /* Windows maps DF24 to D3DFMT_D24FS8 (with stencil); our DF24 is
+         * depth-only, so keep it hidden from the WDDM profile. */
+        value = 0;
+        break;
     case SVGA3D_DEVCAP_VERTEX_SHADER_VERSION:
         /* Windows VMware UMDs consume legacy SVGA version enumerants,
          * rather than the packed shader versions used by the core/Linux
