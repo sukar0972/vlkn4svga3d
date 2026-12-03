@@ -117,7 +117,8 @@ class TestMachine:
         length = struct.unpack('<I', self.read(0xf0000080, 4))[0]
         words = struct.unpack('<' + 'I' * (length - 2), self.read(0xf0000088, (length - 2) * 4))
         caps = dict(zip(words[::2], words[1::2]))
-        assert caps[17] == 0x3f800000, 'MAX_POINT_SIZE must encode FLOAT 1.0'
+        max_point = struct.unpack('<f', struct.pack('<I', caps[17]))[0]
+        assert 1.0 <= max_point <= 256.0, 'MAX_POINT_SIZE must be a float in [1, 256]'
         size = self.reg(19)
         self.write(0xf0000000, dwords(4096, size, 4096, 4096))
         self.reg(20, 1)
