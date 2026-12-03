@@ -79,6 +79,16 @@ class TestMachine:
     def read(self, addr, length):
         return bytes.fromhex(self.qt(f'read {addr:#x} {length:#x}').removeprefix('0x'))
 
+    def wait_read(self, addr, expected, timeout=10):
+        # The FIFO worker thread and async fence retirement complete after
+        # SVGA_REG_SYNC returns, so poll instead of reading once.
+        deadline = time.monotonic() + timeout
+        while True:
+            got = self.read(addr, len(expected))
+            if got == expected or time.monotonic() >= deadline:
+                return got
+            time.sleep(0.01)
+
     def cfg(self, offset, value=None):
         self.qt(f'outl 0xcf8 {0x80001000 + offset:#x}')
         if value is None:
@@ -113,6 +123,14 @@ class TestMachine:
         self.reg(20, 1)
         return size
 
+    def sync(self, timeout=10):
+        # Like vmwgfx: set FIFO_BUSY, ring SYNC, and wait for the device to
+        # clear BUSY at the end of a FIFO pass. This proves the worker has
+        # examined everything published before the kick.
+        self.write(0xf0000488, dwords(1))
+        self.reg(21, 1)
+        assert self.wait_read(0xf0000488, dwords(0), timeout) == dwords(0), 'FIFO pass never completed'
+
     def submit(self, data, start=4096):
         size = self.reg(19)
         tail = min(len(data), size - start)
@@ -121,7 +139,7 @@ class TestMachine:
             self.write(0xf0001000, data[tail:])
         end = 4096 + (start - 4096 + len(data)) % (size - 4096)
         self.write(0xf0000008, dwords(end, start))
-        self.reg(21, 1)
+        self.sync()
         return end
 
     def close(self):
@@ -156,36 +174,40 @@ def main():
             wire += packet(1058, 1, 0, 0, 16, 16, 0, 0)
             wire += dwords(30, 77)
             end = machine.submit(wire)
-            assert machine.read(0xf000000c, 4) == dwords(end)
-            assert machine.read(0xf0000018, 4) == dwords(77)
+            assert machine.wait_read(0xf000000c, dwords(end)) == dwords(end)
+            assert machine.wait_read(0xf0000018, dwords(77)) == dwords(77)
             assert machine.read(0xe0000000, 16 * 16 * 4) == dwords(0xff2468ac) * 256
             # Read back through a GMR backed by actual QEMU guest RAM.
             wire = dwords(41, 3, 1, 42, 3, 0, 0, 1, 0x200)
             wire += packet(1044, 3, 0, 64, 1, 0, 0, 2, 0, 0, 0, 16, 16, 1, 0, 0, 0)
             wire += dwords(30, 81)
             machine.submit(wire)
+            assert machine.wait_read(0xf0000018, dwords(81)) == dwords(81)
             assert machine.read(0x200000, 1024) == dwords(0xff2468ac) * 256
             # Upload from the same GMR and check presentation reads the new data.
             machine.write(0x200000, dwords(0xffabcdef) * 256)
             wire = packet(1044, 3, 0, 64, 1, 0, 0, 1, 0, 0, 0, 16, 16, 1, 0, 0, 0)
             wire += packet(1058, 1, 0, 0, 16, 16, 0, 0) + dwords(30, 82)
             machine.submit(wire)
+            assert machine.wait_read(0xf0000018, dwords(82)) == dwords(82)
             assert machine.read(0xe0000000, 1024) == dwords(0xffabcdef) * 256
             # Wrap a fence across the ring boundary.
             end = machine.submit(dwords(30, 78), start=size - 4)
-            assert machine.read(0xf000000c, 4) == dwords(end)
-            assert machine.read(0xf0000018, 4) == dwords(78)
+            assert machine.wait_read(0xf000000c, dwords(end)) == dwords(end)
+            assert machine.wait_read(0xf0000018, dwords(78)) == dwords(78)
             # An incomplete packet must remain unconsumed until its tail arrives.
             machine.submit(dwords(30))
             assert machine.read(0xf000000c, 4) == dwords(4096)
+            assert machine.read(0xf0000018, 4) == dwords(78)
             machine.write(0xf0001004, dwords(79))
             machine.write(0xf0000008, dwords(4104))
-            machine.reg(21, 1)
-            assert machine.read(0xf0000018, 4) == dwords(79)
+            machine.sync()
+            assert machine.read(0xf000000c, 4) == dwords(4104)
+            assert machine.wait_read(0xf0000018, dwords(79)) == dwords(79)
             # Native FIFO register storage must not overlap command payloads.
             machine.write(0xf0000000, dwords(2048, size, 2056, 2048))
             machine.write(0xf0000800, dwords(30, 0xbad))
-            machine.reg(21, 1)
+            machine.sync()
             assert machine.read(0xf000000c, 4) == dwords(2048)
             assert machine.read(0xf0000018, 4) == dwords(79)
             machine.command('system_reset')
@@ -194,7 +216,7 @@ def main():
             assert machine.reg(1) == 0
             machine.configure()
             end = machine.submit(dwords(30, 80))
-            assert machine.read(0xf0000018, 4) == dwords(80)
+            assert machine.wait_read(0xf0000018, dwords(80)) == dwords(80)
             # Migration must fail explicitly until renderer state is serializable.
             status = machine.command('migrate', {'uri': 'exec:cat >/dev/null'}, allow_error=True)
             assert 'error' in status and 'SVGA3D' in status['error']['desc'], status
