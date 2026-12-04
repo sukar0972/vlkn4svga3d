@@ -69,6 +69,7 @@ enum SpvOp {
     SpvOpDot = 148,
     SpvOpSelect = 169,
     SpvOpIEqual = 170,
+    SpvOpBitwiseAnd = 199,
     SpvOpINotEqual = 171,
     SpvOpSLessThan = 177,
     SpvOpFOrdEqual = 180,

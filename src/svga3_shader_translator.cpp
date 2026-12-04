@@ -2527,9 +2527,18 @@ Svga3VlknStatus svga3_translate_shader_d3d9(SVGA3dShaderType shaderType,
         b.emitInst(b.functionDefinitions, SpvOpLoad, {typeV4Bool, writtenV, pointWrittenVar});
         b.emitInst(b.functionDefinitions, SpvOpCompositeExtract, {typeBool, written, writtenV, 0});
         b.emitInst(b.functionDefinitions, SpvOpSelect, {typeFloat, chosen, written, shaderSize, stateSize});
-        b.emitInst(b.functionDefinitions, SpvOpExtInst, {typeFloat, clamped, glslSetId, GLSLstd450FClamp, chosen, minSize, maxSize});
+        /* Replace NaN/Inf before clamping. Test the exponent bits with integer
+         * ops: float NaN checks may be optimised away without
+         * SignedZeroInfNanPreserve, and FClamp of NaN is undefined. */
+        const uint32_t expMask = b.allocId(), bits = b.allocId(), exponent = b.allocId(), nonFinite = b.allocId(), finite = b.allocId();
+        b.emitInst(b.typesConstantsGlobals, SpvOpConstant, {typeUInt, expMask, 0x7f800000u});
+        b.emitInst(b.functionDefinitions, SpvOpBitcast, {typeUInt, bits, chosen});
+        b.emitInst(b.functionDefinitions, SpvOpBitwiseAnd, {typeUInt, exponent, bits, expMask});
+        b.emitInst(b.functionDefinitions, SpvOpIEqual, {typeBool, nonFinite, exponent, expMask});
+        b.emitInst(b.functionDefinitions, SpvOpSelect, {typeFloat, finite, nonFinite, minSize, chosen});
+        b.emitInst(b.functionDefinitions, SpvOpExtInst, {typeFloat, clamped, glslSetId, GLSLstd450FClamp, finite, minSize, maxSize});
         /* The host makes min == max when only one size is valid (no
-         * largePoints); emit it directly so even a NaN PSIZE is valid. */
+         * largePoints); emit it directly. */
         const uint32_t fixed = b.allocId(), pointSize = b.allocId();
         b.emitInst(b.functionDefinitions, SpvOpFOrdEqual, {typeBool, fixed, minSize, maxSize});
         b.emitInst(b.functionDefinitions, SpvOpSelect, {typeFloat, pointSize, fixed, minSize, clamped});

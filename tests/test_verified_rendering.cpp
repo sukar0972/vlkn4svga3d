@@ -690,6 +690,22 @@ int main() {
         for (const auto& pixel : fb) redPoints += pixelMatches(pixel,255,0,0,255);
         TEST_CHECK(redPoints==1 && pixelMatches(fb[32*RT_W+32],255,0,0,255),
             "Oversized shader PSIZE clamps to POINTSIZEMAX without moving the point");
+        /* Distinct bounds: the shader's PSIZE 3 clamps to 2 (a 2x2 point at
+         * the pixel-boundary centre), while the POINTSIZE state of 1 would
+         * give one sample if the shader write were ignored. */
+        const float twoPixels=2.0f; uint32_t twoPixelBits; memcpy(&twoPixelBits,&twoPixels,sizeof(twoPixelBits));
+        TEST_CHECK(svga3_vlkn_context_set_render_state(dev,CID,SVGA3D_RS_POINTSIZE,onePixelBits)==SVGA3_VLKN_SUCCESS &&
+                   svga3_vlkn_context_set_render_state(dev,CID,SVGA3D_RS_POINTSIZEMIN,onePixelBits)==SVGA3_VLKN_SUCCESS &&
+                   svga3_vlkn_context_set_render_state(dev,CID,SVGA3D_RS_POINTSIZEMAX,twoPixelBits)==SVGA3_VLKN_SUCCESS,
+            "Set distinct point-size bounds");
+        svga3_vlkn_context_clear(dev,CID,SVGA3D_CLEAR_COLOR,0xFF000000,1,0,nullptr,0);
+        TEST_CHECK(svga3_vlkn_context_begin_query(dev,CID,SVGA3D_QUERYTYPE_OCCLUSION)==SVGA3_VLKN_SUCCESS &&
+                   svga3_vlkn_context_draw(dev,CID,SVGA3D_PRIMITIVE_POINTLIST,decls,2,&pointRange,1)==SVGA3_VLKN_SUCCESS &&
+                   svga3_vlkn_context_end_query(dev,CID,SVGA3D_QUERYTYPE_OCCLUSION)==SVGA3_VLKN_SUCCESS,
+            "Render a shader-sized point inside distinct bounds");
+        samples=0;
+        TEST_CHECK(svga3_vlkn_context_wait_for_query(dev,CID,SVGA3D_QUERYTYPE_OCCLUSION,&samples)==SVGA3_VLKN_SUCCESS && samples==4,
+            "Shader PSIZE wins over the POINTSIZE state and clamps to POINTSIZEMAX");
         svga3_vlkn_context_set_shader(dev,CID,SVGA3D_SHADERTYPE_VS,1);
         const SVGA3dRect negativeViewport = {uint32_t(-32),0,64,64};
         const SVGA3dRect oversizedScissor = {uint32_t(-5),uint32_t(-5),69,69};
