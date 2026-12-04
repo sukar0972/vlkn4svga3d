@@ -13,7 +13,9 @@
 namespace svga3_vlkn {
 constexpr uint32_t kShaderIntOffset=256;
 constexpr uint32_t kShaderBoolOffset=272;
-constexpr uint32_t kShaderConstantVectors=288;
+/* Vertex bank only: (POINTSIZE, POINTSIZEMIN, POINTSIZEMAX, 0) render states. */
+constexpr uint32_t kShaderPointOffset=288;
+constexpr uint32_t kShaderConstantVectors=289;
 constexpr size_t kShaderConstantBytes=kShaderConstantVectors*16;
 
 /*

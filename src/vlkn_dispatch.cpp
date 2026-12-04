@@ -18,13 +18,6 @@ bool vlkn_dispatch_init(VlknDispatchTable *table, bool forceMock) {
         return true;
     }
 
-    /* Auto-configure layer path if present in project */
-    if (!getenv("VK_LAYER_PATH")) {
-        if (access("/home/sull/Projects/SVGA3=VLKN/layers", F_OK) == 0) {
-            setenv("VK_LAYER_PATH", "/home/sull/Projects/SVGA3=VLKN/layers:/home/sull/Projects/SVGA3=VLKN/layers_ext/usr/share/vulkan/explicit_layer.d", 0);
-        }
-    }
-
     void *handle = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
     if (!handle) {
         handle = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);

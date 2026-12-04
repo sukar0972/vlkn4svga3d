@@ -225,9 +225,11 @@ int main() {
     uint32_t pointCap = 0;
     CHECK(svga3_vlkn_query_cap(dev,SVGA3D_DEVCAP_MAX_POINT_SIZE,&pointCap));
     float pointSize; std::memcpy(&pointSize, &pointCap, sizeof(pointSize));
-    CHECK(pointSize == 1.0f);
+    CHECK(pointSize == 189.0f); /* mock device pointSizeRange[1] */
     CHECK(ctx->setRenderState(SVGA3D_RS_POINTSIZE,0x3f800000) == SVGA3_VLKN_SUCCESS);
-    CHECK(ctx->setRenderState(SVGA3D_RS_POINTSIZE,0x41000000) == SVGA3_VLKN_ERROR_INVALID_PARAM);
+    CHECK(ctx->setRenderState(SVGA3D_RS_POINTSIZE,0x41000000) == SVGA3_VLKN_SUCCESS); /* 8.0 */
+    CHECK(ctx->setRenderState(SVGA3D_RS_POINTSIZE,0xbf800000) == SVGA3_VLKN_ERROR_INVALID_PARAM); /* -1.0 */
+    CHECK(ctx->setRenderState(SVGA3D_RS_POINTSIZE,0x7fc00000) == SVGA3_VLKN_ERROR_INVALID_PARAM); /* NaN */
     CHECK(ctx->setRenderState(SVGA3D_RS_POINTSPRITEENABLE,1) == SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND);
     CHECK(ctx->setRenderState(SVGA3D_RS_POINTSPRITEENABLE,0) == SVGA3_VLKN_SUCCESS);
     CHECK(ctx->setTextureStageState(0,SVGA3D_TS_GAMMA,0x7fc00000) == SVGA3_VLKN_ERROR_INVALID_PARAM);
@@ -377,7 +379,9 @@ int main() {
         CHECK(clearAspect == (format != SVGA3D_Z_D24S8 ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_DEPTH_BIT|VK_IMAGE_ASPECT_STENCIL_BIT));
     }
     CHECK(dev->surfaceMgr->defineSurface(699,0,SVGA3D_Z_D15S1,&imageSize,1)==SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT);
-    CHECK(dev->surfaceMgr->defineSurface(699,0,SVGA3D_Z_DF24,&imageSize,1)==SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT);
+    CHECK(dev->surfaceMgr->defineSurface(699,0,SVGA3D_Z_DF24,&imageSize,1)==SVGA3_VLKN_SUCCESS);
+    CHECK(!svga3_vlkn::svga3_format_has_stencil(SVGA3D_Z_DF24));
+    dev->surfaceMgr->destroySurface(699);
     CHECK(!svga3_vlkn::svga3_format_has_stencil(SVGA3D_Z_D15S1));
     dev->contextMgr->endAllRenderPasses();
     SVGA3dSize cubeMips[12];

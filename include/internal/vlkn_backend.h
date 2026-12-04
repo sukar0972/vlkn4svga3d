@@ -5,6 +5,7 @@
 #ifndef ___VLKN_BACKEND_H___
 #define ___VLKN_BACKEND_H___
 
+#include <algorithm>
 #include "svga3_vlkn.h"
 #include "vlkn_dispatch.h"
 #include "vlkn_resource_budgets.h"
@@ -156,6 +157,21 @@ public:
     bool enableSubmissionFenceWait(uint32_t spinMicroseconds);
     uint32_t queueFamilyIndex() const { return m_queueFamilyIndex; }
     const VkPhysicalDeviceProperties& properties() const { return m_props; }
+    /* Largest point the device rasterizes; 1 without the largePoints feature. */
+    float maxPointSize() const {
+        return m_features.largePoints ? std::max(1.0f, m_props.limits.pointSizeRange[1]) : 1.0f;
+    }
+    /* Smallest valid point; always positive. A reported minimum of zero
+     * keeps fractional sizes, floored at one granularity step. */
+    float minPointSize() const {
+        if (!m_features.largePoints) return 1.0f;
+        float low = m_props.limits.pointSizeRange[0];
+        if (!(low > 0.0f)) {
+            const float step = m_props.limits.pointSizeGranularity;
+            low = step > 0.0f ? step : 0.125f;
+        }
+        return std::min(low, maxPointSize());
+    }
     const VkPhysicalDeviceFeatures& features() const { return m_features; }
     bool customBorderColors() const { return m_customBorderColors; }
     bool imageFormatList() const { return m_imageFormatList; }

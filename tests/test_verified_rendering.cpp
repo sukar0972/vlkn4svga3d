@@ -675,18 +675,48 @@ int main() {
         SVGA3dPrimitiveRange pointRange{};
         pointRange.primType=SVGA3D_PRIMITIVE_POINTLIST;pointRange.primitiveCount=1;
         pointRange.indexArray.surfaceId=SVGA3D_INVALID_ID;
+        const float onePixel=1.0f; uint32_t onePixelBits; memcpy(&onePixelBits,&onePixel,sizeof(onePixelBits));
+        TEST_CHECK(svga3_vlkn_context_set_render_state(dev,CID,SVGA3D_RS_POINTSIZEMAX,onePixelBits)==SVGA3_VLKN_SUCCESS,
+            "Limit points to one pixel with POINTSIZEMAX");
         TEST_CHECK(svga3_vlkn_context_draw(dev,CID,SVGA3D_PRIMITIVE_POINTLIST,decls,2,&pointRange,1)==SVGA3_VLKN_SUCCESS,
-            "Render a point clamped to the advertised one-pixel limit");
+            "Render a point clamped to POINTSIZEMAX");
         TEST_CHECK(svga3_vlkn_context_end_query(dev,CID,SVGA3D_QUERYTYPE_OCCLUSION)==SVGA3_VLKN_SUCCESS,
             "End query outside the point render pass");
         uint32_t samples=0;
         TEST_CHECK(svga3_vlkn_context_wait_for_query(dev,CID,SVGA3D_QUERYTYPE_OCCLUSION,&samples)==SVGA3_VLKN_SUCCESS && samples==1,
-            "Occlusion query counts one sample at the advertised point-size limit");
+            "Occlusion query counts one sample at the POINTSIZEMAX limit");
         svga3_vlkn_surface_dma_download(dev,SID_RT,0,nullptr,fb.data(),RT_W*4);
         unsigned redPoints=0;
         for (const auto& pixel : fb) redPoints += pixelMatches(pixel,255,0,0,255);
         TEST_CHECK(redPoints==1 && pixelMatches(fb[32*RT_W+32],255,0,0,255),
-            "Oversized shader PSIZE clamps to one without moving the point");
+            "Oversized shader PSIZE clamps to POINTSIZEMAX without moving the point");
+        /* Distinct bounds: the shader's PSIZE 3 clamps to 2 (a 2x2 point at
+         * the pixel-boundary centre), while the POINTSIZE state of 1 would
+         * give one sample if the shader write were ignored. */
+        const float twoPixels=2.0f; uint32_t twoPixelBits; memcpy(&twoPixelBits,&twoPixels,sizeof(twoPixelBits));
+        TEST_CHECK(svga3_vlkn_context_set_render_state(dev,CID,SVGA3D_RS_POINTSIZE,onePixelBits)==SVGA3_VLKN_SUCCESS &&
+                   svga3_vlkn_context_set_render_state(dev,CID,SVGA3D_RS_POINTSIZEMIN,onePixelBits)==SVGA3_VLKN_SUCCESS &&
+                   svga3_vlkn_context_set_render_state(dev,CID,SVGA3D_RS_POINTSIZEMAX,twoPixelBits)==SVGA3_VLKN_SUCCESS,
+            "Set distinct point-size bounds");
+        svga3_vlkn_context_clear(dev,CID,SVGA3D_CLEAR_COLOR,0xFF000000,1,0,nullptr,0);
+        TEST_CHECK(svga3_vlkn_context_begin_query(dev,CID,SVGA3D_QUERYTYPE_OCCLUSION)==SVGA3_VLKN_SUCCESS &&
+                   svga3_vlkn_context_draw(dev,CID,SVGA3D_PRIMITIVE_POINTLIST,decls,2,&pointRange,1)==SVGA3_VLKN_SUCCESS &&
+                   svga3_vlkn_context_end_query(dev,CID,SVGA3D_QUERYTYPE_OCCLUSION)==SVGA3_VLKN_SUCCESS,
+            "Render a shader-sized point inside distinct bounds");
+        samples=0;
+        TEST_CHECK(svga3_vlkn_context_wait_for_query(dev,CID,SVGA3D_QUERYTYPE_OCCLUSION,&samples)==SVGA3_VLKN_SUCCESS && samples>=1,
+            "Shader-sized point is visible to the occlusion query");
+        /* Occlusion counts may be approximate, so check coverage by readback.
+         * Without large points the renderer correctly keeps one pixel. */
+        uint32_t maxPointBits=0; float maxPoint=1.0f;
+        svga3_vlkn_query_cap(dev,SVGA3D_DEVCAP_MAX_POINT_SIZE,&maxPointBits); memcpy(&maxPoint,&maxPointBits,sizeof(maxPoint));
+        svga3_vlkn_surface_dma_download(dev,SID_RT,0,nullptr,fb.data(),RT_W*4);
+        unsigned sizedPoints=0;
+        for (const auto& pixel : fb) sizedPoints += pixelMatches(pixel,255,0,0,255);
+        const bool square=pixelMatches(fb[31*RT_W+31],255,0,0,255) && pixelMatches(fb[31*RT_W+32],255,0,0,255) &&
+            pixelMatches(fb[32*RT_W+31],255,0,0,255) && pixelMatches(fb[32*RT_W+32],255,0,0,255);
+        TEST_CHECK(maxPoint>=2.0f ? (sizedPoints==4 && square) : sizedPoints==1,
+            "Shader PSIZE wins over the POINTSIZE state and clamps to POINTSIZEMAX");
         svga3_vlkn_context_set_shader(dev,CID,SVGA3D_SHADERTYPE_VS,1);
         const SVGA3dRect negativeViewport = {uint32_t(-32),0,64,64};
         const SVGA3dRect oversizedScissor = {uint32_t(-5),uint32_t(-5),69,69};

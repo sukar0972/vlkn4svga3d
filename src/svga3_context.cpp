@@ -827,7 +827,7 @@ void VlknContext::initDefaultRenderStates() {
     renderState(SVGA3D_RS_SCISSORTESTENABLE) = 0;
     renderState(SVGA3D_RS_POINTSIZE) = 0x3f800000;
     renderState(SVGA3D_RS_POINTSIZEMIN) = 0x3f800000;
-    renderState(SVGA3D_RS_POINTSIZEMAX) = 0x3f800000;
+    renderState(SVGA3D_RS_POINTSIZEMAX) = 0x42800000; /* D3D9 default 64, clamped to the device */
     renderState(SVGA3D_RS_POINTSPRITEENABLE) = 0;
     renderState(SVGA3D_RS_OUTPUTGAMMA) = 0x3f800000;
     renderState(SVGA3D_RS_SLOPESCALEDEPTHBIAS) = 0;
@@ -880,7 +880,9 @@ Svga3VlknStatus VlknContext::setRenderState(SVGA3dRenderStateName state, uint32_
         return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
     if (state == SVGA3D_RS_POINTSIZE || state == SVGA3D_RS_POINTSIZEMIN || state == SVGA3D_RS_POINTSIZEMAX) {
         float size; memcpy(&size, &value, sizeof(size));
-        if (!std::isfinite(size) || size != 1.0f) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        if (!std::isfinite(size) || size < 0.0f) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        /* Point sizes reach the vertex shader through its constant bank. */
+        if (renderState(state) != value) m_constantsDirty = true;
     }
     if (state == SVGA3D_RS_OUTPUTGAMMA) {
         float gamma; memcpy(&gamma, &value, sizeof(gamma));
@@ -1394,7 +1396,12 @@ Svga3VlknStatus VlknContext::defineShader(uint32_t shid, SVGA3dShaderType type, 
                 const uint32_t reg = bytecode[pc+2];
                 const uint32_t type = ((reg >> 28) & 7) | ((reg >> 8) & 0x18);
                 if (type == 10 && (reg & 0x7FF) < 16)
-                    shader.samplerDimensions[reg & 0x7FF] = (bytecode[pc+1] >> 27) & 15;
+                {
+                    /* Type 0 (SVGA3DSAMP_UNKNOWN) is translated as 2D; record
+                     * it as 2D so draw-time checks see the same dimension. */
+                    const uint32_t dimension = (bytecode[pc+1] >> 27) & 15;
+                    shader.samplerDimensions[reg & 0x7FF] = dimension ? dimension : 2;
+                }
             }
             if (!length) break;
             pc += 1 + length;
@@ -3085,6 +3092,18 @@ Svga3VlknStatus VlknContext::draw(SVGA3dPrimitiveType primitiveType,
                     }
                 };
                 uploadIntegerBanks(vsOffset,m_vsConsts); uploadIntegerBanks(psOffset,m_psConsts);
+                {
+                    float point[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+                    const uint32_t states[3] = {SVGA3D_RS_POINTSIZE, SVGA3D_RS_POINTSIZEMIN, SVGA3D_RS_POINTSIZEMAX};
+                    for (unsigned i = 0; i < 3; ++i) { uint32_t v = renderState(states[i]); memcpy(&point[i], &v, 4); }
+                    /* Vulkan needs a size inside the device's range (exactly 1
+                     * without largePoints), so clamp the bounds before the shader
+                     * clamps the chosen size to them. */
+                    const float deviceMin = m_backend->minPointSize(), deviceMax = m_backend->maxPointSize();
+                    point[1] = std::clamp(point[1], deviceMin, deviceMax);
+                    point[2] = std::clamp(point[2], point[1], deviceMax);
+                    memcpy(mapped + vsOffset + kShaderPointOffset * 16, point, sizeof(point));
+                }
                 m_vsConstDynamicOffset = static_cast<uint32_t>(vsOffset);
                 m_psConstDynamicOffset = static_cast<uint32_t>(psOffset);
                 m_constantRingCursor += slotSize;

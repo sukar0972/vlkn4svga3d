@@ -102,7 +102,7 @@ static const CapTableEntry kDeviceCaps[] = {
     { SVGA3D_DEVCAP_MAX_CONTEXT_IDS, 64, true },
     { SVGA3D_DEVCAP_MAX_SURFACE_IDS, svga3_vlkn::SVGA3_MAX_SURFACES, true },
     { SVGA3D_DEVCAP_SURFACEFMT_Z_DF16, 0x10, true },
-    { SVGA3D_DEVCAP_SURFACEFMT_Z_DF24, 0, true },
+    { SVGA3D_DEVCAP_SURFACEFMT_Z_DF24, 0x10, true },
     { SVGA3D_DEVCAP_SURFACEFMT_Z_D24S8_INT, 0x10, true },
     { SVGA3D_DEVCAP_SURFACEFMT_BC4_UNORM, 0, false },
     { SVGA3D_DEVCAP_SURFACEFMT_BC5_UNORM, 0, false }
@@ -355,12 +355,11 @@ uint32_t svga3_vlkn_query_cap(Svga3VlknDevice *dev, uint32_t capIndex, uint32_t 
     case SVGA3D_DEVCAP_SURFACEFMT_DXT5:
                 val = SVGA3DFORMAT_OP_TEXTURE | SVGA3DFORMAT_OP_VOLUMETEXTURE | SVGA3DFORMAT_OP_CUBETEXTURE;
                 break;
-            case SVGA3D_DEVCAP_SURFACEFMT_Z_DF24:
-                val=0; break;
             case SVGA3D_DEVCAP_SURFACEFMT_Z_D16:
             case SVGA3D_DEVCAP_SURFACEFMT_Z_D24S8:
             case SVGA3D_DEVCAP_SURFACEFMT_Z_D24X8:
             case SVGA3D_DEVCAP_SURFACEFMT_Z_DF16:
+            case SVGA3D_DEVCAP_SURFACEFMT_Z_DF24:
             case SVGA3D_DEVCAP_SURFACEFMT_Z_D24S8_INT:
                 val = SVGA3DFORMAT_OP_ZSTENCIL
                     | SVGA3DFORMAT_OP_ZSTENCIL_WITH_ARBITRARY_COLOR_DEPTH
@@ -376,6 +375,12 @@ uint32_t svga3_vlkn_query_cap(Svga3VlknDevice *dev, uint32_t capIndex, uint32_t 
             case SVGA3D_DEVCAP_MAX_VOLUME_EXTENT: val = std::min(val, limits.maxImageDimension3D); break;
             case SVGA3D_DEVCAP_MAX_RENDER_TARGETS:
             case SVGA3D_DEVCAP_MAX_SIMULTANEOUS_RENDER_TARGETS: val = std::min(val, limits.maxColorAttachments); break;
+            case SVGA3D_DEVCAP_MAX_POINT_SIZE: {
+                /* D3D9 hardware commonly reports 256; never exceed the device. */
+                const float size = std::min(256.0f, dev->backend->maxPointSize());
+                memcpy(&val, &size, sizeof(val));
+                break;
+            }
             default: break;
             }
             auto format = capabilityFormat(capIndex);
@@ -385,8 +390,10 @@ uint32_t svga3_vlkn_query_cap(Svga3VlknDevice *dev, uint32_t capIndex, uint32_t 
                 if (vkFormat != VK_FORMAT_UNDEFINED)
                     dev->backend->dispatch().vkGetPhysicalDeviceFormatProperties(dev->backend->physicalDevice(), vkFormat, &properties);
                 const auto features = properties.optimalTilingFeatures;
+                /* Surface allocation requires sampled-image support for every
+                 * format, so advertise nothing the guest could not create. */
                 if (!(features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))
-                    val &= ~(SVGA3DFORMAT_OP_TEXTURE | SVGA3DFORMAT_OP_VOLUMETEXTURE | SVGA3DFORMAT_OP_CUBETEXTURE);
+                    val = 0;
                 if (!(features & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT))
                     val &= ~(SVGA3DFORMAT_OP_OFFSCREEN_RENDERTARGET | SVGA3DFORMAT_OP_SAME_FORMAT_RENDERTARGET);
                 if (!(features & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))
