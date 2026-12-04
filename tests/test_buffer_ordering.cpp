@@ -788,8 +788,20 @@ int main() {
   correct &= (depthPixel & 0x00ffffff) == 0x00404040;
   printf("depth texture sample pixel=0x%08x expected=0xff404040\n", depthPixel);
   // Stock Mesa samples DF24 and D24S8_INT as raw depth; the legacy packed
-  // 24-bit formats must stay valid too.
-  for (auto format : {SVGA3D_Z_DF24, SVGA3D_Z_D24S8_INT, SVGA3D_Z_D24X8, SVGA3D_Z_D24S8}) {
+  // 24-bit formats must stay valid too. Vulkan makes these formats optional,
+  // so test each one the device advertises as a sampleable depth format.
+  const std::pair<SVGA3dSurfaceFormat, uint32_t> depthFormats[] = {
+      {SVGA3D_Z_DF24, SVGA3D_DEVCAP_SURFACEFMT_Z_DF24},
+      {SVGA3D_Z_D24S8_INT, SVGA3D_DEVCAP_SURFACEFMT_Z_D24S8_INT},
+      {SVGA3D_Z_D24X8, SVGA3D_DEVCAP_SURFACEFMT_Z_D24X8},
+      {SVGA3D_Z_D24S8, SVGA3D_DEVCAP_SURFACEFMT_Z_D24S8}};
+  for (const auto &[format, capId] : depthFormats) {
+    uint32_t cap = 0;
+    const uint32_t needed = SVGA3DFORMAT_OP_ZSTENCIL | SVGA3DFORMAT_OP_TEXTURE;
+    if (!svga3_vlkn_query_cap(d, capId, &cap) || (cap & needed) != needed) {
+      printf("packed depth format=%u not advertised; skipped\n", unsigned(format));
+      continue;
+    }
     correct &= svga3_vlkn_surface_define(d, 5, 0, format, &depthSize, 1) ==
                SVGA3_VLKN_SUCCESS;
     correct &= svga3_vlkn_context_set_render_target(d, 1, SVGA3D_RT_DEPTH,

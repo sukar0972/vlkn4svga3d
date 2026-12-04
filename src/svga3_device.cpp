@@ -390,8 +390,10 @@ uint32_t svga3_vlkn_query_cap(Svga3VlknDevice *dev, uint32_t capIndex, uint32_t 
                 if (vkFormat != VK_FORMAT_UNDEFINED)
                     dev->backend->dispatch().vkGetPhysicalDeviceFormatProperties(dev->backend->physicalDevice(), vkFormat, &properties);
                 const auto features = properties.optimalTilingFeatures;
+                /* Surface allocation requires sampled-image support for every
+                 * format, so advertise nothing the guest could not create. */
                 if (!(features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))
-                    val &= ~(SVGA3DFORMAT_OP_TEXTURE | SVGA3DFORMAT_OP_VOLUMETEXTURE | SVGA3DFORMAT_OP_CUBETEXTURE);
+                    val = 0;
                 if (!(features & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT))
                     val &= ~(SVGA3DFORMAT_OP_OFFSCREEN_RENDERTARGET | SVGA3DFORMAT_OP_SAME_FORMAT_RENDERTARGET);
                 if (!(features & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))

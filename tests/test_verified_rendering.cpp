@@ -704,7 +704,18 @@ int main() {
                    svga3_vlkn_context_end_query(dev,CID,SVGA3D_QUERYTYPE_OCCLUSION)==SVGA3_VLKN_SUCCESS,
             "Render a shader-sized point inside distinct bounds");
         samples=0;
-        TEST_CHECK(svga3_vlkn_context_wait_for_query(dev,CID,SVGA3D_QUERYTYPE_OCCLUSION,&samples)==SVGA3_VLKN_SUCCESS && samples==4,
+        TEST_CHECK(svga3_vlkn_context_wait_for_query(dev,CID,SVGA3D_QUERYTYPE_OCCLUSION,&samples)==SVGA3_VLKN_SUCCESS && samples>=1,
+            "Shader-sized point is visible to the occlusion query");
+        /* Occlusion counts may be approximate, so check coverage by readback.
+         * Without large points the renderer correctly keeps one pixel. */
+        uint32_t maxPointBits=0; float maxPoint=1.0f;
+        svga3_vlkn_query_cap(dev,SVGA3D_DEVCAP_MAX_POINT_SIZE,&maxPointBits); memcpy(&maxPoint,&maxPointBits,sizeof(maxPoint));
+        svga3_vlkn_surface_dma_download(dev,SID_RT,0,nullptr,fb.data(),RT_W*4);
+        unsigned sizedPoints=0;
+        for (const auto& pixel : fb) sizedPoints += pixelMatches(pixel,255,0,0,255);
+        const bool square=pixelMatches(fb[31*RT_W+31],255,0,0,255) && pixelMatches(fb[31*RT_W+32],255,0,0,255) &&
+            pixelMatches(fb[32*RT_W+31],255,0,0,255) && pixelMatches(fb[32*RT_W+32],255,0,0,255);
+        TEST_CHECK(maxPoint>=2.0f ? (sizedPoints==4 && square) : sizedPoints==1,
             "Shader PSIZE wins over the POINTSIZE state and clamps to POINTSIZEMAX");
         svga3_vlkn_context_set_shader(dev,CID,SVGA3D_SHADERTYPE_VS,1);
         const SVGA3dRect negativeViewport = {uint32_t(-32),0,64,64};
