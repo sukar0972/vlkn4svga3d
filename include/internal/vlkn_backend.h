@@ -161,11 +161,16 @@ public:
     float maxPointSize() const {
         return m_features.largePoints ? std::max(1.0f, m_props.limits.pointSizeRange[1]) : 1.0f;
     }
-    /* Smallest valid point; always positive. */
+    /* Smallest valid point; always positive. A reported minimum of zero
+     * keeps fractional sizes, floored at one granularity step. */
     float minPointSize() const {
         if (!m_features.largePoints) return 1.0f;
-        const float low = m_props.limits.pointSizeRange[0];
-        return low > 0.0f ? std::min(low, maxPointSize()) : 1.0f;
+        float low = m_props.limits.pointSizeRange[0];
+        if (!(low > 0.0f)) {
+            const float step = m_props.limits.pointSizeGranularity;
+            low = step > 0.0f ? step : 0.125f;
+        }
+        return std::min(low, maxPointSize());
     }
     const VkPhysicalDeviceFeatures& features() const { return m_features; }
     bool customBorderColors() const { return m_customBorderColors; }

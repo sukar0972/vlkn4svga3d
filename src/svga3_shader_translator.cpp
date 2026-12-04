@@ -1089,14 +1089,17 @@ Svga3VlknStatus svga3_translate_shader_d3d9(SVGA3dShaderType shaderType,
     for (int t = 0; t < 8; ++t) outTexCoordVar[t] = b.allocId();
 
     b.emitInst(b.functionDefinitions, SpvOpVariable, { ptrFunctionV4Float, outPosVar, SpvStorageClassFunction, const0_v4 });
-    /* NaN marks "shader did not write PSIZE": the POINTSIZE render state
-     * applies. Masked and predicated writes keep their normal semantics, and
-     * any written value, including zero or negative, is clamped instead. */
+    /* PSIZE plus a per-lane "written" flag. If the shader never writes
+     * PSIZE.x the POINTSIZE render state applies; any written value,
+     * including zero or negative, is clamped instead. The flag follows
+     * masked and predicated writes exactly. */
+    const uint32_t pointWrittenVar = isVS ? b.allocId() : 0;
+    uint32_t constTrue_v4b = 0;
     if (outPointSizeVar) {
-        const uint32_t nanF = b.allocId(), nanV4 = b.allocId();
-        b.emitInst(b.typesConstantsGlobals, SpvOpConstant, {typeFloat, nanF, 0x7fc00000u});
-        b.emitInst(b.typesConstantsGlobals, SpvOpConstantComposite, {typeV4Float, nanV4, nanF, nanF, nanF, nanF});
-        b.emitInst(b.functionDefinitions, SpvOpVariable, {ptrFunctionV4Float, outPointSizeVar, SpvStorageClassFunction, nanV4});
+        constTrue_v4b = b.allocId();
+        b.emitInst(b.typesConstantsGlobals, SpvOpConstantComposite, {typeV4Bool, constTrue_v4b, constTrue_b, constTrue_b, constTrue_b, constTrue_b});
+        b.emitInst(b.functionDefinitions, SpvOpVariable, {ptrFunctionV4Float, outPointSizeVar, SpvStorageClassFunction, const1_v4});
+        b.emitInst(b.functionDefinitions, SpvOpVariable, {ptrFunctionV4Bool, pointWrittenVar, SpvStorageClassFunction, constFalse_v4b});
     }
     if (outDepthVar) b.emitInst(b.functionDefinitions, SpvOpVariable, {ptrFunctionV4Float, outDepthVar, SpvStorageClassFunction, const0_v4});
     for (int c = 0; c < 4; ++c)
@@ -1580,6 +1583,17 @@ Svga3VlknStatus svga3_translate_shader_d3d9(SVGA3dShaderType shaderType,
             uint32_t satVal = b.allocId();
             b.emitInst(b.functionDefinitions, SpvOpExtInst, { typeV4Float, satVal, glslSetId, GLSLstd450FClamp, finalVal, const0_v4, const1_v4 });
             finalVal = satVal;
+        }
+
+        if (dstVar == outPointSizeVar && (dst.writeMask & 1)) {
+            uint32_t written = constTrue_v4b;
+            if (predicate) {
+                const uint32_t oldFlag = b.allocId();
+                written = b.allocId();
+                b.emitInst(b.functionDefinitions, SpvOpLoad, {typeV4Bool, oldFlag, pointWrittenVar});
+                b.emitInst(b.functionDefinitions, SpvOpLogicalOr, {typeV4Bool, written, oldFlag, predicate});
+            }
+            b.emitInst(b.functionDefinitions, SpvOpStore, {pointWrittenVar, written});
         }
 
         b.emitInst(b.functionDefinitions, SpvOpStore, { dstVar, finalVal });
@@ -2509,10 +2523,16 @@ Svga3VlknStatus svga3_translate_shader_d3d9(SVGA3dShaderType shaderType,
         b.emitInst(b.functionDefinitions, SpvOpCompositeExtract, {typeFloat, stateSize, stateV, 0});
         b.emitInst(b.functionDefinitions, SpvOpCompositeExtract, {typeFloat, minSize, stateV, 1});
         b.emitInst(b.functionDefinitions, SpvOpCompositeExtract, {typeFloat, maxSize, stateV, 2});
-        const uint32_t unwritten = b.allocId(), chosen = b.allocId(), pointSize = b.allocId();
-        b.emitInst(b.functionDefinitions, SpvOpIsNan, {typeBool, unwritten, shaderSize});
-        b.emitInst(b.functionDefinitions, SpvOpSelect, {typeFloat, chosen, unwritten, stateSize, shaderSize});
-        b.emitInst(b.functionDefinitions, SpvOpExtInst, {typeFloat, pointSize, glslSetId, GLSLstd450FClamp, chosen, minSize, maxSize});
+        const uint32_t writtenV = b.allocId(), written = b.allocId(), chosen = b.allocId(), clamped = b.allocId();
+        b.emitInst(b.functionDefinitions, SpvOpLoad, {typeV4Bool, writtenV, pointWrittenVar});
+        b.emitInst(b.functionDefinitions, SpvOpCompositeExtract, {typeBool, written, writtenV, 0});
+        b.emitInst(b.functionDefinitions, SpvOpSelect, {typeFloat, chosen, written, shaderSize, stateSize});
+        b.emitInst(b.functionDefinitions, SpvOpExtInst, {typeFloat, clamped, glslSetId, GLSLstd450FClamp, chosen, minSize, maxSize});
+        /* The host makes min == max when only one size is valid (no
+         * largePoints); emit it directly so even a NaN PSIZE is valid. */
+        const uint32_t fixed = b.allocId(), pointSize = b.allocId();
+        b.emitInst(b.functionDefinitions, SpvOpFOrdEqual, {typeBool, fixed, minSize, maxSize});
+        b.emitInst(b.functionDefinitions, SpvOpSelect, {typeFloat, pointSize, fixed, minSize, clamped});
         uint32_t pointPtr = b.allocId();
         b.emitInst(b.functionDefinitions, SpvOpAccessChain, {ptrOutputFloat, pointPtr, vsGlPerVertex, intConsts[1]});
         b.emitInst(b.functionDefinitions, SpvOpStore, {pointPtr, pointSize});
