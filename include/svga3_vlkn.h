@@ -49,7 +49,7 @@ typedef struct Svga3VlknConfig {
     bool        preferIntegratedGpu;    /* For power savings or testing */
     bool        forceMockBackend;       /* Force headless mock Vulkan driver for testing */
     uint32_t    maxSurfaces;            /* Surface capacity (default: 4096; maximum: 4096) */
-    uint32_t    maxContexts;            /* Context capacity (default: 64; maximum: 64) */
+    uint32_t    maxContexts;            /* Context capacity (default and maximum: 256) */
     size_t      stagingBufferSize;      /* Staging buffer size in bytes (default: 64MB) */
 } Svga3VlknConfig;
 
@@ -413,6 +413,17 @@ Svga3VlknStatus svga3_vlkn_device_set_framebuffer(
     uint32_t pitch,
     uint32_t bpp
 );
+
+/* Let presentation write straight into the registered framebuffer memory with
+ * the GPU (VK_EXT_external_memory_host) instead of reading back through the
+ * CPU. Presents then complete asynchronously; display updates may briefly
+ * show the previous contents. Falls back to readback when unavailable. */
+Svga3VlknStatus svga3_vlkn_device_set_framebuffer_import(Svga3VlknDevice *dev, bool enabled);
+
+/* Accept guest-backed object commands (MOBs, GB surfaces/contexts/shaders,
+ * screen targets). Only enable when the device advertises SVGA_CAP_GBOBJECTS;
+ * otherwise those commands are rejected like any unknown 3D command. */
+Svga3VlknStatus svga3_vlkn_device_set_guest_backed(Svga3VlknDevice *dev, bool enabled);
 
 Svga3VlknStatus svga3_vlkn_device_set_scanout_offset(
     Svga3VlknDevice *dev,

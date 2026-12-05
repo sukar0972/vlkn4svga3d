@@ -22,6 +22,17 @@
 
 #define VLKN_SVGA_MAX_PENDING_FENCES 64
 
+/* Guest-backed object registers and capability (VMware svga_reg.h). */
+#define VLKN_CAP_GBOBJECTS                 0x08000000u
+#define VLKN_REG_MAX_PRIMARY_MEM           50
+#define VLKN_REG_SUGGESTED_GBOBJECT_MEM_KB 51
+#define VLKN_REG_DEV_CAP                   52
+#define VLKN_REG_SCREENTARGET_MAX_WIDTH    55
+#define VLKN_REG_SCREENTARGET_MAX_HEIGHT   56
+#define VLKN_REG_MOB_MAX_SIZE              57
+#define VLKN_CMD_DEFINE_GB_SCREENTARGET    1124
+#define VLKN_SCREENTARGET_MAX              8192
+
 struct VlknSvga {
     Svga3VlknDevice *device;
     PCIDevice *pci;
@@ -50,6 +61,10 @@ struct VlknSvga {
      * re-raise ANY_FENCE periodically so a missed wakeup costs at most one
      * period. vmwgfx treats the interrupt as "re-read FIFO_FENCE". */
     QEMUTimer *fence_rearm;
+    /* Guest-backed objects (vlkn-dx=on): the guest reads 3D caps through
+     * SVGA_REG_DEV_CAP and scans out through screen targets. */
+    bool guest_backed;
+    uint32_t dev_cap_index;
 };
 
 #define VLKN_SVGA_FENCE_REARM_MS 20
@@ -243,6 +258,10 @@ void vlkn_svga_irq_ack(VlknSvga *s, uint32_t flags)
 void vlkn_svga_reg_write(VlknSvga *s, uint32_t reg, uint32_t value)
 {
     if (!s) return;
+    if (reg == VLKN_REG_DEV_CAP) {
+        s->dev_cap_index = value;
+        return;
+    }
     if (reg == SVGA_REG_IRQMASK) {
         s->irq_mask = value;
         update_irq(s);
@@ -312,6 +331,7 @@ void vlkn_svga_reset(VlknSvga *s)
     if (!s) return;
     s->screen_active = false;
     s->gmrfb_defined = false;
+    s->dev_cap_index = 0;
     discard_fences(s);
     if (s->fence_rearm) timer_del(s->fence_rearm);
     s->irq_mask = s->irq_status = 0;
@@ -319,6 +339,31 @@ void vlkn_svga_reset(VlknSvga *s)
     if (svga3_vlkn_device_reset(s->device) != SVGA3_VLKN_SUCCESS) {
         error_report("SVGA3D reset failed; restart QEMU to recreate the Vulkan device");
     }
+}
+
+/* Device capability as the guest sees it: display formats also advertise
+ * the scanout bits Mesa's legacy screen setup expects. */
+static uint32_t devcap_value(VlknSvga *s, uint32_t cap, bool *supported)
+{
+    uint32_t value = 0;
+    *supported = svga3_vlkn_query_cap(s->device, cap, &value);
+    if (*supported &&
+        (cap == SVGA3D_DEVCAP_SURFACEFMT_X8R8G8B8 ||
+         cap == SVGA3D_DEVCAP_SURFACEFMT_R5G6B5 ||
+         cap == SVGA3D_DEVCAP_SURFACEFMT_X1R5G5B5) &&
+        (value & SVGA3DFORMAT_OP_OFFSCREEN_RENDERTARGET))
+        value |= SVGA3DFORMAT_OP_DISPLAYMODE | SVGA3DFORMAT_OP_3DACCELERATION
+            | SVGA3DFORMAT_OP_MEMBEROFGROUP_ARGB | SVGA3DFORMAT_OP_CONVERT_TO_ARGB;
+    return value;
+}
+
+void vlkn_svga_set_guest_backed(VlknSvga *s, bool enabled)
+{
+    if (!s) return;
+    s->guest_backed = enabled;
+    svga3_vlkn_device_set_guest_backed(s->device, enabled);
+    /* Screen targets present every frame; let the GPU write VRAM directly. */
+    svga3_vlkn_device_set_framebuffer_import(s->device, enabled);
 }
 
 void vlkn_svga_fifo_init(VlknSvga *s, uint32_t *fifo)
@@ -331,16 +376,11 @@ void vlkn_svga_fifo_init(VlknSvga *s, uint32_t *fifo)
     stl_le_p(&fifo[SVGA_FIFO_FENCE], 0);
     uint32_t count = 0;
     for (uint32_t cap = 0; cap < SVGA3D_DEVCAP_MAX; ++cap) {
-        uint32_t value = 0;
-        if (!svga3_vlkn_query_cap(s->device, cap, &value)) {
+        bool supported;
+        uint32_t value = devcap_value(s, cap, &supported);
+        if (!supported) {
             continue;
         }
-        if ((cap == SVGA3D_DEVCAP_SURFACEFMT_X8R8G8B8 ||
-             cap == SVGA3D_DEVCAP_SURFACEFMT_R5G6B5 ||
-             cap == SVGA3D_DEVCAP_SURFACEFMT_X1R5G5B5) &&
-            (value & SVGA3DFORMAT_OP_OFFSCREEN_RENDERTARGET))
-            value |= SVGA3DFORMAT_OP_DISPLAYMODE | SVGA3DFORMAT_OP_3DACCELERATION
-                | SVGA3DFORMAT_OP_MEMBEROFGROUP_ARGB | SVGA3DFORMAT_OP_CONVERT_TO_ARGB;
         stl_le_p(&fifo[34 + 2 * count], cap);
         stl_le_p(&fifo[35 + 2 * count++], value);
     }
@@ -357,13 +397,29 @@ uint32_t vlkn_svga_reg(VlknSvga *s, uint32_t reg)
          * SVGA_REG_PITCHLOCK writes and reads it back as 0 (no fixed pitch). */
         return SVGA_CAP_3D | SVGA_CAP_EXTENDED_FIFO | SVGA_CAP_GMR2 |
                SVGA_CAP_PITCHLOCK | SVGA_CAP_SCREEN_OBJECT_2 |
-               (s->async_fences ? SVGA_CAP_IRQMASK : 0);
+               (s->async_fences ? SVGA_CAP_IRQMASK : 0) |
+               (s->guest_backed ? VLKN_CAP_GBOBJECTS : 0);
     case SVGA_REG_IRQMASK: return s->irq_mask;
     case SVGA_REG_MEM_REGS: return 1024;
     case SVGA_REG_GMR_MAX_IDS: return 1024;
     case SVGA_REG_GMR_MAX_DESCRIPTOR_LENGTH: return 2048;
     case SVGA_REG_GMRS_MAX_PAGES: return 1048576;
     case SVGA_REG_MEMORY_SIZE: return 256 * MiB;
+    default: break;
+    }
+    if (!s->guest_backed) return 0;
+    switch (reg) {
+    case VLKN_REG_DEV_CAP: {
+        bool supported;
+        uint32_t value = devcap_value(s, s->dev_cap_index, &supported);
+        return supported ? value : 0;
+    }
+    case SVGA_REG_NUM_DISPLAYS: return 1;   /* only the primary screen target */
+    case VLKN_REG_SUGGESTED_GBOBJECT_MEM_KB: return 1024 * 1024;   /* 1 GiB of MOBs */
+    case VLKN_REG_MOB_MAX_SIZE: return 1024 * MiB;
+    case VLKN_REG_MAX_PRIMARY_MEM: return (uint32_t)memory_region_size(s->vram);
+    case VLKN_REG_SCREENTARGET_MAX_WIDTH:
+    case VLKN_REG_SCREENTARGET_MAX_HEIGHT: return VLKN_SCREENTARGET_MAX;
     default: return 0;
     }
 }
@@ -544,6 +600,30 @@ int vlkn_svga_dispatch(VlknSvga *s, uint8_t *fifo, uint32_t min,
         screen_command(s, cmd, packet, packet_size);
         return (int)packet_size;
     }
+    /* The primary screen target becomes the console mode before the library
+     * presents into VRAM. Body: stid, width, height, xRoot, yRoot, ... */
+    uint32_t primary_width = 0, primary_height = 0;   /* applied once accepted */
+    if (s->guest_backed && cmd == VLKN_CMD_DEFINE_GB_SCREENTARGET) {
+        /* Validate the whole body first; a primary target the console cannot
+         * show is dropped so the renderer never presents to a stale mode. */
+        if (packet_size < 8 + 7 * 4 || ldl_le_p(packet + 4) < 7 * 4) {
+            return (int)packet_size;
+        }
+        const uint32_t stid = ldl_le_p(packet + 8), width = ldl_le_p(packet + 12);
+        const uint32_t height = ldl_le_p(packet + 16);
+        const int32_t x = (int32_t)ldl_le_p(packet + 20), y = (int32_t)ldl_le_p(packet + 24);
+        if (stid == 0) {
+            if (x != 0 || y != 0 || !width || !height ||
+                width > VLKN_SCREENTARGET_MAX || height > VLKN_SCREENTARGET_MAX ||
+                (uint64_t)width * height * 4 > memory_region_size(s->vram)) {
+                error_report_once("SVGA3D: unsupported primary screen target %ux%u at %d,%d",
+                                  width, height, x, y);
+                return (int)packet_size;
+            }
+            primary_width = width;
+            primary_height = height;
+        }
+    }
     DisplaySurface *surface = qemu_console_surface(s->console);
     if (!surface) {
         return -1;
@@ -560,6 +640,10 @@ int vlkn_svga_dispatch(VlknSvga *s, uint8_t *fifo, uint32_t min,
                                                    packet_size, &consumed);
     if (status != SVGA3_VLKN_SUCCESS) {
         error_report_once("SVGA3D command %u failed: %d", cmd, status);
+    } else if (primary_width) {
+        s->screen_width = primary_width;
+        s->screen_height = primary_height;
+        s->set_mode(s->mode_opaque, primary_width, primary_height);
     }
     if (cmd == SVGA_CMD_FENCE) {
         if (status != SVGA3_VLKN_SUCCESS || consumed != packet_size) {

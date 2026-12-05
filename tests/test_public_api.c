@@ -24,7 +24,7 @@ int main(void) {
     cfg.structSize = sizeof(cfg) - 1;
     CHECK(svga3_vlkn_device_create_ex(&cfg, &dev, error, sizeof(error)) == SVGA3_VLKN_ERROR_INVALID_PARAM);
     svga3_vlkn_config_init(&cfg);
-    cfg.device.maxContexts = 65;
+    cfg.device.maxContexts = 257;
     CHECK(svga3_vlkn_device_create_ex(&cfg, &dev, error, sizeof(error)) == SVGA3_VLKN_ERROR_INVALID_PARAM);
     CHECK(svga3_vlkn_device_create_ex(NULL, NULL, error, 1) == SVGA3_VLKN_ERROR_INVALID_PARAM && !error[0]);
     uint32_t wire[] = {SVGA_CMD_FENCE, 123, SVGA_CMD_FENCE, 456};

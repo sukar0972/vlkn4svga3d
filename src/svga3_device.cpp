@@ -3,6 +3,7 @@
  */
 
 #include "svga3_device.h"
+#include "svga3_gb.h"
 #include <cstring>
 #include <memory>
 #include <cstdarg>
@@ -99,7 +100,7 @@ static const CapTableEntry kDeviceCaps[] = {
     { SVGA3D_DEVCAP_AUTOGENMIPMAPS, 0, true },
     { SVGA3D_DEVCAP_SURFACEFMT_NV12, 0, true },
     { SVGA3D_DEVCAP_SURFACEFMT_AYUV, 0, true },
-    { SVGA3D_DEVCAP_MAX_CONTEXT_IDS, 64, true },
+    { SVGA3D_DEVCAP_MAX_CONTEXT_IDS, svga3_vlkn::SVGA3_MAX_CONTEXTS, true },
     { SVGA3D_DEVCAP_MAX_SURFACE_IDS, svga3_vlkn::SVGA3_MAX_SURFACES, true },
     { SVGA3D_DEVCAP_SURFACEFMT_Z_DF16, 0x10, true },
     { SVGA3D_DEVCAP_SURFACEFMT_Z_DF24, 0x10, true },
@@ -178,7 +179,7 @@ Svga3VlknStatus svga3_vlkn_device_create_ex(const Svga3VlknConfigV1 *config,
                                   config->version != SVGA3_VLKN_CONFIG_VERSION)))
         return report(SVGA3_VLKN_ERROR_INVALID_PARAM, "Invalid output pointer, configuration size or version");
     Svga3VlknConfig cfg = config ? config->device : Svga3VlknConfig{};
-    if (cfg.maxSurfaces > 4096 || cfg.maxContexts > 64)
+    if (cfg.maxSurfaces > 4096 || cfg.maxContexts > svga3_vlkn::SVGA3_MAX_CONTEXTS)
         return report(SVGA3_VLKN_ERROR_INVALID_PARAM, "Resource limits exceed ceilings (4096 surfaces, 64 contexts)");
     try {
         auto dev = std::make_unique<Svga3VlknDevice>();
@@ -244,6 +245,12 @@ Svga3VlknStatus svga3_vlkn_device_reset(Svga3VlknDevice *dev)
         if (waitStatus != SVGA3_VLKN_SUCCESS) return waitStatus;
     }
     dev->dxContexts.clear();
+    dev->gbSurfaces.clear();
+    dev->gbShaders.clear();
+    dev->gbShaderBytes = 0;
+    dev->gbShadersLoaded.clear();
+    dev->screenTargets.clear();
+    dev->gbContextMob.clear();
     if (dev->contextMgr) {
         dev->contextMgr->clear();
     }
@@ -422,6 +429,7 @@ Svga3VlknStatus svga3_vlkn_context_destroy(Svga3VlknDevice *dev, uint32_t cid)
     if (!dev || !dev->contextMgr) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
     if (dev->backend->isDeviceLost()) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    svga3_vlkn::svga3_gb_forget_context(dev, cid);
     return dev->contextMgr->destroyContext(cid);
 }
 
@@ -447,6 +455,7 @@ Svga3VlknStatus svga3_vlkn_surface_define(Svga3VlknDevice *dev,
     Svga3VlknStatus st = dev->surfaceMgr->defineSurface(sid, surfaceFlags, format, sizes, numSizes);
     if (st == SVGA3_VLKN_SUCCESS) {
         dev->stats.surfacesCreated++;
+        svga3_vlkn::svga3_gb_forget_surface(dev, sid);
     }
     return st;
 }
@@ -460,6 +469,7 @@ Svga3VlknStatus svga3_vlkn_surface_destroy(Svga3VlknDevice *dev, uint32_t sid)
     Svga3VlknStatus st = dev->surfaceMgr->destroySurface(sid);
     if (st == SVGA3_VLKN_SUCCESS) {
         dev->stats.surfacesDestroyed++;
+        svga3_vlkn::svga3_gb_forget_surface(dev, sid);
     }
     return st;
 }
@@ -539,6 +549,7 @@ Svga3VlknStatus svga3_vlkn_surface_define_v2(Svga3VlknDevice *dev,
     );
     if (st == SVGA3_VLKN_SUCCESS) {
         dev->stats.surfacesCreated++;
+        svga3_vlkn::svga3_gb_forget_surface(dev, sid);
     }
     return st;
 }
@@ -1011,11 +1022,29 @@ Svga3VlknStatus svga3_vlkn_device_set_framebuffer(
 {
     if (!dev || !dev->guestMem) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
-    if (dev->backend) {
+    /* An imported framebuffer only goes stale when its memory changes;
+     * integrations may re-register the same framebuffer for every packet. */
+    const auto &current = dev->guestMem->getFramebuffer();
+    if (dev->backend && (current.hva != fbHva || current.size != fbSize)) {
         auto status = dev->backend->releaseFramebufferImport();
         if (status != SVGA3_VLKN_SUCCESS) return status;
     }
     return dev->guestMem->setFramebuffer(fbHva, fbGpa, fbSize, width, height, pitch, bpp);
+}
+
+Svga3VlknStatus svga3_vlkn_device_set_guest_backed(Svga3VlknDevice *dev, bool enabled)
+{
+    if (!dev) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    std::lock_guard<std::mutex> lock(dev->mutex);
+    dev->guestBacked = enabled;
+    return SVGA3_VLKN_SUCCESS;
+}
+
+Svga3VlknStatus svga3_vlkn_device_set_framebuffer_import(Svga3VlknDevice *dev, bool enabled)
+{
+    if (!dev || !dev->backend) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    std::lock_guard<std::mutex> lock(dev->mutex);
+    return dev->backend->enableFramebufferImport(enabled);
 }
 
 Svga3VlknStatus svga3_vlkn_device_set_scanout_offset(

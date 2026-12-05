@@ -1,0 +1,306 @@
+/* Guest-backed objects on a real Vulkan device (lavapipe in CI): MOB page
+ * tables, GB surface upload/readback through a MOB, GB shaders selected by
+ * SET_SHADER, queries written into a MOB, and screen-target presentation.
+ * Opcodes are literal wire numbers from VMware's svga3d_cmd.h. */
+#include "svga3_device.h"
+#include "svga3_gb.h"
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+static unsigned failures;
+#define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); ++failures; } } while (0)
+
+static constexpr uint64_t kRamBase = 0x100000;       /* guest physical base */
+static constexpr size_t kRamPages = 256;
+static std::vector<uint8_t> ram(kRamPages * 4096);
+static uint8_t *page(uint64_t ppn) { return ram.data() + (ppn - kRamBase / 4096) * 4096; }
+static uint64_t ppnOf(size_t index) { return kRamBase / 4096 + index; }
+
+template <typename T>
+static Svga3VlknStatus packet(Svga3VlknDevice *d, uint32_t cmd, const T &body, size_t extra = 0,
+                             const void *tail = nullptr) {
+    const uint32_t size = uint32_t(sizeof(T) + extra);
+    std::vector<uint8_t> wire((8 + size + 3) & ~3u);
+    memcpy(wire.data(), &cmd, 4);
+    memcpy(wire.data() + 4, &size, 4);
+    memcpy(wire.data() + 8, &body, sizeof(T));
+    if (extra) memcpy(wire.data() + 8 + sizeof(T), tail, extra);
+    size_t consumed = 0;
+    auto st = svga3_vlkn_fifo_execute(d, wire.data(), wire.size(), &consumed);
+    CHECK(consumed == wire.size());
+    return st;
+}
+
+int main() {
+    Svga3VlknConfig cfg{};
+    cfg.enableValidationLayers = true;
+    auto *d = svga3_vlkn_device_create(&cfg);
+    if (!d) { printf("no Vulkan device\n"); return 1; }
+    /* Guest-backed commands are rejected until the device advertises them. */
+    CHECK(packet(d, 1135, Svga3GbDefineMob64{1, SVGA3D_MOBFMT_EMPTY, 0, 0}) == SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND);
+    CHECK(!d->guestMem->hasMob(1));
+    CHECK(svga3_vlkn_device_set_guest_backed(d, true) == SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_device_map_guest_ram(d, kRamBase, ram.data(), ram.size()) == SVGA3_VLKN_SUCCESS);
+
+    /* MOB 1: three data pages through a two-level 64-bit page table. Data
+     * pages are deliberately out of order to prove the walk is used. */
+    const uint64_t data[3] = {ppnOf(20), ppnOf(12), ppnOf(30)};
+    memcpy(page(ppnOf(2)), data, sizeof(data));                 /* level-1 table */
+    const uint64_t level1 = ppnOf(2);
+    memcpy(page(ppnOf(1)), &level1, sizeof(level1));            /* level-2 root */
+    Svga3GbDefineMob64 mob{1, SVGA3D_MOBFMT_PT64_2, ppnOf(1), 3 * 4096};
+    CHECK(packet(d, 1135, mob) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->guestMem->mobSize(1) == 3 * 4096);
+    const uint32_t marker = 0xA5A5F00D;
+    memcpy(page(ppnOf(12)) + 8, &marker, 4);                      /* MOB offset 4096 + 8 */
+    uint32_t got = 0;
+    CHECK(d->guestMem->readGuest(svga3_vlkn::GuestMemoryManager::mobPtr(1, 4096 + 8), &got, 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(got == marker);
+    Svga3GbDefineMob64 tooBig{2, SVGA3D_MOBFMT_PT64_0, ppnOf(40), 2 * 4096};
+    CHECK(packet(d, 1135, tooBig) == SVGA3_VLKN_ERROR_INVALID_PARAM);   /* depth 0 holds one page */
+
+    /* MOB 3: one-level 32-bit table over contiguous pages 50..53. */
+    const uint32_t pt32[4] = {uint32_t(ppnOf(50)), uint32_t(ppnOf(51)), uint32_t(ppnOf(52)), uint32_t(ppnOf(53))};
+    memcpy(page(ppnOf(3)), pt32, sizeof(pt32));
+    Svga3GbDefineMob mob32{3, SVGA3D_MOBFMT_PT_1, uint32_t(ppnOf(3)), 4 * 4096};
+    CHECK(packet(d, 1093, mob32) == SVGA3_VLKN_SUCCESS);
+
+    /* GB surface: 32x32 A8R8G8B8 with two mips, backed by MOB 3. */
+    Svga3GbDefineSurface surf{10, 0, SVGA3D_A8R8G8B8, 2, 0, 0, {32, 32, 1}};
+    CHECK(packet(d, 1097, surf) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1099, Svga3GbBindSurface{10, 3}) == SVGA3_VLKN_SUCCESS);
+    /* Mip 0 fills bytes [0, 4096); mip 1 (16x16) starts at 4096. Write a
+     * gradient into mip 0 and a constant into mip 1 through guest RAM. */
+    std::vector<uint32_t> mip0(32 * 32), mip1(16 * 16, 0xFF00FF00u);
+    for (size_t i = 0; i < mip0.size(); ++i) mip0[i] = 0xFF000000u | uint32_t(i * 977);
+    memcpy(page(ppnOf(50)), mip0.data(), 4096);
+    memcpy(page(ppnOf(51)), mip1.data(), 1024);
+    CHECK(packet(d, 1102, Svga3GbSid{10}) == SVGA3_VLKN_SUCCESS);   /* UPDATE_GB_SURFACE */
+    /* Binding adopts the MOB contents without any update command. */
+    Svga3GbDefineSurface bound{11, 0, SVGA3D_A8R8G8B8, 1, 0, 0, {32, 32, 1}};
+    CHECK(packet(d, 1097, bound) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1099, Svga3GbBindSurface{11, 3}) == SVGA3_VLKN_SUCCESS);
+    std::vector<uint32_t> adopted(32 * 32);
+    CHECK(svga3_vlkn_surface_dma_download(d, 11, 0, nullptr, adopted.data(), 32 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(adopted == mip0);
+    CHECK(packet(d, 1098, Svga3GbSid{11}) == SVGA3_VLKN_SUCCESS);
+    std::vector<uint32_t> host(32 * 32);
+    CHECK(svga3_vlkn_surface_dma_download(d, 10, 0, nullptr, host.data(), 32 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host == mip0);
+    std::vector<uint32_t> host1(16 * 16);
+    CHECK(svga3_vlkn_surface_dma_download(d, 10, 1, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1 == mip1);
+
+    /* Partial UPDATE_GB_IMAGE: only the 4x4 box at (8,8) changes. */
+    for (uint32_t y = 8; y < 12; ++y)
+        for (uint32_t x = 8; x < 12; ++x) {
+            const uint32_t v = 0xFF123456u;
+            memcpy(page(ppnOf(50)) + (y * 32 + x) * 4, &v, 4);
+            mip0[y * 32 + x] = v;
+        }
+    page(ppnOf(50))[0] = 0x77;   /* outside the box: must not be uploaded */
+    CHECK(packet(d, 1101, Svga3GbImageBox{{10, 0, 0}, {8, 8, 0, 4, 4, 1}}) == SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 10, 0, nullptr, host.data(), 32 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host == mip0);
+
+    /* READBACK_GB_IMAGE writes the host image back into the MOB. */
+    memset(page(ppnOf(50)), 0, 4096);
+    CHECK(packet(d, 1103, Svga3GbImage{10, 0, 0}) == SVGA3_VLKN_SUCCESS);
+    svga3_vlkn_device_wait_idle(d);
+    CHECK(memcmp(page(ppnOf(50)), mip0.data(), 4096) == 0);
+
+    /* GB context + shader: SET_SHADER defines the MOB bytecode in the context
+     * and picks up a rebind. ps_3_0: mov oC0, c0. */
+    const uint32_t ps[] = {0xFFFF0300, 0x02000001, 0x800F0800, 0xA0E40000, 0x0000FFFF};
+    memcpy(page(ppnOf(20)) + 256, ps, sizeof(ps));   /* MOB 1 offset 256 */
+    CHECK(packet(d, 1107, Svga3GbCid{4}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1112, Svga3GbDefineShader{9, SVGA3D_SHADERTYPE_PS, uint32_t(sizeof(ps))}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1114, Svga3GbBindShader{9, 1, 256}) == SVGA3_VLKN_SUCCESS);
+    SVGA3dCmdSetShader set{};
+    set.cid = 4; set.type = SVGA3D_SHADERTYPE_PS; set.shid = 9;
+    CHECK(packet(d, SVGA_3D_CMD_SET_SHADER, set) == SVGA3_VLKN_SUCCESS);
+    auto *ctx = d->contextMgr->getContext(4);
+    CHECK(ctx && ctx->hasShader(9, SVGA3D_SHADERTYPE_PS));
+    const uint64_t generation = d->gbShaders[9].generation;
+    CHECK(packet(d, 1114, Svga3GbBindShader{9, 1, 256}) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->gbShaders[9].generation != generation);
+    CHECK(!ctx->hasShader(9, SVGA3D_SHADERTYPE_PS));     /* stale copy dropped */
+    CHECK(packet(d, SVGA_3D_CMD_SET_SHADER, set) == SVGA3_VLKN_SUCCESS);
+    CHECK(ctx->hasShader(9, SVGA3D_SHADERTYPE_PS));
+
+    /* Inline constants share SET_SHADER_CONST's layout. */
+    struct { Svga3GbShaderConsts head; float v[4]; } consts{{4, 0, SVGA3D_SHADERTYPE_PS, SVGA3D_CONST_TYPE_FLOAT}, {1, 0, 0, 1}};
+    CHECK(packet(d, 1130, consts) == SVGA3_VLKN_SUCCESS);
+
+    /* Occlusion query results land in the MOB. */
+    CHECK(packet(d, 1116, Svga3GbBeginQuery{4, SVGA3D_QUERYTYPE_OCCLUSION}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1117, Svga3GbQueryResultAt{4, SVGA3D_QUERYTYPE_OCCLUSION, 1, 512}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1118, Svga3GbQueryResultAt{4, SVGA3D_QUERYTYPE_OCCLUSION, 1, 512}) == SVGA3_VLKN_SUCCESS);
+    SVGA3dQueryResult result{};
+    memcpy(&result, page(ppnOf(20)) + 512, sizeof(result));
+    CHECK(result.totalSize == sizeof(result) && result.state == SVGA3D_QUERYSTATE_SUCCEEDED);
+
+    /* Screen target 0 bound to the surface presents into the framebuffer. */
+    std::vector<uint32_t> fb(32 * 32, 0);
+    CHECK(svga3_vlkn_device_set_framebuffer(d, fb.data(), 0xE0000000ull, fb.size() * 4, 32, 32, 32 * 4, 32) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1124, Svga3GbDefineScreenTarget{0, 32, 32, 0, 0, 0, 0}) == SVGA3_VLKN_SUCCESS);
+    /* Only the primary target exists: a second one would share the console. */
+    CHECK(packet(d, 1124, Svga3GbDefineScreenTarget{1, 32, 32, 0, 0, 0, 0}) == SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND);
+    CHECK(packet(d, 1124, Svga3GbDefineScreenTarget{0, 32, 32, 32, 0, 0, 0}) == SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND);
+    CHECK(d->screenTargets.size() == 1);
+    CHECK(packet(d, 1126, Svga3GbBindScreenTarget{0, {10, 0, 0}}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1127, Svga3GbUpdateScreenTarget{0, 0, 0, 32, 32}) == SVGA3_VLKN_SUCCESS);
+    svga3_vlkn_device_wait_idle(d);
+    CHECK((fb[9 * 32 + 9] & 0x00FFFFFF) == 0x123456);
+    CHECK((fb[31 * 32 + 31] & 0x00FFFFFF) == (mip0[31 * 32 + 31] & 0x00FFFFFF));
+    /* Unbinding and updating blanks the target (vmwgfx plane disable). */
+    CHECK(packet(d, 1126, Svga3GbBindScreenTarget{0, {SVGA3D_INVALID_ID, 0, 0}}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1127, Svga3GbUpdateScreenTarget{0, 0, 0, 32, 32}) == SVGA3_VLKN_SUCCESS);
+    CHECK(fb[9 * 32 + 9] == 0 && fb[31 * 32 + 31] == 0);
+    CHECK(packet(d, 1126, Svga3GbBindScreenTarget{0, {10, 0, 0}}) == SVGA3_VLKN_SUCCESS);
+
+    /* MOB accesses stop at the declared size, not the end of the last page. */
+    Svga3GbDefineMob64 odd{5, SVGA3D_MOBFMT_PT64_0, ppnOf(60), 100};
+    CHECK(packet(d, 1135, odd) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->guestMem->readGuest(svga3_vlkn::GuestMemoryManager::mobPtr(5, 96), &got, 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->guestMem->readGuest(svga3_vlkn::GuestMemoryManager::mobPtr(5, 98), &got, 4) != SVGA3_VLKN_SUCCESS);
+    /* A wire MOB ID carrying the internal tag bit must not alias MOB 1. */
+    CHECK(packet(d, 1114, Svga3GbBindShader{9, 0x40000001u, 256}) == SVGA3_VLKN_ERROR_NOT_FOUND);
+    CHECK(packet(d, 1135, Svga3GbDefineMob64{6, SVGA3D_MOBFMT_PT64_0, ppnOf(61), (1u << 30) + 1}) == SVGA3_VLKN_ERROR_INVALID_PARAM);
+
+    /* COND_BIND with READBACK saves the rendered contents into the old MOB. */
+    memset(page(ppnOf(50)), 0, 4096);
+    CHECK(packet(d, 1100, Svga3GbCondBindSurface{10, 3, SVGA3D_MOBID_INVALID,
+                                                 SVGA3D_COND_BIND_GB_SURFACE_FLAG_READBACK}) == SVGA3_VLKN_SUCCESS);
+    svga3_vlkn_device_wait_idle(d);
+    CHECK(memcmp(page(ppnOf(50)), mip0.data(), 4096) == 0);
+    CHECK(d->gbSurfaces[10].mobid == SVGA3D_MOBID_INVALID);
+    CHECK(packet(d, 1100, Svga3GbCondBindSurface{10, 7, 3, 0}) == SVGA3_VLKN_SUCCESS);   /* test fails: no-op */
+    CHECK(d->gbSurfaces[10].mobid == SVGA3D_MOBID_INVALID);
+    CHECK(packet(d, 1099, Svga3GbBindSurface{10, 3}) == SVGA3_VLKN_SUCCESS);
+
+    /* A rejected redefinition keeps the surface's MOB and screen binding. */
+    SVGA3dCmdDefineSurface badDefine{};
+    badDefine.sid = 10; badDefine.format = SVGA3D_A8R8G8B8; badDefine.face[0].numMipLevels = 1;
+    CHECK(packet(d, SVGA_3D_CMD_SURFACE_DEFINE, badDefine) != SVGA3_VLKN_SUCCESS);   /* no mip sizes */
+    CHECK(d->gbSurfaces.count(10) && d->gbSurfaces[10].mobid == 3 && d->screenTargets[0].bound);
+    /* Legacy context destruction drops the per-context shader record. */
+    CHECK(packet(d, 1107, Svga3GbCid{8}) == SVGA3_VLKN_SUCCESS);
+    SVGA3dCmdSetShader set8{}; set8.cid = 8; set8.type = SVGA3D_SHADERTYPE_PS; set8.shid = 9;
+    CHECK(packet(d, SVGA_3D_CMD_SET_SHADER, set8) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->gbShadersLoaded.count((uint64_t(8) << 32) | 9));
+    SVGA3dCmdDestroyContext destroy8{}; destroy8.cid = 8;
+    CHECK(packet(d, SVGA_3D_CMD_CONTEXT_DESTROY, destroy8) == SVGA3_VLKN_SUCCESS);
+    CHECK(!d->gbShadersLoaded.count((uint64_t(8) << 32) | 9));
+    /* Inverted partial readback leaves the excluded box untouched in the MOB. */
+    const uint32_t guestPixel = 0xDEADBEEF;
+    memcpy(page(ppnOf(50)) + (16 * 32 + 16) * 4, &guestPixel, 4);
+    memset(page(ppnOf(50)), 0, 4);
+    CHECK(packet(d, 1128, Svga3GbImageBoxInvert{{10, 0, 0}, {12, 12, 0, 8, 8, 1}, 1}) == SVGA3_VLKN_SUCCESS);
+    svga3_vlkn_device_wait_idle(d);
+    uint32_t inside = 0, outside = 0;
+    memcpy(&inside, page(ppnOf(50)) + (16 * 32 + 16) * 4, 4);
+    memcpy(&outside, page(ppnOf(50)), 4);
+    CHECK(inside == guestPixel && outside == mip0[0]);
+
+    /* A MOB too small for the surface is refused without changing the bind. */
+    CHECK(packet(d, 1099, Svga3GbBindSurface{10, 5}) == SVGA3_VLKN_ERROR_INVALID_PARAM);   /* MOB 5 holds 100 bytes */
+    CHECK(d->gbSurfaces[10].mobid == 3);
+    CHECK(packet(d, 1100, Svga3GbCondBindSurface{10, 3, 5, SVGA3D_COND_BIND_GB_SURFACE_FLAG_UPDATE}) ==
+          SVGA3_VLKN_ERROR_INVALID_PARAM);
+    CHECK(d->gbSurfaces[10].mobid == 3);
+
+    /* Context eviction: READBACK saves the state into the context MOB, the
+     * host context is destroyed, and a new ID binding the (moved) MOB with
+     * valid contents gets the state back by replay. */
+    CHECK(packet(d, 1135, Svga3GbDefineMob64{8, SVGA3D_MOBFMT_RANGE, ppnOf(80), 16384}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1107, Svga3GbCid{12}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1109, Svga3GbBindContext{12, 8, 0}) == SVGA3_VLKN_SUCCESS);
+    auto *c12 = d->contextMgr->getContext(12);
+    CHECK(c12->setRenderState(SVGA3D_RS_STENCILREF, 77) == SVGA3_VLKN_SUCCESS);
+    const uint32_t constant[4] = {0x3f800000, 0x40000000, 0x40400000, 0x40800000};
+    CHECK(c12->setShaderConst(5, SVGA3D_SHADERTYPE_PS, SVGA3D_CONST_TYPE_FLOAT, constant) == SVGA3_VLKN_SUCCESS);
+    CHECK(c12->setTextureStageState(0, SVGA3D_TS_ADDRESSU, SVGA3D_TEX_ADDRESS_CLAMP) == SVGA3_VLKN_SUCCESS);
+    /* A lone non-binding texture state must not be taken for a surface ID. */
+    CHECK(c12->setTextureStageState(1, SVGA3D_TS_TEXTURE_ANISOTROPIC_LEVEL, 4) == SVGA3_VLKN_SUCCESS);
+    for (uint32_t junk = 1000; junk < 1600; ++junk)   /* ignored names must not bloat the save */
+        c12->setTextureStageState(0, static_cast<SVGA3dTextureStateName>(junk), 1);
+    CHECK(c12->defineShader(33, SVGA3D_SHADERTYPE_PS, ps, sizeof(ps) / 4) == SVGA3_VLKN_SUCCESS);   /* legacy */
+    CHECK(c12->defineShader(34, SVGA3D_SHADERTYPE_PS, ps, sizeof(ps) / 4) == SVGA3_VLKN_SUCCESS);   /* not selected */
+    CHECK(c12->setShader(SVGA3D_SHADERTYPE_PS, 33) == SVGA3_VLKN_SUCCESS);
+    /* Render target 16 is destroyed while the context is evicted. */
+    Svga3GbDefineSurface rt16{16, 0, SVGA3D_A8R8G8B8, 1, 0, 0, {8, 8, 1}};
+    CHECK(packet(d, 1097, rt16) == SVGA3_VLKN_SUCCESS);
+    CHECK(c12->setRenderTarget(SVGA3D_RT_COLOR0, 16, 0, 0) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1110, Svga3GbCid{12}) == SVGA3_VLKN_SUCCESS);                 /* READBACK */
+    CHECK(packet(d, 1109, Svga3GbBindContext{12, SVGA3D_MOBID_INVALID, 0}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1108, Svga3GbCid{12}) == SVGA3_VLKN_SUCCESS);
+    CHECK(!d->contextMgr->getContext(12));
+    CHECK(packet(d, 1098, Svga3GbSid{16}) == SVGA3_VLKN_SUCCESS);
+    memcpy(page(ppnOf(90)), page(ppnOf(80)), 4 * 4096);                         /* kernel moves the MOB */
+    CHECK(packet(d, 1135, Svga3GbDefineMob64{9, SVGA3D_MOBFMT_RANGE, ppnOf(90), 16384}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1107, Svga3GbCid{13}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1109, Svga3GbBindContext{13, 9, 1}) == SVGA3_VLKN_SUCCESS);
+    auto *c13 = d->contextMgr->getContext(13);
+    uint32_t stencilRef = 0, restored[4] = {};
+    CHECK(c13 && c13->getRenderState(SVGA3D_RS_STENCILREF, &stencilRef) == SVGA3_VLKN_SUCCESS && stencilRef == 77);
+    CHECK(c13 && c13->getShaderConst(5, SVGA3D_SHADERTYPE_PS, SVGA3D_CONST_TYPE_FLOAT, restored) == SVGA3_VLKN_SUCCESS &&
+          memcmp(restored, constant, sizeof(constant)) == 0);
+    CHECK(c13 && c13->hasShader(33, SVGA3D_SHADERTYPE_PS) && c13->getBoundShader(SVGA3D_SHADERTYPE_PS) == 33);
+    CHECK(c13 && c13->hasShader(34, SVGA3D_SHADERTYPE_PS));
+    {   /* the lone anisotropy state survived the restore unchanged */
+        std::vector<uint32_t> saved;
+        c13->exportStateCommands(saved, nullptr);
+        bool found = false;
+        for (size_t at = 0; at + 2 <= saved.size(); at += 2 + saved[at + 1] / 4)
+            if (saved[at] == SVGA_3D_CMD_SETTEXTURESTATE)
+                for (size_t k = at + 3; k + 2 < at + 2 + saved[at + 1] / 4; k += 3)
+                    found |= saved[k] == 1 && saved[k + 1] == SVGA3D_TS_TEXTURE_ANISOTROPIC_LEVEL && saved[k + 2] == 4;
+        CHECK(found);
+    }
+    CHECK(c13 && c13->getRenderTarget(SVGA3D_RT_COLOR0)->sid == SVGA3D_INVALID_ID);   /* gone: unbound, rest kept */
+    /* A context with its own state gets exactly the saved state, nothing mixed. */
+    CHECK(packet(d, 1107, Svga3GbCid{15}) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->contextMgr->getContext(15)->setRenderState(SVGA3D_RS_STENCILMASK, 0x0F) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1109, Svga3GbBindContext{15, 9, 1}) == SVGA3_VLKN_SUCCESS);
+    uint32_t mask = 0;
+    CHECK(d->contextMgr->getContext(15)->getRenderState(SVGA3D_RS_STENCILMASK, &mask) == SVGA3_VLKN_SUCCESS && mask == 0xFFFFFFFF);
+    /* A blob that fails partway restores nothing: the context starts fresh. */
+    const uint32_t partial[] = {SVGA_3D_CMD_SETRENDERSTATE, 12, 0, SVGA3D_RS_STENCILREF, 5,
+                                SVGA_3D_CMD_SETRENDERSTATE, 12, 0, SVGA3D_RS_LIGHTINGENABLE, 1};   /* unsupported */
+    const uint64_t partialHeader[2] = {0x31585443584E4B4CULL, sizeof(partial)};
+    memcpy(page(ppnOf(90)), partialHeader, 16);
+    memcpy(page(ppnOf(90)) + 16, partial, sizeof(partial));
+    CHECK(packet(d, 1109, Svga3GbBindContext{15, 9, 1}) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->contextMgr->getContext(15)->getRenderState(SVGA3D_RS_STENCILREF, &stencilRef) == SVGA3_VLKN_SUCCESS && stencilRef == 0);
+    CHECK(packet(d, 1108, Svga3GbCid{15}) == SVGA3_VLKN_SUCCESS);
+    /* Garbage in a MOB with validContents set restores nothing and fails nothing. */
+    memset(page(ppnOf(90)), 0xAB, 64);
+    CHECK(packet(d, 1107, Svga3GbCid{14}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1109, Svga3GbBindContext{14, 9, 1}) == SVGA3_VLKN_SUCCESS);
+    /* Destroying a context's MOB drops the binding, so a later READBACK
+     * cannot write into a reused MOB ID. */
+    CHECK(packet(d, 1094, Svga3GbMobId{9}) == SVGA3_VLKN_SUCCESS);
+    CHECK(!d->gbContextMob.count(13) && !d->gbContextMob.count(14));
+    CHECK(packet(d, 1108, Svga3GbCid{13}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1108, Svga3GbCid{14}) == SVGA3_VLKN_SUCCESS);
+
+    /* Teardown: destroying the MOB unbinds the surface; a stale bind fails. */
+    CHECK(packet(d, 1094, Svga3GbMobId{3}) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->gbSurfaces[10].mobid == SVGA3D_MOBID_INVALID);
+    CHECK(packet(d, 1099, Svga3GbBindSurface{10, 3}) == SVGA3_VLKN_ERROR_NOT_FOUND);
+    CHECK(d->screenTargets[0].bound);
+    CHECK(packet(d, 1098, Svga3GbSid{10}) == SVGA3_VLKN_SUCCESS);
+    CHECK(!d->surfaceMgr->getSurface(10));
+    CHECK(!d->screenTargets[0].bound && !d->gbSurfaces.count(10));   /* ID reuse cannot revive them */
+    CHECK(packet(d, 1113, Svga3GbShid{9}) == SVGA3_VLKN_SUCCESS);
+    CHECK(!ctx->hasShader(9, SVGA3D_SHADERTYPE_PS));
+    CHECK(packet(d, 1108, Svga3GbCid{4}) == SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_device_reset(d) == SVGA3_VLKN_SUCCESS);
+    CHECK(!d->guestMem->hasMob(1) && d->gbShaders.empty() && d->screenTargets.empty());
+
+    svga3_vlkn_device_destroy(d);
+    printf("guest-backed objects: %s\n", failures ? "FAIL" : "PASS");
+    return failures ? 1 : 0;
+}
