@@ -129,10 +129,10 @@ Svga3VlknStatus defineSurface(::Svga3VlknDevice *dev, uint32_t sid, uint32_t fla
             s.depth = std::max(1u, std::max(size.depth, 1u) >> m);
             sizes.push_back(s);
         }
-    svga3_gb_forget_surface(dev, sid);
     Svga3VlknStatus st = dev->surfaceMgr->defineSurfaceV2(sid, flags, static_cast<SVGA3dSurfaceFormat>(format),
         samples, static_cast<SVGA3dTextureFilter>(filter), sizes.data(), uint32_t(sizes.size()));
-    if (st != SVGA3_VLKN_SUCCESS) return st;
+    if (st != SVGA3_VLKN_SUCCESS) return st;   /* a failed redefine keeps the old state */
+    svga3_gb_forget_surface(dev, sid);
     dev->stats.surfacesCreated++;
     GbSurface rec;
     rec.format = format; rec.width = size.width; rec.height = size.height;
@@ -174,6 +174,12 @@ Svga3VlknStatus updateScreenTarget(::Svga3VlknDevice *dev, const Svga3GbUpdateSc
 }
 
 } // namespace
+
+void svga3_gb_forget_context(::Svga3VlknDevice *dev, uint32_t cid) {
+    if (!dev) return;
+    for (auto it = dev->gbShadersLoaded.begin(); it != dev->gbShadersLoaded.end();)
+        it = (it->first >> 32) == cid ? dev->gbShadersLoaded.erase(it) : std::next(it);
+}
 
 void svga3_gb_forget_surface(::Svga3VlknDevice *dev, uint32_t sid) {
     if (!dev) return;
@@ -302,9 +308,15 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
             Svga3VlknStatus st = transferSurface(dev, c.sid, SVGA3D_READ_HOST_VRAM);
             if (st != SVGA3_VLKN_SUCCESS) return st;
         }
-        dev->gbSurfaces[c.sid].mobid = c.mobid;
-        if ((c.flags & SVGA3D_COND_BIND_GB_SURFACE_FLAG_UPDATE) && c.mobid != SVGA3D_MOBID_INVALID)
-            return transferSurface(dev, c.sid, SVGA3D_WRITE_HOST_VRAM);
+        const uint32_t previous = it->second.mobid;
+        it->second.mobid = c.mobid;
+        if ((c.flags & SVGA3D_COND_BIND_GB_SURFACE_FLAG_UPDATE) && c.mobid != SVGA3D_MOBID_INVALID) {
+            Svga3VlknStatus st = transferSurface(dev, c.sid, SVGA3D_WRITE_HOST_VRAM);
+            if (st != SVGA3_VLKN_SUCCESS) {
+                dev->gbSurfaces[c.sid].mobid = previous;   /* the guest can retry as sent */
+                return st;
+            }
+        }
         return SVGA3_VLKN_SUCCESS;
     }
     case SVGA_3D_CMD_UPDATE_GB_IMAGE: {
@@ -321,10 +333,31 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
     }
     case SVGA_3D_CMD_READBACK_GB_IMAGE_PARTIAL: {
         READ(Svga3GbImageBoxInvert, c);
-        /* An inverted box asks for everything outside it; reading back the
-         * whole image is a correct superset. */
-        return transferImage(dev, c.image.sid, c.image.face, c.image.mipmap,
-                             c.invertBox ? nullptr : &c.box, SVGA3D_READ_HOST_VRAM);
+        if (!c.invertBox)
+            return transferImage(dev, c.image.sid, c.image.face, c.image.mipmap, &c.box, SVGA3D_READ_HOST_VRAM);
+        /* Inverted: read back everything outside the box, as the bands
+         * before/after it in z, above/below it in y, and left/right in x. */
+        auto it = dev->gbSurfaces.find(c.image.sid);
+        if (it == dev->gbSurfaces.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        ImageLayout l;
+        if (!imageLayout(it->second, c.image.face, c.image.mipmap, l)) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        const uint64_t x0 = std::min<uint64_t>(c.box.x, l.width), x1 = std::min<uint64_t>(uint64_t(c.box.x) + c.box.w, l.width);
+        const uint64_t y0 = std::min<uint64_t>(c.box.y, l.height), y1 = std::min<uint64_t>(uint64_t(c.box.y) + c.box.h, l.height);
+        const uint64_t z0 = std::min<uint64_t>(c.box.z, l.depth), z1 = std::min<uint64_t>(uint64_t(c.box.z) + std::max(c.box.d, 1u), l.depth);
+        const Svga3GbBox bands[6] = {
+            {0, 0, 0, l.width, l.height, uint32_t(z0)},
+            {0, 0, uint32_t(z1), l.width, l.height, uint32_t(l.depth - z1)},
+            {0, 0, uint32_t(z0), l.width, uint32_t(y0), uint32_t(z1 - z0)},
+            {0, uint32_t(y1), uint32_t(z0), l.width, uint32_t(l.height - y1), uint32_t(z1 - z0)},
+            {0, uint32_t(y0), uint32_t(z0), uint32_t(x0), uint32_t(y1 - y0), uint32_t(z1 - z0)},
+            {uint32_t(x1), uint32_t(y0), uint32_t(z0), uint32_t(l.width - x1), uint32_t(y1 - y0), uint32_t(z1 - z0)},
+        };
+        for (const auto &band : bands) {
+            if (!band.w || !band.h || !band.d) continue;
+            Svga3VlknStatus st = transferImage(dev, c.image.sid, c.image.face, c.image.mipmap, &band, SVGA3D_READ_HOST_VRAM);
+            if (st != SVGA3_VLKN_SUCCESS) return st;
+        }
+        return SVGA3_VLKN_SUCCESS;
     }
     case SVGA_3D_CMD_READBACK_GB_SURFACE: {
         READ(Svga3GbSid, c);
@@ -344,8 +377,6 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
     }
     case SVGA_3D_CMD_DESTROY_GB_CONTEXT: {
         READ(Svga3GbCid, c);
-        for (auto it = dev->gbShadersLoaded.begin(); it != dev->gbShadersLoaded.end();)
-            it = (it->first >> 32) == c.cid ? dev->gbShadersLoaded.erase(it) : std::next(it);
         SVGA3dCmdDestroyContext legacyCmd{};
         legacyCmd.cid = c.cid;
         return legacy(dev, SVGA_3D_CMD_CONTEXT_DESTROY, legacyCmd);

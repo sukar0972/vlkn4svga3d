@@ -161,6 +161,15 @@ Svga3VlknStatus GuestMemoryManager::defineMob(uint32_t mobid, uint32_t ptDepth, 
     for (uint64_t ppn : ppns)
         if (!ppn || ppn > (UINT64_MAX >> SVGA3_PAGE_SHIFT)) return SVGA3_VLKN_ERROR_INVALID_PARAM;
 
+    /* Insert both entries before mutating either, so a failed allocation
+     * leaves no half-defined MOB and no uncharged pages behind. */
+    const bool hadSize = m_mobBytes.count(mobid) != 0;
+    try {
+        m_mobBytes.reserve(m_mobBytes.size() + 1);
+        m_gmrs.reserve(m_gmrs.size() + 1);
+    } catch (const std::bad_alloc &) {
+        return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+    }
     try {
         GuestMemoryRegion &region = m_gmrs[key];
         region.gmrId = key;
@@ -169,6 +178,8 @@ Svga3VlknStatus GuestMemoryManager::defineMob(uint32_t mobid, uint32_t ptDepth, 
         region.isDefined = true;
         m_mobBytes[mobid] = sizeInBytes;
     } catch (const std::bad_alloc &) {
+        if (existing == m_gmrs.end()) m_gmrs.erase(key);
+        if (!hadSize) m_mobBytes.erase(mobid);
         return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
     }
     m_totalMobPages = m_totalMobPages - oldPages + pages;

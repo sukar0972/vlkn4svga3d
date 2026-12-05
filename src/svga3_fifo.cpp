@@ -50,7 +50,6 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                 return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
             }
             const auto *pCmd = reinterpret_cast<const SVGA3dCmdDefineSurface*>(payload);
-            svga3_gb_forget_surface(dev, pCmd->sid);   /* a redefined ID loses GB state */
             size_t offset = sizeof(SVGA3dCmdDefineSurface);
 
             uint32_t numFaces = (pCmd->surfaceFlags & SVGA3D_SURFACE_CUBEMAP) ? 6 : 1;
@@ -76,6 +75,7 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
             );
             if (st == SVGA3_VLKN_SUCCESS) {
                 dev->stats.surfacesCreated++;
+                svga3_gb_forget_surface(dev, pCmd->sid);   /* the ID now names a new surface */
                 if (totalSizes > 0) {
                     log_msg("[libqemu_svga3d] SURFACE_DEFINE: sid=%u, fmt=%u, w=%u, h=%u, mips=%u\n",
                             pCmd->sid, pCmd->format, sizes[0].width, sizes[0].height, numMipLevels);
@@ -197,6 +197,7 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
             }
             const auto *pCmd = reinterpret_cast<const SVGA3dCmdDestroyContext*>(payload);
             log_msg("[libqemu_svga3d] CONTEXT_DESTROY: cid=%u\n", pCmd->cid);
+            svga3_gb_forget_context(dev, pCmd->cid);
 
             Svga3VlknStatus st = dev->contextMgr->destroyContext(pCmd->cid);
             *bytesRead = sizeof(SVGA3dCmdDestroyContext);
@@ -746,7 +747,6 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                 return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
             }
             const auto *pCmd = reinterpret_cast<const SVGA3dCmdDefineSurface_v2*>(payload);
-            svga3_gb_forget_surface(dev, pCmd->sid);   /* a redefined ID loses GB state */
             size_t offset = sizeof(SVGA3dCmdDefineSurface_v2);
 
             uint32_t numFaces = (pCmd->surfaceFlags & SVGA3D_SURFACE_CUBEMAP) ? 6 : 1;
@@ -774,6 +774,7 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
             );
             if (st == SVGA3_VLKN_SUCCESS) {
                 dev->stats.surfacesCreated++;
+                svga3_gb_forget_surface(dev, pCmd->sid);   /* the ID now names a new surface */
             }
             *bytesRead = offset;
             return st;

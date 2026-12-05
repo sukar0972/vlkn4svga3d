@@ -122,5 +122,7 @@ bool svga3_gb_is_command(uint32_t cmd);
 /* Drop GB metadata and screen-target bindings for a surface ID that is being
  * destroyed or redefined by any path. */
 void svga3_gb_forget_surface(::Svga3VlknDevice *dev, uint32_t sid);
+/* Drop per-context shader bookkeeping when a context is destroyed. */
+void svga3_gb_forget_context(::Svga3VlknDevice *dev, uint32_t cid);
 }
 #endif

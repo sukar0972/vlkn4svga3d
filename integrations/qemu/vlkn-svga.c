@@ -602,6 +602,7 @@ int vlkn_svga_dispatch(VlknSvga *s, uint8_t *fifo, uint32_t min,
     }
     /* The primary screen target becomes the console mode before the library
      * presents into VRAM. Body: stid, width, height, xRoot, yRoot, ... */
+    uint32_t primary_width = 0, primary_height = 0;   /* applied once accepted */
     if (s->guest_backed && cmd == VLKN_CMD_DEFINE_GB_SCREENTARGET) {
         /* Validate the whole body first; a primary target the console cannot
          * show is dropped so the renderer never presents to a stale mode. */
@@ -619,9 +620,8 @@ int vlkn_svga_dispatch(VlknSvga *s, uint8_t *fifo, uint32_t min,
                                   width, height, x, y);
                 return (int)packet_size;
             }
-            s->screen_width = width;
-            s->screen_height = height;
-            s->set_mode(s->mode_opaque, width, height);
+            primary_width = width;
+            primary_height = height;
         }
     }
     DisplaySurface *surface = qemu_console_surface(s->console);
@@ -640,6 +640,10 @@ int vlkn_svga_dispatch(VlknSvga *s, uint8_t *fifo, uint32_t min,
                                                    packet_size, &consumed);
     if (status != SVGA3_VLKN_SUCCESS) {
         error_report_once("SVGA3D command %u failed: %d", cmd, status);
+    } else if (primary_width) {
+        s->screen_width = primary_width;
+        s->screen_height = primary_height;
+        s->set_mode(s->mode_opaque, primary_width, primary_height);
     }
     if (cmd == SVGA_CMD_FENCE) {
         if (status != SVGA3_VLKN_SUCCESS || consumed != packet_size) {

@@ -171,6 +171,30 @@ int main() {
     CHECK(d->gbSurfaces[10].mobid == SVGA3D_MOBID_INVALID);
     CHECK(packet(d, 1099, Svga3GbBindSurface{10, 3}) == SVGA3_VLKN_SUCCESS);
 
+    /* A rejected redefinition keeps the surface's MOB and screen binding. */
+    SVGA3dCmdDefineSurface badDefine{};
+    badDefine.sid = 10; badDefine.format = SVGA3D_A8R8G8B8; badDefine.face[0].numMipLevels = 1;
+    CHECK(packet(d, SVGA_3D_CMD_SURFACE_DEFINE, badDefine) != SVGA3_VLKN_SUCCESS);   /* no mip sizes */
+    CHECK(d->gbSurfaces.count(10) && d->gbSurfaces[10].mobid == 3 && d->screenTargets[0].bound);
+    /* Legacy context destruction drops the per-context shader record. */
+    CHECK(packet(d, 1107, Svga3GbCid{8}) == SVGA3_VLKN_SUCCESS);
+    SVGA3dCmdSetShader set8{}; set8.cid = 8; set8.type = SVGA3D_SHADERTYPE_PS; set8.shid = 9;
+    CHECK(packet(d, SVGA_3D_CMD_SET_SHADER, set8) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->gbShadersLoaded.count((uint64_t(8) << 32) | 9));
+    SVGA3dCmdDestroyContext destroy8{}; destroy8.cid = 8;
+    CHECK(packet(d, SVGA_3D_CMD_CONTEXT_DESTROY, destroy8) == SVGA3_VLKN_SUCCESS);
+    CHECK(!d->gbShadersLoaded.count((uint64_t(8) << 32) | 9));
+    /* Inverted partial readback leaves the excluded box untouched in the MOB. */
+    const uint32_t guestPixel = 0xDEADBEEF;
+    memcpy(page(ppnOf(50)) + (16 * 32 + 16) * 4, &guestPixel, 4);
+    memset(page(ppnOf(50)), 0, 4);
+    CHECK(packet(d, 1128, Svga3GbImageBoxInvert{{10, 0, 0}, {12, 12, 0, 8, 8, 1}, 1}) == SVGA3_VLKN_SUCCESS);
+    svga3_vlkn_device_wait_idle(d);
+    uint32_t inside = 0, outside = 0;
+    memcpy(&inside, page(ppnOf(50)) + (16 * 32 + 16) * 4, 4);
+    memcpy(&outside, page(ppnOf(50)), 4);
+    CHECK(inside == guestPixel && outside == mip0[0]);
+
     /* Teardown: destroying the MOB unbinds the surface; a stale bind fails. */
     CHECK(packet(d, 1094, Svga3GbMobId{3}) == SVGA3_VLKN_SUCCESS);
     CHECK(d->gbSurfaces[10].mobid == SVGA3D_MOBID_INVALID);

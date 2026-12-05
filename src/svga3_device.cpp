@@ -3,6 +3,7 @@
  */
 
 #include "svga3_device.h"
+#include "svga3_gb.h"
 #include <cstring>
 #include <memory>
 #include <cstdarg>
@@ -427,6 +428,7 @@ Svga3VlknStatus svga3_vlkn_context_destroy(Svga3VlknDevice *dev, uint32_t cid)
     if (!dev || !dev->contextMgr) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
     if (dev->backend->isDeviceLost()) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    svga3_vlkn::svga3_gb_forget_context(dev, cid);
     return dev->contextMgr->destroyContext(cid);
 }
 
@@ -452,6 +454,7 @@ Svga3VlknStatus svga3_vlkn_surface_define(Svga3VlknDevice *dev,
     Svga3VlknStatus st = dev->surfaceMgr->defineSurface(sid, surfaceFlags, format, sizes, numSizes);
     if (st == SVGA3_VLKN_SUCCESS) {
         dev->stats.surfacesCreated++;
+        svga3_vlkn::svga3_gb_forget_surface(dev, sid);
     }
     return st;
 }
@@ -465,6 +468,7 @@ Svga3VlknStatus svga3_vlkn_surface_destroy(Svga3VlknDevice *dev, uint32_t sid)
     Svga3VlknStatus st = dev->surfaceMgr->destroySurface(sid);
     if (st == SVGA3_VLKN_SUCCESS) {
         dev->stats.surfacesDestroyed++;
+        svga3_vlkn::svga3_gb_forget_surface(dev, sid);
     }
     return st;
 }
@@ -544,6 +548,7 @@ Svga3VlknStatus svga3_vlkn_surface_define_v2(Svga3VlknDevice *dev,
     );
     if (st == SVGA3_VLKN_SUCCESS) {
         dev->stats.surfacesCreated++;
+        svga3_vlkn::svga3_gb_forget_surface(dev, sid);
     }
     return st;
 }
