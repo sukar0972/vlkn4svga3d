@@ -55,14 +55,9 @@ struct Svga3VlknDevice {
     std::unordered_map<uint64_t, uint64_t> gbShadersLoaded;
     uint64_t gbShaderGeneration = 0;
     std::unordered_map<uint32_t, svga3_vlkn::GbScreenTarget> screenTargets;
-    /* GB context eviction: READBACK_GB_CONTEXT writes a token into the
-     * context MOB and DESTROY parks the live context under it; BIND with
-     * validContents finds the token (the MOB may have moved) and resumes. */
+    /* GB context MOBs: READBACK_GB_CONTEXT saves the context's state there
+     * as legacy state commands; BIND with validContents replays them. */
     std::unordered_map<uint32_t, uint32_t> gbContextMob;      // cid -> bound MOB
-    std::unordered_map<uint32_t, uint64_t> gbContextSaved;    // cid -> token
-    std::unordered_map<uint64_t, std::unique_ptr<svga3_vlkn::VlknContext>> parkedContexts;
-    std::vector<uint64_t> parkedOrder;                        // oldest first
-    uint64_t nextContextToken = 1;
 
     Svga3VlknStats stats;
     std::mutex mutex;

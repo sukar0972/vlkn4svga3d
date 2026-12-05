@@ -19,8 +19,20 @@ constexpr uint32_t kMaxGbShaderBytes = 1u << 20;      /* one shader */
 constexpr size_t kMaxGbShaderTotal = 64u << 20;        /* all bound bytecode */
 constexpr size_t kMaxGbShaders = 65536;
 constexpr size_t kMaxScreenTargets = 16;
-constexpr size_t kMaxParkedContexts = 32;
-constexpr uint64_t kContextTokenMagic = 0x31585443584E4B4CULL;  /* "LKNXCTX1" */
+constexpr uint64_t kContextStateMagic = 0x31585443584E4B4CULL;  /* "LKNXCTX1" */
+/* Legacy commands a saved context may contain; each carries the cid first. */
+bool savedStateCommand(uint32_t cmd) {
+    switch (cmd) {
+    case SVGA_3D_CMD_SETRENDERSTATE: case SVGA_3D_CMD_SETTEXTURESTATE:
+    case SVGA_3D_CMD_SETRENDERTARGET: case SVGA_3D_CMD_SETVIEWPORT:
+    case SVGA_3D_CMD_SETSCISSORRECT: case SVGA_3D_CMD_SETZRANGE:
+    case SVGA_3D_CMD_SETTRANSFORM: case SVGA_3D_CMD_SET_SHADER_CONST:
+    case SVGA_3D_CMD_SET_SHADER:
+        return true;
+    default:
+        return false;
+    }
+}
 
 template <typename T>
 bool readCmd(const uint8_t *payload, size_t size, T &out) {
@@ -121,6 +133,14 @@ Svga3VlknStatus transferSurface(::Svga3VlknDevice *dev, uint32_t sid, SVGA3dTran
     return SVGA3_VLKN_SUCCESS;
 }
 
+/* After a failed partial upload from a new MOB, reload the image from the
+ * MOB the surface is still bound to, so contents and binding agree. */
+void restoreFromBacking(::Svga3VlknDevice *dev, uint32_t sid) {
+    auto it = dev->gbSurfaces.find(sid);
+    if (it != dev->gbSurfaces.end() && it->second.mobid != SVGA3D_MOBID_INVALID)
+        transferSurface(dev, sid, SVGA3D_WRITE_HOST_VRAM);
+}
+
 Svga3VlknStatus defineSurface(::Svga3VlknDevice *dev, uint32_t sid, uint32_t flags, uint32_t format,
                               uint32_t mips, uint32_t samples, uint32_t filter,
                               const Svga3GbSize &size, uint32_t arraySize) {
@@ -186,7 +206,10 @@ Svga3VlknStatus updateScreenTarget(::Svga3VlknDevice *dev, const Svga3GbUpdateSc
         const int64_t cx1 = std::min<int64_t>(x1, fb.width), cy1 = std::min<int64_t>(y1, fb.height);
         if (cx1 <= x0 || cy1 <= y0 || uint64_t(cy1 - 1) * pitch + uint64_t(cx1) * 4 > fb.scanoutSize())
             return SVGA3_VLKN_SUCCESS;
-        if (dev->backend) dev->backend->waitIdle();   /* earlier GPU presents land first */
+        if (dev->backend) {   /* earlier GPU presents must land first */
+            Svga3VlknStatus wait = dev->backend->waitIdle();
+            if (wait != SVGA3_VLKN_SUCCESS) return wait;
+        }
         for (int64_t y = y0; y < cy1; ++y)
             memset(fb.scanoutHva() + size_t(y) * pitch + size_t(x0) * 4, 0, size_t(cx1 - x0) * 4);
         dev->guestMem->notifyDisplayUpdate(int32_t(x0), int32_t(y0), int32_t(cx1 - x0), int32_t(cy1 - y0));
@@ -205,7 +228,6 @@ Svga3VlknStatus updateScreenTarget(::Svga3VlknDevice *dev, const Svga3GbUpdateSc
 void svga3_gb_forget_context(::Svga3VlknDevice *dev, uint32_t cid) {
     if (!dev) return;
     dev->gbContextMob.erase(cid);
-    dev->gbContextSaved.erase(cid);
     for (auto it = dev->gbShadersLoaded.begin(); it != dev->gbShadersLoaded.end();)
         it = (it->first >> 32) == cid ? dev->gbShadersLoaded.erase(it) : std::next(it);
 }
@@ -281,6 +303,8 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
         if (dev->backend) dev->backend->waitIdle();   /* pending transfers may still read it */
         for (auto &[sid, s] : dev->gbSurfaces)
             if (s.mobid == c.mobid) s.mobid = SVGA3D_MOBID_INVALID;
+        for (auto it = dev->gbContextMob.begin(); it != dev->gbContextMob.end();)
+            it = it->second == c.mobid ? dev->gbContextMob.erase(it) : std::next(it);
         Svga3VlknStatus st = mem.destroyMob(c.mobid);
         return st == SVGA3_VLKN_ERROR_NOT_FOUND ? SVGA3_VLKN_SUCCESS : st;
     }
@@ -326,6 +350,7 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
          * Commit the binding only once the upload succeeded. */
         Svga3VlknStatus st = transferSurface(dev, c.sid, SVGA3D_WRITE_HOST_VRAM, &c.mobid);
         if (st == SVGA3_VLKN_SUCCESS) dev->gbSurfaces[c.sid].mobid = c.mobid;
+        else restoreFromBacking(dev, c.sid);
         return st;
     }
     case SVGA_3D_CMD_COND_BIND_GB_SURFACE: {
@@ -336,7 +361,8 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
         const bool update = (c.flags & SVGA3D_COND_BIND_GB_SURFACE_FLAG_UPDATE) && c.mobid != SVGA3D_MOBID_INVALID;
         if (c.mobid != SVGA3D_MOBID_INVALID && !mem.hasMob(c.mobid)) return SVGA3_VLKN_ERROR_NOT_FOUND;
         /* Validate before any transfer so a rejected command changes nothing. */
-        if (update && mem.mobSize(c.mobid) < backingBytes(it->second)) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        if (c.mobid != SVGA3D_MOBID_INVALID && mem.mobSize(c.mobid) < backingBytes(it->second))
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
         /* READBACK saves the current contents into the old MOB first;
          * UPDATE loads the new MOB's contents afterwards. */
         if ((c.flags & SVGA3D_COND_BIND_GB_SURFACE_FLAG_READBACK) && it->second.mobid != SVGA3D_MOBID_INVALID) {
@@ -345,7 +371,7 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
         }
         if (update) {
             Svga3VlknStatus st = transferSurface(dev, c.sid, SVGA3D_WRITE_HOST_VRAM, &c.mobid);
-            if (st != SVGA3_VLKN_SUCCESS) return st;
+            if (st != SVGA3_VLKN_SUCCESS) { restoreFromBacking(dev, c.sid); return st; }
         }
         dev->gbSurfaces[c.sid].mobid = c.mobid;
         return SVGA3_VLKN_SUCCESS;
@@ -408,63 +434,59 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
     }
     case SVGA_3D_CMD_DESTROY_GB_CONTEXT: {
         READ(Svga3GbCid, c);
-        auto saved = dev->gbContextSaved.find(c.cid);
-        if (saved != dev->gbContextSaved.end()) {
-            /* Evicted after READBACK: keep the live context for the rebind. */
-            const uint64_t token = saved->second;
-            auto context = dev->contextMgr->detachContext(c.cid);
-            svga3_gb_forget_context(dev, c.cid);
-            if (!context) return SVGA3_VLKN_ERROR_NOT_FOUND;
-            while (dev->parkedOrder.size() >= kMaxParkedContexts) {
-                dev->parkedContexts.erase(dev->parkedOrder.front());
-                dev->parkedOrder.erase(dev->parkedOrder.begin());
-            }
-            dev->parkedContexts[token] = std::move(context);
-            dev->parkedOrder.push_back(token);
-            return SVGA3_VLKN_SUCCESS;
-        }
         SVGA3dCmdDestroyContext legacyCmd{};
         legacyCmd.cid = c.cid;
         return legacy(dev, SVGA_3D_CMD_CONTEXT_DESTROY, legacyCmd);
     }
-    /* Context state stays host-side. The MOB only carries a token that names
-     * a parked context across eviction (see Svga3VlknDevice). */
+    /* The context MOB is a save area. READBACK writes the guest-visible
+     * state as legacy state commands; BIND with validContents replays them
+     * through the normal validated handlers, so a guest-written blob can do
+     * no more than the guest could by sending those commands itself. */
     case SVGA_3D_CMD_BIND_GB_CONTEXT: {
         READ(Svga3GbBindContext, c);
         if (!dev->contextMgr->getContext(c.cid)) return SVGA3_VLKN_ERROR_NOT_FOUND;
         if (c.mobid == SVGA3D_MOBID_INVALID) { dev->gbContextMob.erase(c.cid); return SVGA3_VLKN_SUCCESS; }
         if (!mem.hasMob(c.mobid)) return SVGA3_VLKN_ERROR_NOT_FOUND;
         dev->gbContextMob[c.cid] = c.mobid;
-        uint64_t tag[2] = {};
-        if (!c.validContents || mem.mobSize(c.mobid) < sizeof(tag) ||
-            mem.readGuest(GuestMemoryManager::mobPtr(c.mobid, 0), tag, sizeof(tag)) != SVGA3_VLKN_SUCCESS ||
-            tag[0] != kContextTokenMagic)
+        uint64_t header[2] = {};   /* magic, payload bytes */
+        const size_t size = mem.mobSize(c.mobid);
+        if (!c.validContents || size < sizeof(header) ||
+            mem.readGuest(GuestMemoryManager::mobPtr(c.mobid, 0), header, sizeof(header)) != SVGA3_VLKN_SUCCESS ||
+            header[0] != kContextStateMagic || header[1] > size - sizeof(header) || header[1] % 4)
+            return SVGA3_VLKN_SUCCESS;   /* nothing saved: fresh state */
+        std::vector<uint32_t> words(size_t(header[1] / 4));
+        if (!words.empty() && mem.readGuest(GuestMemoryManager::mobPtr(c.mobid, sizeof(header)), words.data(),
+                                            size_t(header[1])) != SVGA3_VLKN_SUCCESS)
             return SVGA3_VLKN_SUCCESS;
-        auto parked = dev->parkedContexts.find(tag[1]);
-        if (parked == dev->parkedContexts.end()) return SVGA3_VLKN_SUCCESS;   /* dropped: fresh state */
-        Svga3VlknStatus st = dev->contextMgr->adoptContext(c.cid, std::move(parked->second));
-        dev->parkedContexts.erase(parked);
-        dev->parkedOrder.erase(std::find(dev->parkedOrder.begin(), dev->parkedOrder.end(), tag[1]));
-        for (auto it = dev->gbShadersLoaded.begin(); it != dev->gbShadersLoaded.end();)
-            it = (it->first >> 32) == c.cid ? dev->gbShadersLoaded.erase(it) : std::next(it);
-        return st;
+        for (size_t at = 0; at + 2 <= words.size();) {
+            const uint32_t id = words[at], bytes = words[at + 1];
+            if (bytes < 4 || bytes % 4 || bytes / 4 > words.size() - at - 2 || !savedStateCommand(id)) break;
+            words[at + 2] = c.cid;   /* replay into this context */
+            size_t consumed = 0;
+            processFifoPacket(dev, id, reinterpret_cast<const uint8_t *>(&words[at + 2]), bytes, &consumed);
+            at += 2 + bytes / 4;
+        }
+        return SVGA3_VLKN_SUCCESS;
     }
     case SVGA_3D_CMD_READBACK_GB_CONTEXT: {
         READ(Svga3GbCid, c);
+        VlknContext *ctx = dev->contextMgr->getContext(c.cid);
         auto mob = dev->gbContextMob.find(c.cid);
-        if (!dev->contextMgr->getContext(c.cid) || mob == dev->gbContextMob.end() ||
-            mem.mobSize(mob->second) < 2 * sizeof(uint64_t))
+        if (!ctx || mob == dev->gbContextMob.end()) return SVGA3_VLKN_SUCCESS;
+        std::vector<uint32_t> words;
+        ctx->exportStateCommands(words);
+        const uint64_t header[2] = {kContextStateMagic, uint64_t(words.size()) * 4};
+        if (mem.mobSize(mob->second) < sizeof(header) + header[1]) {
+            log_msg("[libqemu_svga3d] GB context %u: state does not fit its MOB\n", c.cid);
             return SVGA3_VLKN_SUCCESS;
-        const uint64_t tag[2] = {kContextTokenMagic, dev->nextContextToken++};
-        Svga3VlknStatus st = mem.writeGuest(GuestMemoryManager::mobPtr(mob->second, 0), tag, sizeof(tag));
-        if (st == SVGA3_VLKN_SUCCESS) dev->gbContextSaved[c.cid] = tag[1];
+        }
+        Svga3VlknStatus st = mem.writeGuest(GuestMemoryManager::mobPtr(mob->second, sizeof(header)), words.data(), size_t(header[1]));
+        if (st == SVGA3_VLKN_SUCCESS)
+            st = mem.writeGuest(GuestMemoryManager::mobPtr(mob->second, 0), header, sizeof(header));
         return st;
     }
-    case SVGA_3D_CMD_INVALIDATE_GB_CONTEXT: {
-        READ(Svga3GbCid, c);
-        dev->gbContextSaved.erase(c.cid);
+    case SVGA_3D_CMD_INVALIDATE_GB_CONTEXT:
         return SVGA3_VLKN_SUCCESS;
-    }
 
     case SVGA_3D_CMD_DEFINE_GB_SHADER: {
         READ(Svga3GbDefineShader, c);

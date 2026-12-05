@@ -182,7 +182,6 @@ public:
     ~VlknContext();
 
     uint32_t cid() const { return m_cid; }
-    void setCid(uint32_t cid) { m_cid = cid; }
     bool isValid() const { return m_initValid; }
 
     /* Render States */
@@ -196,6 +195,10 @@ public:
     /* Texture Stages & Samplers */
     Svga3VlknStatus setTexture(uint32_t stage, uint32_t sid);
     Svga3VlknStatus setTextureStageState(uint32_t stage, SVGA3dTextureStateName name, uint32_t value);
+    /* Guest-visible state as legacy SVGA3D command packets (id, size, body;
+     * body cid set to 0), for saving a guest-backed context into its MOB.
+     * Replaying them through the FIFO restores the state. */
+    void exportStateCommands(std::vector<uint32_t> &words) const;
     uint32_t getTexture(uint32_t stage) const {
         if (stage < SVGA3_MAX_TEXTURE_STAGES) return m_stages[stage].sid;
         return SVGA3D_INVALID_ID;
@@ -204,6 +207,16 @@ public:
     /* Viewport & Scissor */
     Svga3VlknStatus setViewport(const SVGA3dRect *rect);
     Svga3VlknStatus setScissorRect(const SVGA3dRect *rect);
+private:
+    Svga3VlknStatus setTextureImpl(uint32_t stage, uint32_t sid);
+    Svga3VlknStatus setTextureStageStateImpl(uint32_t stage, SVGA3dTextureStateName name, uint32_t value);
+    Svga3VlknStatus setViewportImpl(const SVGA3dRect *rect);
+    Svga3VlknStatus setScissorRectImpl(const SVGA3dRect *rect);
+    /* Raw guest values behind derived state, kept for exportStateCommands. */
+    std::map<uint32_t, uint32_t> m_textureStateLog[SVGA3_MAX_TEXTURE_STAGES];
+    bool m_viewportRectSet = false, m_scissorRectSet = false;
+    SVGA3dRect m_viewportRect{}, m_scissorRect{};
+public:
     const VkViewport& getViewport() const { return m_viewport; }
     /* Viewport actually submitted to Vulkan for rasterization.
      * SVGA3D's raster grid is anchored half a pixel off Vulkan's:
@@ -469,10 +482,6 @@ public:
 
     Svga3VlknStatus createContext(uint32_t cid);
     Svga3VlknStatus destroyContext(uint32_t cid);
-    /* Move a live context out of (or back into) the ID table, keeping its
-     * state. Used to carry guest-backed contexts across eviction. */
-    std::unique_ptr<VlknContext> detachContext(uint32_t cid);
-    Svga3VlknStatus adoptContext(uint32_t cid, std::unique_ptr<VlknContext> context);
     VlknContext* getContext(uint32_t cid);
     bool exists(uint32_t cid) const;
     void clear();

@@ -207,27 +207,40 @@ int main() {
           SVGA3_VLKN_ERROR_INVALID_PARAM);
     CHECK(d->gbSurfaces[10].mobid == 3);
 
-    /* Context eviction: READBACK + unbind + destroy, then a new ID rebinds
-     * the (possibly moved) MOB with valid contents and keeps its state. */
+    /* Context eviction: READBACK saves the state into the context MOB, the
+     * host context is destroyed, and a new ID binding the (moved) MOB with
+     * valid contents gets the state back by replay. */
+    CHECK(packet(d, 1135, Svga3GbDefineMob64{8, SVGA3D_MOBFMT_RANGE, ppnOf(80), 16384}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1107, Svga3GbCid{12}) == SVGA3_VLKN_SUCCESS);
-    CHECK(packet(d, 1109, Svga3GbBindContext{12, 1, 0}) == SVGA3_VLKN_SUCCESS);
-    CHECK(d->contextMgr->getContext(12)->setRenderState(SVGA3D_RS_STENCILREF, 77) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1109, Svga3GbBindContext{12, 8, 0}) == SVGA3_VLKN_SUCCESS);
+    auto *c12 = d->contextMgr->getContext(12);
+    CHECK(c12->setRenderState(SVGA3D_RS_STENCILREF, 77) == SVGA3_VLKN_SUCCESS);
+    const uint32_t constant[4] = {0x3f800000, 0x40000000, 0x40400000, 0x40800000};
+    CHECK(c12->setShaderConst(5, SVGA3D_SHADERTYPE_PS, SVGA3D_CONST_TYPE_FLOAT, constant) == SVGA3_VLKN_SUCCESS);
+    CHECK(c12->setTextureStageState(0, SVGA3D_TS_ADDRESSU, SVGA3D_TEX_ADDRESS_CLAMP) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1110, Svga3GbCid{12}) == SVGA3_VLKN_SUCCESS);                 /* READBACK */
     CHECK(packet(d, 1109, Svga3GbBindContext{12, SVGA3D_MOBID_INVALID, 0}) == SVGA3_VLKN_SUCCESS);
-    CHECK(packet(d, 1108, Svga3GbCid{12}) == SVGA3_VLKN_SUCCESS);                 /* DESTROY parks it */
-    CHECK(!d->contextMgr->getContext(12) && d->parkedContexts.size() == 1);
-    /* The kernel copies the backing store into a new MOB on eviction. */
-    Svga3GbDefineMob64 moved{7, SVGA3D_MOBFMT_PT64_0, ppnOf(70), 4096};
-    memcpy(page(ppnOf(70)), page(ppnOf(20)), 16);
-    CHECK(packet(d, 1135, moved) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1108, Svga3GbCid{12}) == SVGA3_VLKN_SUCCESS);
+    CHECK(!d->contextMgr->getContext(12));
+    memcpy(page(ppnOf(90)), page(ppnOf(80)), 4 * 4096);                         /* kernel moves the MOB */
+    CHECK(packet(d, 1135, Svga3GbDefineMob64{9, SVGA3D_MOBFMT_RANGE, ppnOf(90), 16384}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1107, Svga3GbCid{13}) == SVGA3_VLKN_SUCCESS);
-    CHECK(packet(d, 1109, Svga3GbBindContext{13, 7, 1}) == SVGA3_VLKN_SUCCESS);
-    uint32_t stencilRef = 0;
-    CHECK(d->contextMgr->getContext(13) &&
-          d->contextMgr->getContext(13)->getRenderState(SVGA3D_RS_STENCILREF, &stencilRef) == SVGA3_VLKN_SUCCESS &&
-          stencilRef == 77 && d->parkedContexts.empty());
-    CHECK(packet(d, 1108, Svga3GbCid{13}) == SVGA3_VLKN_SUCCESS);                 /* not saved: destroyed */
-    CHECK(!d->contextMgr->getContext(13) && d->parkedContexts.empty());
+    CHECK(packet(d, 1109, Svga3GbBindContext{13, 9, 1}) == SVGA3_VLKN_SUCCESS);
+    auto *c13 = d->contextMgr->getContext(13);
+    uint32_t stencilRef = 0, restored[4] = {};
+    CHECK(c13 && c13->getRenderState(SVGA3D_RS_STENCILREF, &stencilRef) == SVGA3_VLKN_SUCCESS && stencilRef == 77);
+    CHECK(c13 && c13->getShaderConst(5, SVGA3D_SHADERTYPE_PS, SVGA3D_CONST_TYPE_FLOAT, restored) == SVGA3_VLKN_SUCCESS &&
+          memcmp(restored, constant, sizeof(constant)) == 0);
+    /* Garbage in a MOB with validContents set restores nothing and fails nothing. */
+    memset(page(ppnOf(90)), 0xAB, 64);
+    CHECK(packet(d, 1107, Svga3GbCid{14}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1109, Svga3GbBindContext{14, 9, 1}) == SVGA3_VLKN_SUCCESS);
+    /* Destroying a context's MOB drops the binding, so a later READBACK
+     * cannot write into a reused MOB ID. */
+    CHECK(packet(d, 1094, Svga3GbMobId{9}) == SVGA3_VLKN_SUCCESS);
+    CHECK(!d->gbContextMob.count(13) && !d->gbContextMob.count(14));
+    CHECK(packet(d, 1108, Svga3GbCid{13}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1108, Svga3GbCid{14}) == SVGA3_VLKN_SUCCESS);
 
     /* Teardown: destroying the MOB unbinds the surface; a stale bind fails. */
     CHECK(packet(d, 1094, Svga3GbMobId{3}) == SVGA3_VLKN_SUCCESS);
