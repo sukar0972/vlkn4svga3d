@@ -111,6 +111,9 @@ public:
     Svga3VlknStatus destroyMob(uint32_t mobid);
     bool hasMob(uint32_t mobid) const;
     size_t mobSize(uint32_t mobid) const;
+    /* True if the first `bytes` of the MOB are backed by readable guest RAM,
+     * so a transfer from it cannot fail halfway on a bad page. */
+    bool mobReadable(uint32_t mobid, uint64_t bytes);
     static SVGAGuestPtr mobPtr(uint32_t mobid, uint32_t offset) {
         SVGAGuestPtr ptr; ptr.gmrId = SVGA3_MOB_GMR_TAG | mobid; ptr.offset = offset; return ptr;
     }

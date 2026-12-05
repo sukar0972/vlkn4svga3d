@@ -197,6 +197,19 @@ Svga3VlknStatus GuestMemoryManager::destroyMob(uint32_t mobid) {
     return SVGA3_VLKN_SUCCESS;
 }
 
+bool GuestMemoryManager::mobReadable(uint32_t mobid, uint64_t bytes) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_gmrs.find(SVGA3_MOB_GMR_TAG | mobid);
+    if (mobid > SVGA3_MAX_MOB_ID || it == m_gmrs.end() || bytes > regionBytesLocked(it->first, it->second))
+        return false;
+    const uint64_t pages = (bytes + SVGA3_PAGE_SIZE - 1) >> SVGA3_PAGE_SHIFT;
+    for (uint64_t i = 0; i < pages && i < it->second.ppns.size(); ++i) {
+        uint8_t probe;
+        if (!readPhysicalLocked(it->second.ppns[size_t(i)] << SVGA3_PAGE_SHIFT, &probe, 1)) return false;
+    }
+    return true;
+}
+
 bool GuestMemoryManager::hasMob(uint32_t mobid) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return mobid <= SVGA3_MAX_MOB_ID && m_mobBytes.count(mobid) != 0;

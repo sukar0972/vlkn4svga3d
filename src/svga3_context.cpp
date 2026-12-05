@@ -995,7 +995,9 @@ Svga3VlknStatus VlknContext::setTexture(uint32_t stage, uint32_t sid) {
 
 Svga3VlknStatus VlknContext::setTextureStageState(uint32_t stage, SVGA3dTextureStateName name, uint32_t value) {
     Svga3VlknStatus st = setTextureStageStateImpl(stage, name, value);
-    if (st == SVGA3_VLKN_SUCCESS && stage < SVGA3_MAX_TEXTURE_STAGES) m_textureStateLog[stage][name] = value;
+    /* Only real state names are kept, so the log stays bounded. */
+    if (st == SVGA3_VLKN_SUCCESS && stage < SVGA3_MAX_TEXTURE_STAGES && name > SVGA3D_TS_INVALID && name < SVGA3D_TS_MAX)
+        m_textureStateLog[stage][name] = value;
     return st;
 }
 
@@ -1050,22 +1052,54 @@ void VlknContext::exportStateCommands(std::vector<uint32_t> &w) const {
         w.push_back(0); w.push_back(type);
         uint32_t bits[16]; memcpy(bits, m.data(), sizeof(bits)); w.insert(w.end(), bits, bits + 16);
     }
-    /* Shader constants: one batched SET_SHADER_CONST per bank. */
+    /* Shader constants: only runs that differ from a fresh context (zero,
+     * except the identity matrix in VS c0..c3), batched per run. */
     auto bank = [&](SVGA3dShaderType type, const ShaderConstantBank &b) {
-        w.push_back(SVGA_3D_CMD_SET_SHADER_CONST); w.push_back(16 + 256 * 16);
-        w.push_back(0); w.push_back(0); w.push_back(type); w.push_back(SVGA3D_CONST_TYPE_FLOAT);
-        const uint32_t *f = reinterpret_cast<const uint32_t *>(b.floatConsts); w.insert(w.end(), f, f + 256 * 4);
-        w.push_back(SVGA_3D_CMD_SET_SHADER_CONST); w.push_back(16 + 16 * 16);
-        w.push_back(0); w.push_back(0); w.push_back(type); w.push_back(SVGA3D_CONST_TYPE_INT);
-        const uint32_t *n = reinterpret_cast<const uint32_t *>(b.intConsts); w.insert(w.end(), n, n + 16 * 4);
-        w.push_back(SVGA_3D_CMD_SET_SHADER_CONST); w.push_back(16 + 16 * 16);
-        w.push_back(0); w.push_back(0); w.push_back(type); w.push_back(SVGA3D_CONST_TYPE_BOOL);
-        for (uint32_t r = 0; r < 16; ++r) { const uint32_t v = (b.boolConsts >> r) & 1; w.insert(w.end(), {v, v, v, v}); }
+        auto fresh = [&](uint32_t reg, uint32_t i) {
+            return type == SVGA3D_SHADERTYPE_VS && reg < 4 && reg == i ? 1.0f : 0.0f;
+        };
+        auto differs = [&](uint32_t reg) {
+            for (uint32_t i = 0; i < 4; ++i) if (b.floatConsts[reg][i] != fresh(reg, i)) return true;
+            return false;
+        };
+        for (uint32_t reg = 0; reg < 256;) {
+            if (!differs(reg)) { ++reg; continue; }
+            uint32_t end = reg;
+            while (end < 256 && differs(end)) ++end;
+            w.push_back(SVGA_3D_CMD_SET_SHADER_CONST); w.push_back(16 + (end - reg) * 16);
+            w.push_back(0); w.push_back(reg); w.push_back(type); w.push_back(SVGA3D_CONST_TYPE_FLOAT);
+            const uint32_t *f = reinterpret_cast<const uint32_t *>(b.floatConsts[reg]);
+            w.insert(w.end(), f, f + (end - reg) * 4);
+            reg = end;
+        }
+        static const int32_t zeroInts[16][4] = {};
+        if (memcmp(b.intConsts, zeroInts, sizeof(zeroInts)) != 0) {
+            w.push_back(SVGA_3D_CMD_SET_SHADER_CONST); w.push_back(16 + 16 * 16);
+            w.push_back(0); w.push_back(0); w.push_back(type); w.push_back(SVGA3D_CONST_TYPE_INT);
+            const uint32_t *n = reinterpret_cast<const uint32_t *>(b.intConsts); w.insert(w.end(), n, n + 16 * 4);
+        }
+        if (b.boolConsts) {
+            w.push_back(SVGA_3D_CMD_SET_SHADER_CONST); w.push_back(16 + 16 * 16);
+            w.push_back(0); w.push_back(0); w.push_back(type); w.push_back(SVGA3D_CONST_TYPE_BOOL);
+            for (uint32_t r = 0; r < 16; ++r) { const uint32_t v = (b.boolConsts >> r) & 1; w.insert(w.end(), {v, v, v, v}); }
+        }
     };
     bank(SVGA3D_SHADERTYPE_VS, m_vsConsts);
     bank(SVGA3D_SHADERTYPE_PS, m_psConsts);
-    packet(SVGA_3D_CMD_SET_SHADER, {0, uint32_t(SVGA3D_SHADERTYPE_VS), m_boundVS});
-    packet(SVGA_3D_CMD_SET_SHADER, {0, uint32_t(SVGA3D_SHADERTYPE_PS), m_boundPS});
+    /* Bound shaders travel with their bytecode: a context-local definition
+     * is gone once the host context is destroyed. */
+    auto shader = [&](SVGA3dShaderType type, uint32_t shid,
+                      const std::unordered_map<uint32_t, Svga3Shader> &defined) {
+        auto it = defined.find(shid);
+        if (shid != SVGA3D_INVALID_ID && it != defined.end() && !it->second.bytecode.empty()) {
+            w.push_back(SVGA_3D_CMD_SHADER_DEFINE); w.push_back(uint32_t(12 + it->second.bytecode.size() * 4));
+            w.push_back(0); w.push_back(shid); w.push_back(type);
+            w.insert(w.end(), it->second.bytecode.begin(), it->second.bytecode.end());
+        }
+        packet(SVGA_3D_CMD_SET_SHADER, {0, uint32_t(type), shid});
+    };
+    shader(SVGA3D_SHADERTYPE_VS, m_boundVS, m_vertexShaders);
+    shader(SVGA3D_SHADERTYPE_PS, m_boundPS, m_pixelShaders);
 }
 
 Svga3VlknStatus VlknContext::setTextureImpl(uint32_t stage, uint32_t sid) {
