@@ -145,6 +145,10 @@ int main() {
     std::vector<uint32_t> fb(32 * 32, 0);
     CHECK(svga3_vlkn_device_set_framebuffer(d, fb.data(), 0xE0000000ull, fb.size() * 4, 32, 32, 32 * 4, 32) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1124, Svga3GbDefineScreenTarget{0, 32, 32, 0, 0, 0, 0}) == SVGA3_VLKN_SUCCESS);
+    /* Only the primary target exists: a second one would share the console. */
+    CHECK(packet(d, 1124, Svga3GbDefineScreenTarget{1, 32, 32, 0, 0, 0, 0}) == SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND);
+    CHECK(packet(d, 1124, Svga3GbDefineScreenTarget{0, 32, 32, 32, 0, 0, 0}) == SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND);
+    CHECK(d->screenTargets.size() == 1);
     CHECK(packet(d, 1126, Svga3GbBindScreenTarget{0, {10, 0, 0}}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1127, Svga3GbUpdateScreenTarget{0, 0, 0, 32, 32}) == SVGA3_VLKN_SUCCESS);
     svga3_vlkn_device_wait_idle(d);
