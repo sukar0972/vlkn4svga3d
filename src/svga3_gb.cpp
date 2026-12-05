@@ -50,10 +50,11 @@ std::vector<uint32_t> readSavedContext(GuestMemoryManager &mem, uint32_t mobid) 
 
 /* Index of the object ID a binding command carries, for restoring it as
  * unbound when that object was destroyed while the context was evicted. */
-size_t bindingIdWord(uint32_t id, uint32_t bytes) {
+size_t bindingIdWord(uint32_t id, uint32_t bytes, const uint32_t *body) {
     if (id == SVGA_3D_CMD_SET_SHADER && bytes == 12) return 2;            /* cid, type, shid */
     if (id == SVGA_3D_CMD_SETRENDERTARGET && bytes == 20) return 2;       /* cid, type, sid, ... */
-    if (id == SVGA_3D_CMD_SETTEXTURESTATE && bytes == 16) return 3;       /* cid, stage, BIND, sid */
+    /* A one-state SETTEXTURESTATE is a binding only if the state is BIND_TEXTURE. */
+    if (id == SVGA_3D_CMD_SETTEXTURESTATE && bytes == 16 && body[2] == SVGA3D_TS_BIND_TEXTURE) return 3;
     return 0;
 }
 
@@ -74,7 +75,7 @@ Svga3VlknStatus restoreContext(::Svga3VlknDevice *dev, uint32_t cid, std::vector
         body[0] = cid;
         /* Surfaces destroyed while the context was evicted restore as unbound
          * (the setters accept IDs that do not exist yet). */
-        const size_t ref = bindingIdWord(id, bytes);
+        const size_t ref = bindingIdWord(id, bytes, body);
         if (ref && id != SVGA_3D_CMD_SET_SHADER && body[ref] != SVGA3D_INVALID_ID &&
             !dev->surfaceMgr->getSurface(body[ref]))
             body[ref] = SVGA3D_INVALID_ID;

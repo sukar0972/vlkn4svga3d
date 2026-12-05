@@ -218,6 +218,8 @@ int main() {
     const uint32_t constant[4] = {0x3f800000, 0x40000000, 0x40400000, 0x40800000};
     CHECK(c12->setShaderConst(5, SVGA3D_SHADERTYPE_PS, SVGA3D_CONST_TYPE_FLOAT, constant) == SVGA3_VLKN_SUCCESS);
     CHECK(c12->setTextureStageState(0, SVGA3D_TS_ADDRESSU, SVGA3D_TEX_ADDRESS_CLAMP) == SVGA3_VLKN_SUCCESS);
+    /* A lone non-binding texture state must not be taken for a surface ID. */
+    CHECK(c12->setTextureStageState(1, SVGA3D_TS_TEXTURE_ANISOTROPIC_LEVEL, 4) == SVGA3_VLKN_SUCCESS);
     for (uint32_t junk = 1000; junk < 1600; ++junk)   /* ignored names must not bloat the save */
         c12->setTextureStageState(0, static_cast<SVGA3dTextureStateName>(junk), 1);
     CHECK(c12->defineShader(33, SVGA3D_SHADERTYPE_PS, ps, sizeof(ps) / 4) == SVGA3_VLKN_SUCCESS);   /* legacy */
@@ -243,6 +245,16 @@ int main() {
           memcmp(restored, constant, sizeof(constant)) == 0);
     CHECK(c13 && c13->hasShader(33, SVGA3D_SHADERTYPE_PS) && c13->getBoundShader(SVGA3D_SHADERTYPE_PS) == 33);
     CHECK(c13 && c13->hasShader(34, SVGA3D_SHADERTYPE_PS));
+    {   /* the lone anisotropy state survived the restore unchanged */
+        std::vector<uint32_t> saved;
+        c13->exportStateCommands(saved, nullptr);
+        bool found = false;
+        for (size_t at = 0; at + 2 <= saved.size(); at += 2 + saved[at + 1] / 4)
+            if (saved[at] == SVGA_3D_CMD_SETTEXTURESTATE)
+                for (size_t k = at + 3; k + 2 < at + 2 + saved[at + 1] / 4; k += 3)
+                    found |= saved[k] == 1 && saved[k + 1] == SVGA3D_TS_TEXTURE_ANISOTROPIC_LEVEL && saved[k + 2] == 4;
+        CHECK(found);
+    }
     CHECK(c13 && c13->getRenderTarget(SVGA3D_RT_COLOR0)->sid == SVGA3D_INVALID_ID);   /* gone: unbound, rest kept */
     /* A context with its own state gets exactly the saved state, nothing mixed. */
     CHECK(packet(d, 1107, Svga3GbCid{15}) == SVGA3_VLKN_SUCCESS);
