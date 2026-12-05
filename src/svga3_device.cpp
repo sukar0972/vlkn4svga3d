@@ -100,7 +100,7 @@ static const CapTableEntry kDeviceCaps[] = {
     { SVGA3D_DEVCAP_AUTOGENMIPMAPS, 0, true },
     { SVGA3D_DEVCAP_SURFACEFMT_NV12, 0, true },
     { SVGA3D_DEVCAP_SURFACEFMT_AYUV, 0, true },
-    { SVGA3D_DEVCAP_MAX_CONTEXT_IDS, 64, true },
+    { SVGA3D_DEVCAP_MAX_CONTEXT_IDS, svga3_vlkn::SVGA3_MAX_CONTEXTS, true },
     { SVGA3D_DEVCAP_MAX_SURFACE_IDS, svga3_vlkn::SVGA3_MAX_SURFACES, true },
     { SVGA3D_DEVCAP_SURFACEFMT_Z_DF16, 0x10, true },
     { SVGA3D_DEVCAP_SURFACEFMT_Z_DF24, 0x10, true },
@@ -179,7 +179,7 @@ Svga3VlknStatus svga3_vlkn_device_create_ex(const Svga3VlknConfigV1 *config,
                                   config->version != SVGA3_VLKN_CONFIG_VERSION)))
         return report(SVGA3_VLKN_ERROR_INVALID_PARAM, "Invalid output pointer, configuration size or version");
     Svga3VlknConfig cfg = config ? config->device : Svga3VlknConfig{};
-    if (cfg.maxSurfaces > 4096 || cfg.maxContexts > 64)
+    if (cfg.maxSurfaces > 4096 || cfg.maxContexts > svga3_vlkn::SVGA3_MAX_CONTEXTS)
         return report(SVGA3_VLKN_ERROR_INVALID_PARAM, "Resource limits exceed ceilings (4096 surfaces, 64 contexts)");
     try {
         auto dev = std::make_unique<Svga3VlknDevice>();

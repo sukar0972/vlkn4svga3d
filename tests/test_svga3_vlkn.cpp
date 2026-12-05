@@ -163,7 +163,7 @@ static void TestDeviceLifecycleAndCaps() {
                 dc.id == SVGA3D_DEVCAP_SUPERSAMPLE || dc.id == SVGA3D_DEVCAP_SURFACEFMT_UYVY ||
                 dc.id == SVGA3D_DEVCAP_SURFACEFMT_YUY2 || dc.id == SVGA3D_DEVCAP_SURFACEFMT_NV12 || dc.id == SVGA3D_DEVCAP_SURFACEFMT_AYUV;
             const bool signedFormat = dc.id == SVGA3D_DEVCAP_SURFACEFMT_BUMPU8V8 || dc.id == SVGA3D_DEVCAP_SURFACEFMT_Q8W8V8U8 || dc.id == SVGA3D_DEVCAP_SURFACEFMT_V16U16;
-            const uint32_t expected = dc.id == SVGA3D_DEVCAP_MAX_POINT_SIZE ? 0x433d0000u /* mock pointSizeRange 189 */ : dc.id == SVGA3D_DEVCAP_MAX_TEXTURES ? 1 : dc.id == SVGA3D_DEVCAP_TEXTURE_OPS ? 9 : signedFormat ? SVGA3DFORMAT_OP_TEXTURE : dc.id == SVGA3D_DEVCAP_MAX_SURFACE_IDS ? svga3_vlkn::SVGA3_MAX_SURFACES : disabled ? 0 : compressedFormat ?
+            const uint32_t expected = dc.id == SVGA3D_DEVCAP_MAX_POINT_SIZE ? 0x433d0000u /* mock pointSizeRange 189 */ : dc.id == SVGA3D_DEVCAP_MAX_TEXTURES ? 1 : dc.id == SVGA3D_DEVCAP_TEXTURE_OPS ? 9 : signedFormat ? SVGA3DFORMAT_OP_TEXTURE : dc.id == SVGA3D_DEVCAP_MAX_SURFACE_IDS ? svga3_vlkn::SVGA3_MAX_SURFACES : dc.id == SVGA3D_DEVCAP_MAX_CONTEXT_IDS ? svga3_vlkn::SVGA3_MAX_CONTEXTS : disabled ? 0 : compressedFormat ?
                 (SVGA3DFORMAT_OP_TEXTURE | SVGA3DFORMAT_OP_VOLUMETEXTURE | SVGA3DFORMAT_OP_CUBETEXTURE) : dc.expectedValue;
             TEST_CHECK(capVal == expected, "Cap value " + std::string(dc.name));
         } else {

@@ -31,7 +31,7 @@ constexpr uint32_t SVGA3_MAX_PRIMITIVES_PER_DRAW = 1u << 24; /* 16M primitives *
 constexpr uint32_t SVGA3_MAX_VERTICES_PER_DRAW   = 1u << 24; /* 16M vertices */
 constexpr uint32_t SVGA3_MAX_DECL_USAGE_INDEX    = 16;
 constexpr size_t   SVGA3_MAX_SHADERS_PER_CONTEXT = 4096;
-constexpr uint32_t SVGA3_MAX_CONTEXTS = 64;
+constexpr uint32_t SVGA3_MAX_CONTEXTS = 256;   /* vmwgfx allows 256 GB contexts */
 constexpr uint32_t SVGA3_MAX_PRIMITIVE_RANGES = 4096;
 
 struct RenderTargetBinding {

@@ -180,17 +180,26 @@ Svga3VlknStatus transferImage(::Svga3VlknDevice *dev, uint32_t sid, uint32_t fac
     if (!b.w || !b.h) return SVGA3_VLKN_SUCCESS;
     SVGA3dSurfaceImageId host{};
     host.sid = sid; host.face = face; host.mipmap = mip;
+    /* Large images go in bands of rows: one DMA is capped well below the
+     * largest image a MOB can back. Bands stay block-aligned. */
+    const auto format = static_cast<SVGA3dSurfaceFormat>(s.format);
+    const uint32_t block = format != SVGA3D_BUFFER && svga3_format_is_compressed(format) ? 4 : 1;
+    const uint64_t rowsPerBand = std::max<uint64_t>(block,
+        (uint64_t(64) << 20) / std::max<uint64_t>(layout.rowPitch, 1) * block);
     for (uint32_t z = b.z; z < b.z + b.d; ++z) {
         const uint64_t offset = layout.offset + uint64_t(z) * layout.slicePitch;
         if (offset > UINT32_MAX) return SVGA3_VLKN_ERROR_INVALID_PARAM;
-        SVGA3dGuestImage guest{};
-        guest.ptr = GuestMemoryManager::mobPtr(s.mobid, uint32_t(offset));
-        guest.pitch = uint32_t(std::min<uint64_t>(layout.rowPitch, UINT32_MAX));
-        SVGA3dCopyBox copy{};
-        copy.x = b.x; copy.y = b.y; copy.z = z; copy.w = b.w; copy.h = b.h; copy.d = 1;
-        copy.srcx = b.x; copy.srcy = b.y; copy.srcz = 0;
-        Svga3VlknStatus st = dev->surfaceMgr->surfaceDMA(guest, host, transfer, &copy, 1, dev->guestMem.get());
-        if (st != SVGA3_VLKN_SUCCESS) return st;
+        for (uint64_t y = b.y; y < uint64_t(b.y) + b.h; y += rowsPerBand) {
+            const uint32_t h = uint32_t(std::min<uint64_t>(rowsPerBand, uint64_t(b.y) + b.h - y));
+            SVGA3dGuestImage guest{};
+            guest.ptr = GuestMemoryManager::mobPtr(s.mobid, uint32_t(offset));
+            guest.pitch = uint32_t(std::min<uint64_t>(layout.rowPitch, UINT32_MAX));
+            SVGA3dCopyBox copy{};
+            copy.x = b.x; copy.y = uint32_t(y); copy.z = z; copy.w = b.w; copy.h = h; copy.d = 1;
+            copy.srcx = b.x; copy.srcy = uint32_t(y); copy.srcz = 0;
+            Svga3VlknStatus st = dev->surfaceMgr->surfaceDMA(guest, host, transfer, &copy, 1, dev->guestMem.get());
+            if (st != SVGA3_VLKN_SUCCESS) return st;
+        }
     }
     return SVGA3_VLKN_SUCCESS;
 }
@@ -630,6 +639,12 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
         if (!c.width || !c.height || c.width > 8192 || c.height > 8192) return SVGA3_VLKN_ERROR_INVALID_PARAM;
         if (!dev->screenTargets.count(c.stid) && dev->screenTargets.size() >= kMaxScreenTargets)
             return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+        if (c.xRoot != 0 || c.yRoot != 0) {
+            /* One console: only a target at the origin can be shown. */
+            static bool warned = false;
+            if (!warned) { warned = true; log_msg("[libqemu_svga3d] screen target %u at %d,%d: only one display is supported\n", c.stid, c.xRoot, c.yRoot); }
+            return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+        }
         GbScreenTarget t;
         t.width = c.width; t.height = c.height; t.xRoot = c.xRoot; t.yRoot = c.yRoot;
         dev->screenTargets[c.stid] = t;
