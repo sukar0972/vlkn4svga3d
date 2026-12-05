@@ -150,6 +150,11 @@ int main() {
     svga3_vlkn_device_wait_idle(d);
     CHECK((fb[9 * 32 + 9] & 0x00FFFFFF) == 0x123456);
     CHECK((fb[31 * 32 + 31] & 0x00FFFFFF) == (mip0[31 * 32 + 31] & 0x00FFFFFF));
+    /* Unbinding and updating blanks the target (vmwgfx plane disable). */
+    CHECK(packet(d, 1126, Svga3GbBindScreenTarget{0, {SVGA3D_INVALID_ID, 0, 0}}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1127, Svga3GbUpdateScreenTarget{0, 0, 0, 32, 32}) == SVGA3_VLKN_SUCCESS);
+    CHECK(fb[9 * 32 + 9] == 0 && fb[31 * 32 + 31] == 0);
+    CHECK(packet(d, 1126, Svga3GbBindScreenTarget{0, {10, 0, 0}}) == SVGA3_VLKN_SUCCESS);
 
     /* MOB accesses stop at the declared size, not the end of the last page. */
     Svga3GbDefineMob64 odd{5, SVGA3D_MOBFMT_PT64_0, ppnOf(60), 100};
@@ -194,6 +199,35 @@ int main() {
     memcpy(&inside, page(ppnOf(50)) + (16 * 32 + 16) * 4, 4);
     memcpy(&outside, page(ppnOf(50)), 4);
     CHECK(inside == guestPixel && outside == mip0[0]);
+
+    /* A MOB too small for the surface is refused without changing the bind. */
+    CHECK(packet(d, 1099, Svga3GbBindSurface{10, 5}) == SVGA3_VLKN_ERROR_INVALID_PARAM);   /* MOB 5 holds 100 bytes */
+    CHECK(d->gbSurfaces[10].mobid == 3);
+    CHECK(packet(d, 1100, Svga3GbCondBindSurface{10, 3, 5, SVGA3D_COND_BIND_GB_SURFACE_FLAG_UPDATE}) ==
+          SVGA3_VLKN_ERROR_INVALID_PARAM);
+    CHECK(d->gbSurfaces[10].mobid == 3);
+
+    /* Context eviction: READBACK + unbind + destroy, then a new ID rebinds
+     * the (possibly moved) MOB with valid contents and keeps its state. */
+    CHECK(packet(d, 1107, Svga3GbCid{12}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1109, Svga3GbBindContext{12, 1, 0}) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->contextMgr->getContext(12)->setRenderState(SVGA3D_RS_STENCILREF, 77) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1110, Svga3GbCid{12}) == SVGA3_VLKN_SUCCESS);                 /* READBACK */
+    CHECK(packet(d, 1109, Svga3GbBindContext{12, SVGA3D_MOBID_INVALID, 0}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1108, Svga3GbCid{12}) == SVGA3_VLKN_SUCCESS);                 /* DESTROY parks it */
+    CHECK(!d->contextMgr->getContext(12) && d->parkedContexts.size() == 1);
+    /* The kernel copies the backing store into a new MOB on eviction. */
+    Svga3GbDefineMob64 moved{7, SVGA3D_MOBFMT_PT64_0, ppnOf(70), 4096};
+    memcpy(page(ppnOf(70)), page(ppnOf(20)), 16);
+    CHECK(packet(d, 1135, moved) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1107, Svga3GbCid{13}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1109, Svga3GbBindContext{13, 7, 1}) == SVGA3_VLKN_SUCCESS);
+    uint32_t stencilRef = 0;
+    CHECK(d->contextMgr->getContext(13) &&
+          d->contextMgr->getContext(13)->getRenderState(SVGA3D_RS_STENCILREF, &stencilRef) == SVGA3_VLKN_SUCCESS &&
+          stencilRef == 77 && d->parkedContexts.empty());
+    CHECK(packet(d, 1108, Svga3GbCid{13}) == SVGA3_VLKN_SUCCESS);                 /* not saved: destroyed */
+    CHECK(!d->contextMgr->getContext(13) && d->parkedContexts.empty());
 
     /* Teardown: destroying the MOB unbinds the surface; a stale bind fails. */
     CHECK(packet(d, 1094, Svga3GbMobId{3}) == SVGA3_VLKN_SUCCESS);

@@ -3502,6 +3502,28 @@ Svga3VlknStatus VlknContextManager::destroyContext(uint32_t cid) {
     return SVGA3_VLKN_SUCCESS;
 }
 
+std::unique_ptr<VlknContext> VlknContextManager::detachContext(uint32_t cid) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    auto it = m_contexts.find(cid);
+    if (it == m_contexts.end()) return nullptr;
+    endAllRenderPasses();
+    std::unique_ptr<VlknContext> context = std::move(it->second);
+    m_contexts.erase(it);
+    return context;
+}
+
+Svga3VlknStatus VlknContextManager::adoptContext(uint32_t cid, std::unique_ptr<VlknContext> context) {
+    if (!context) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    auto it = m_contexts.find(cid);
+    if (it == m_contexts.end() && m_contexts.size() >= m_capacity) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+    endAllRenderPasses();
+    context->setCid(cid);
+    if (it != m_contexts.end()) it->second = std::move(context);
+    else m_contexts[cid] = std::move(context);
+    return SVGA3_VLKN_SUCCESS;
+}
+
 VlknContext* VlknContextManager::getContext(uint32_t cid) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     auto it = m_contexts.find(cid);

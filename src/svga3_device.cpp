@@ -223,6 +223,7 @@ void svga3_vlkn_device_destroy(Svga3VlknDevice *dev)
             dev->backend->waitIdle();
             dev->backend->releaseFramebufferImport();
         }
+        dev->parkedContexts.clear();   /* they reference the managers below */
         if (dev->surfaceMgr) {
             dev->surfaceMgr->setContextManager(nullptr);
         }
@@ -250,6 +251,10 @@ Svga3VlknStatus svga3_vlkn_device_reset(Svga3VlknDevice *dev)
     dev->gbShaderBytes = 0;
     dev->gbShadersLoaded.clear();
     dev->screenTargets.clear();
+    dev->gbContextMob.clear();
+    dev->gbContextSaved.clear();
+    dev->parkedContexts.clear();
+    dev->parkedOrder.clear();
     if (dev->contextMgr) {
         dev->contextMgr->clear();
     }

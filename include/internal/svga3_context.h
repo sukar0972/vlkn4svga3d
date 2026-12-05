@@ -182,6 +182,7 @@ public:
     ~VlknContext();
 
     uint32_t cid() const { return m_cid; }
+    void setCid(uint32_t cid) { m_cid = cid; }
     bool isValid() const { return m_initValid; }
 
     /* Render States */
@@ -468,6 +469,10 @@ public:
 
     Svga3VlknStatus createContext(uint32_t cid);
     Svga3VlknStatus destroyContext(uint32_t cid);
+    /* Move a live context out of (or back into) the ID table, keeping its
+     * state. Used to carry guest-backed contexts across eviction. */
+    std::unique_ptr<VlknContext> detachContext(uint32_t cid);
+    Svga3VlknStatus adoptContext(uint32_t cid, std::unique_ptr<VlknContext> context);
     VlknContext* getContext(uint32_t cid);
     bool exists(uint32_t cid) const;
     void clear();
