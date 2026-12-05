@@ -54,6 +54,7 @@ VLKN_OBJS = \
     $(BUILD_DIR)/svga3_context.o \
     $(BUILD_DIR)/svga3_fifo.o \
     $(BUILD_DIR)/svga3_dx.o \
+    $(BUILD_DIR)/svga3_gb.o \
     $(BUILD_DIR)/svga3_device.o \
     $(BUILD_DIR)/svga3_shader_translator.o \
     $(BUILD_DIR)/svga3_guest_mem.o
@@ -82,7 +83,7 @@ LIB_QEMU_SVGA3D = $(LIB_DIR)/libqemu_svga3d.so
 
 .PHONY: preload-lab preload-lab-release all clean test test-oracle test-vlkn test-real-vulkan test-shader-translation test-shader test-guest-mem test-verified-rendering test-presentation test-qemu test-piglit harness-loop acceptance dump
 
-build-tests: $(BIN_DIR)/test_resource_limits $(BIN_DIR)/test_atomic_commands $(BIN_DIR)/test_query_state $(BIN_DIR)/test_fifo_framing $(DX_TEST_TARGET) $(BIN_DIR)/test_preload_fifo $(BIN_DIR)/test_preload_fence $(BIN_DIR)/test_buffer_ordering $(VLKN_LIB) $(QEMU_ADAPTER_LIB) $(VLKN_TEST_TARGET) $(REAL_VULKAN_TEST_TARGET) $(SHADER_TRANSLATION_TEST_TARGET) $(TRANSLATOR_NOVULKAN_TEST_TARGET) $(SHADER_TEST_TARGET) $(GUEST_MEM_TEST_TARGET) $(VERIFIED_RENDERING_TEST_TARGET) $(PRESENTATION_TEST_TARGET) $(QEMU_TEST_TARGET) $(MALFORMED_INPUT_TEST_TARGET)
+build-tests: $(BIN_DIR)/test_resource_limits $(BIN_DIR)/test_atomic_commands $(BIN_DIR)/test_query_state $(BIN_DIR)/test_fifo_framing $(DX_TEST_TARGET) $(BIN_DIR)/test_preload_fifo $(BIN_DIR)/test_preload_fence $(BIN_DIR)/test_buffer_ordering $(BIN_DIR)/test_gb_objects $(VLKN_LIB) $(QEMU_ADAPTER_LIB) $(VLKN_TEST_TARGET) $(REAL_VULKAN_TEST_TARGET) $(SHADER_TRANSLATION_TEST_TARGET) $(TRANSLATOR_NOVULKAN_TEST_TARGET) $(SHADER_TEST_TARGET) $(GUEST_MEM_TEST_TARGET) $(VERIFIED_RENDERING_TEST_TARGET) $(PRESENTATION_TEST_TARGET) $(QEMU_TEST_TARGET) $(MALFORMED_INPUT_TEST_TARGET)
 
 .PHONY: all production build-tests oracle
 all: production
@@ -134,6 +135,9 @@ $(BUILD_DIR)/svga3_fifo.o: src/svga3_fifo.cpp include/internal/svga3_device.h in
 	$(CXX) $(CXXFLAGS) $(INCLUDES_VLKN) -c $< -o $@
 
 $(BUILD_DIR)/svga3_dx.o: src/svga3_dx.cpp include/internal/svga3_dx.h include/internal/svga3_device.h | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES_VLKN) -c $< -o $@
+
+$(BUILD_DIR)/svga3_gb.o: src/svga3_gb.cpp include/internal/svga3_gb.h include/internal/svga3_device.h | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(INCLUDES_VLKN) -c $< -o $@
 
 $(BUILD_DIR)/svga3_device.o: src/svga3_device.cpp include/internal/svga3_device.h | $(BUILD_DIR)
@@ -270,6 +274,9 @@ clean:
 
 # Track transitive headers to prevent stale objects after interface changes.
 -include $(wildcard $(BUILD_DIR)/*.d)
+
+$(BIN_DIR)/test_gb_objects: tests/test_gb_objects.cpp $(VLKN_LIB) | $(BIN_DIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES_VLKN) $< -L$(LIB_DIR) -lsvga3_vlkn -ldl -o $@
 
 $(BIN_DIR)/test_buffer_ordering: tests/test_buffer_ordering.cpp $(VLKN_LIB) | $(BIN_DIR)
 	$(CXX) $(CXXFLAGS) $(INCLUDES_VLKN) $< -L$(LIB_DIR) -lsvga3_vlkn -ldl -o $@

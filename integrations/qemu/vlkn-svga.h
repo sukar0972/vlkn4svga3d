@@ -20,6 +20,8 @@ void vlkn_svga_set_async_fences(VlknSvga *renderer, bool enabled);
 uint32_t vlkn_svga_irq_status(VlknSvga *renderer);
 void vlkn_svga_irq_ack(VlknSvga *renderer, uint32_t flags);
 void vlkn_svga_reg_write(VlknSvga *renderer, uint32_t reg, uint32_t value);
+/* Advertise guest-backed objects (MOBs, GB surfaces, screen targets). */
+void vlkn_svga_set_guest_backed(VlknSvga *renderer, bool enabled);
 void vlkn_svga_fifo_init(VlknSvga *renderer, uint32_t *fifo);
 uint32_t vlkn_svga_reg(VlknSvga *renderer, uint32_t reg);
 /* Returns consumed bytes, 0 for legacy commands, -1 for incomplete/error. */

@@ -1,6 +1,6 @@
 --- a/hw/display/vmware_vga.c
 +++ b/hw/display/vmware_vga.c
-@@ -41,11 +41,30 @@
+@@ -41,11 +41,31 @@
  #define HW_MOUSE_ACCEL
  
  #include "vga_int.h"
@@ -18,6 +18,7 @@
 +    bool vlkn_enabled;
 +    bool vlkn_async;
 +    bool vlkn_thread_enabled;
++    bool vlkn_dx;
 +#ifdef CONFIG_VLKN_SVGA3D
 +    VlknSvga *vlkn;
 +    /* FIFO worker: SVGA_REG_SYNC wakes it instead of running the FIFO on the
@@ -31,7 +32,7 @@
  
      int invalidated;
      int enable;
-@@ -571,6 +590,10 @@
+@@ -571,6 +591,10 @@
      s->fifo_max  = le32_to_cpu(s->fifo[SVGA_FIFO_MAX]);
      s->fifo_next = le32_to_cpu(s->fifo[SVGA_FIFO_NEXT]);
      s->fifo_stop = le32_to_cpu(s->fifo[SVGA_FIFO_STOP]);
@@ -42,7 +43,7 @@
  
      /* Check range and alignment.  */
      if ((s->fifo_min | s->fifo_max | s->fifo_next | s->fifo_stop) & 3) {
-@@ -579,10 +602,10 @@
+@@ -579,10 +603,10 @@
      if (s->fifo_min < sizeof(uint32_t) * 4) {
          return 0;
      }
@@ -57,7 +58,7 @@
          return 0;
      }
      if (s->fifo_max < s->fifo_min + 10 * KiB) {
-@@ -613,6 +636,8 @@
+@@ -613,6 +637,8 @@
      return le32_to_cpu(vmsvga_fifo_read_raw(s));
  }
  
@@ -66,7 +67,7 @@
  static void vmsvga_fifo_run(struct vmsvga_state_s *s)
  {
      uint32_t cmd, colour;
-@@ -622,9 +647,26 @@
+@@ -622,9 +648,26 @@
      uint32_t cmd_start;
  
      len = vmsvga_fifo_length(s);
@@ -93,7 +94,7 @@
  
          switch (cmd = vmsvga_fifo_read(s)) {
          case SVGA_CMD_UPDATE:
-@@ -790,9 +832,47 @@
+@@ -790,9 +833,47 @@
          }
      }
  
@@ -141,7 +142,7 @@
  static uint32_t vmsvga_index_read(void *opaque, uint32_t address)
  {
      struct vmsvga_state_s *s = opaque;
-@@ -907,6 +987,9 @@
+@@ -907,6 +988,9 @@
          caps |= SVGA_CAP_CURSOR | SVGA_CAP_CURSOR_BYPASS_2 |
                  SVGA_CAP_CURSOR_BYPASS;
  #endif
@@ -151,12 +152,13 @@
          ret = caps;
          break;
  
-@@ -950,11 +1033,21 @@
+@@ -950,12 +1034,29 @@
          ret = s->cursor.on;
          break;
  
 +#ifdef CONFIG_VLKN_SVGA3D
-+    case 33: case 43: case 44: case 46: case 47:   /* IRQMASK, GMR limits */
++    case 33: case 43: case 44: case 46:   /* IRQMASK, GMR limits */
++    case 47 ... 84:   /* memory size, guest-backed objects, DEV_CAP */
 +        ret = s->vlkn ? vlkn_svga_reg(s->vlkn, s->index) : 0;
 +        break;
 +#endif
@@ -171,9 +173,16 @@
 +        ret = 0;
 +        break;
      case SVGA_REG_NUM_DISPLAYS:
++#ifdef CONFIG_VLKN_SVGA3D
++        /* Screen targets only light up display units below this count. */
++        if (s->vlkn) { ret = vlkn_svga_reg(s->vlkn, s->index); break; }
++#endif
++        ret = 0;
++        break;
      case SVGA_REG_PITCHLOCK:
      case SVGA_PALETTE_BASE ... SVGA_PALETTE_END:
-@@ -1051,6 +1144,12 @@
+         ret = 0;
+@@ -1051,6 +1152,12 @@
  
      case SVGA_REG_SYNC:
          s->syncing = 1;
@@ -186,19 +195,22 @@
          vmsvga_fifo_run(s); /* Or should we just wait for update_display? */
          break;
  
-@@ -1087,6 +1186,11 @@
+@@ -1087,6 +1194,14 @@
  #endif
          break;
  
 +#ifdef CONFIG_VLKN_SVGA3D
 +    case 33:   /* SVGA_REG_IRQMASK */
++    case 52:   /* SVGA_REG_DEV_CAP index */
++    case 58:   /* SVGA_REG_BLANK_SCREEN_TARGETS */
++    case 61 ... 64:   /* SVGA_REG_GUEST_DRIVER_ID, VERSION1-3 */
 +        if (s->vlkn) vlkn_svga_reg_write(s->vlkn, s->index, value);
 +        break;
 +#endif
      case SVGA_REG_DEPTH:
      case SVGA_REG_MEM_REGS:
      case SVGA_REG_NUM_DISPLAYS:
-@@ -1135,6 +1239,18 @@
+@@ -1135,6 +1250,18 @@
      }
  }
  
@@ -217,7 +229,7 @@
  static void vmsvga_update_display(void *opaque)
  {
      struct vmsvga_state_s *s = opaque;
-@@ -1161,6 +1277,12 @@
+@@ -1161,6 +1288,12 @@
      struct pci_vmsvga_state_s *pci = VMWARE_SVGA(dev);
      struct vmsvga_state_s *s = &pci->chip;
  
@@ -230,7 +242,7 @@
      s->index = 0;
      s->enable = 0;
      s->config = 0;
-@@ -1256,6 +1378,11 @@
+@@ -1256,6 +1389,11 @@
      s->vga.con = graphic_console_init(dev, 0, &vmsvga_ops, s);
  
      s->fifo_size = SVGA_FIFO_SIZE;
@@ -242,7 +254,7 @@
      memory_region_init_ram(&s->fifo_ram, NULL, "vmsvga.fifo", s->fifo_size,
                             &error_fatal);
      s->fifo_ptr = memory_region_get_ram_ptr(&s->fifo_ram);
-@@ -1274,6 +1401,10 @@
+@@ -1274,6 +1412,10 @@
      case SVGA_IO_MUL * SVGA_INDEX_PORT: return vmsvga_index_read(s, addr);
      case SVGA_IO_MUL * SVGA_VALUE_PORT: return vmsvga_value_read(s, addr);
      case SVGA_IO_MUL * SVGA_BIOS_PORT: return vmsvga_bios_read(s, addr);
@@ -253,7 +265,7 @@
      default: return -1u;
      }
  }
-@@ -1293,6 +1424,11 @@
+@@ -1293,6 +1435,11 @@
      case SVGA_IO_MUL * SVGA_BIOS_PORT:
          vmsvga_bios_write(s, addr, data);
          break;
@@ -265,7 +277,7 @@
      }
  }
  
-@@ -1326,13 +1462,57 @@
+@@ -1326,13 +1473,60 @@
      vmsvga_init(DEVICE(dev), &s->chip,
                  pci_address_space(dev), pci_address_space_io(dev));
  
@@ -279,6 +291,8 @@
 +            dev->config[PCI_INTERRUPT_PIN] = 1;
 +            vlkn_svga_set_async_fences(s->chip.vlkn, true);
 +        }
++        /* Guest-backed objects and screen targets; DX itself comes later. */
++        vlkn_svga_set_guest_backed(s->chip.vlkn, s->chip.vlkn_dx);
 +        vlkn_svga_fifo_init(s->chip.vlkn, (uint32_t *)s->chip.fifo_ptr);
 +        if (s->chip.vlkn_thread_enabled) {
 +            qemu_event_init(&s->chip.vlkn_kick, false);
@@ -320,10 +334,11 @@
 +    DEFINE_PROP_BOOL("vlkn", struct pci_vmsvga_state_s, chip.vlkn_enabled, false),
 +    DEFINE_PROP_BOOL("vlkn-async", struct pci_vmsvga_state_s, chip.vlkn_async, true),
 +    DEFINE_PROP_BOOL("vlkn-thread", struct pci_vmsvga_state_s, chip.vlkn_thread_enabled, true),
++    DEFINE_PROP_BOOL("vlkn-dx", struct pci_vmsvga_state_s, chip.vlkn_dx, false),
      DEFINE_PROP_UINT32("vgamem_mb", struct pci_vmsvga_state_s,
                         chip.vga.vram_size_mb, 16),
      DEFINE_PROP_BOOL("global-vmstate", struct pci_vmsvga_state_s,
-@@ -1346,6 +1526,7 @@
+@@ -1346,6 +1540,7 @@
      PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
  
      k->realize = pci_vmsvga_realize;
