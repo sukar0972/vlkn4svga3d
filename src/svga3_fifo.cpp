@@ -10,6 +10,7 @@
 #include <cstring>
 #include <iostream>
 #include <mutex>
+#include <new>
 #include <cstdlib>
 
 extern "C" void log_msg(const char *fmt, ...);
@@ -49,6 +50,7 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                 return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
             }
             const auto *pCmd = reinterpret_cast<const SVGA3dCmdDefineSurface*>(payload);
+            svga3_gb_forget_surface(dev, pCmd->sid);   /* a redefined ID loses GB state */
             size_t offset = sizeof(SVGA3dCmdDefineSurface);
 
             uint32_t numFaces = (pCmd->surfaceFlags & SVGA3D_SURFACE_CUBEMAP) ? 6 : 1;
@@ -88,6 +90,7 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                 return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
             }
             const auto *pCmd = reinterpret_cast<const SVGA3dCmdDestroySurface*>(payload);
+            svga3_gb_forget_surface(dev, pCmd->sid);
             Svga3VlknStatus st = dev->surfaceMgr->destroySurface(pCmd->sid);
             if (st == SVGA3_VLKN_SUCCESS) {
                 dev->stats.surfacesDestroyed++;
@@ -743,6 +746,7 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                 return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
             }
             const auto *pCmd = reinterpret_cast<const SVGA3dCmdDefineSurface_v2*>(payload);
+            svga3_gb_forget_surface(dev, pCmd->sid);   /* a redefined ID loses GB state */
             size_t offset = sizeof(SVGA3dCmdDefineSurface_v2);
 
             uint32_t numFaces = (pCmd->surfaceFlags & SVGA3D_SURFACE_CUBEMAP) ? 6 : 1;
@@ -913,6 +917,10 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
             /* DX path owns its command range; unknown DX commands fail
              * closed inside svga3_dx_dispatch. D3D9 cases above are untouched. */
             if (svga3_gb_is_command(cmd)) {
+                if (!dev->guestBacked) {   /* not advertised: treat as unknown */
+                    *bytesRead = payloadSize;
+                    return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+                }
                 return svga3_gb_dispatch(dev, cmd, payload, payloadSize, bytesRead);
             }
             if (cmd >= SVGA_3D_CMD_DX_BASE && cmd < SVGA_3D_CMD_DX_MAX) {
@@ -987,7 +995,11 @@ Svga3VlknStatus svga3_vlkn_fifo_execute(Svga3VlknDevice *dev,
                 log_msg("[libqemu_svga3d] Dropping framed 3D command %u after device loss\n", cmd);
             st = SVGA3_VLKN_SUCCESS;
         } else {
-            st = svga3_vlkn::processFifoPacket(dev, cmd, ptr + headerBytes, payloadSize, &packetRead);
+            try {
+                st = svga3_vlkn::processFifoPacket(dev, cmd, ptr + headerBytes, payloadSize, &packetRead);
+            } catch (const std::bad_alloc &) {
+                st = SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+            }
         }
         // Known, framed 2D commands with no core implementation and unimplemented
         // DX wire commands are skipped. Known D3D9 commands propagate errors.

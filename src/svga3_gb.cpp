@@ -15,7 +15,10 @@ extern "C" void log_msg(const char *fmt, ...);
 namespace svga3_vlkn {
 namespace {
 
-constexpr uint32_t kMaxGbShaderBytes = 1u << 20;
+constexpr uint32_t kMaxGbShaderBytes = 1u << 20;      /* one shader */
+constexpr size_t kMaxGbShaderTotal = 64u << 20;        /* all bound bytecode */
+constexpr size_t kMaxGbShaders = 65536;
+constexpr size_t kMaxScreenTargets = 16;
 
 template <typename T>
 bool readCmd(const uint8_t *payload, size_t size, T &out) {
@@ -126,7 +129,7 @@ Svga3VlknStatus defineSurface(::Svga3VlknDevice *dev, uint32_t sid, uint32_t fla
             s.depth = std::max(1u, std::max(size.depth, 1u) >> m);
             sizes.push_back(s);
         }
-    dev->gbSurfaces.erase(sid);
+    svga3_gb_forget_surface(dev, sid);
     Svga3VlknStatus st = dev->surfaceMgr->defineSurfaceV2(sid, flags, static_cast<SVGA3dSurfaceFormat>(format),
         samples, static_cast<SVGA3dTextureFilter>(filter), sizes.data(), uint32_t(sizes.size()));
     if (st != SVGA3_VLKN_SUCCESS) return st;
@@ -172,6 +175,13 @@ Svga3VlknStatus updateScreenTarget(::Svga3VlknDevice *dev, const Svga3GbUpdateSc
 
 } // namespace
 
+void svga3_gb_forget_surface(::Svga3VlknDevice *dev, uint32_t sid) {
+    if (!dev) return;
+    dev->gbSurfaces.erase(sid);
+    for (auto &[stid, t] : dev->screenTargets)
+        if (t.bound && t.sid == sid) t.bound = false;
+}
+
 bool svga3_gb_is_command(uint32_t cmd) {
     return (cmd >= SVGA_3D_CMD_SET_OTABLE_BASE && cmd <= SVGA_3D_CMD_NOP_ERROR) ||
            cmd == SVGA_3D_CMD_GROW_OTABLE || cmd == SVGA_3D_CMD_DEFINE_GB_SURFACE_V3 ||
@@ -179,6 +189,7 @@ bool svga3_gb_is_command(uint32_t cmd) {
 }
 
 Svga3VlknStatus svga3_gb_prepare_shader(::Svga3VlknDevice *dev, uint32_t cid, uint32_t type, uint32_t shid) {
+    if (!dev->guestBacked) return SVGA3_VLKN_SUCCESS;
     auto it = dev->gbShaders.find(shid);
     if (it == dev->gbShaders.end() || it->second.type != type || it->second.code.empty())
         return SVGA3_VLKN_SUCCESS;   /* legacy shader, or SET_SHADER reports the error */
@@ -251,6 +262,8 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
     }
     case SVGA_3D_CMD_DEFINE_GB_SURFACE_V3:
     case SVGA_3D_CMD_DEFINE_GB_SURFACE_V4: {   /* v4 appends bufferByteStride */
+        if (cmd == SVGA_3D_CMD_DEFINE_GB_SURFACE_V4 && payloadSize < sizeof(Svga3GbDefineSurfaceV3) + 4)
+            return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
         READ(Svga3GbDefineSurfaceV3, c);
         if (c.surfaceFlags >> 32) {
             log_msg("[libqemu_svga3d] GB surface %u: DX-only flags 0x%llx\n", c.sid,
@@ -262,9 +275,6 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
     }
     case SVGA_3D_CMD_DESTROY_GB_SURFACE: {
         READ(Svga3GbSid, c);
-        dev->gbSurfaces.erase(c.sid);
-        for (auto &[stid, t] : dev->screenTargets)
-            if (t.bound && t.sid == c.sid) t.bound = false;
         SVGA3dCmdDestroySurface legacyCmd{};
         legacyCmd.sid = c.sid;
         return legacy(dev, SVGA_3D_CMD_SURFACE_DESTROY, legacyCmd);
@@ -281,15 +291,21 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
                                                 : transferSurface(dev, c.sid, SVGA3D_WRITE_HOST_VRAM);
     }
     case SVGA_3D_CMD_COND_BIND_GB_SURFACE: {
-        struct { uint32_t sid, testMobid, mobid; } c;
-        if (!readCmd(payload, payloadSize, c)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        READ(Svga3GbCondBindSurface, c);
         auto it = dev->gbSurfaces.find(c.sid);
         if (it == dev->gbSurfaces.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
         if (it->second.mobid != c.testMobid) return SVGA3_VLKN_SUCCESS;
         if (c.mobid != SVGA3D_MOBID_INVALID && !mem.hasMob(c.mobid)) return SVGA3_VLKN_ERROR_NOT_FOUND;
-        it->second.mobid = c.mobid;
-        return c.mobid == SVGA3D_MOBID_INVALID ? SVGA3_VLKN_SUCCESS
-                                                : transferSurface(dev, c.sid, SVGA3D_WRITE_HOST_VRAM);
+        /* READBACK saves the current contents into the old MOB first;
+         * UPDATE loads the new MOB's contents afterwards. */
+        if ((c.flags & SVGA3D_COND_BIND_GB_SURFACE_FLAG_READBACK) && it->second.mobid != SVGA3D_MOBID_INVALID) {
+            Svga3VlknStatus st = transferSurface(dev, c.sid, SVGA3D_READ_HOST_VRAM);
+            if (st != SVGA3_VLKN_SUCCESS) return st;
+        }
+        dev->gbSurfaces[c.sid].mobid = c.mobid;
+        if ((c.flags & SVGA3D_COND_BIND_GB_SURFACE_FLAG_UPDATE) && c.mobid != SVGA3D_MOBID_INVALID)
+            return transferSurface(dev, c.sid, SVGA3D_WRITE_HOST_VRAM);
+        return SVGA3_VLKN_SUCCESS;
     }
     case SVGA_3D_CMD_UPDATE_GB_IMAGE: {
         READ(Svga3GbImageBox, c);
@@ -305,7 +321,10 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
     }
     case SVGA_3D_CMD_READBACK_GB_IMAGE_PARTIAL: {
         READ(Svga3GbImageBoxInvert, c);
-        return transferImage(dev, c.image.sid, c.image.face, c.image.mipmap, &c.box, SVGA3D_READ_HOST_VRAM);
+        /* An inverted box asks for everything outside it; reading back the
+         * whole image is a correct superset. */
+        return transferImage(dev, c.image.sid, c.image.face, c.image.mipmap,
+                             c.invertBox ? nullptr : &c.box, SVGA3D_READ_HOST_VRAM);
     }
     case SVGA_3D_CMD_READBACK_GB_SURFACE: {
         READ(Svga3GbSid, c);
@@ -342,7 +361,11 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
         if (c.type != SVGA3D_SHADERTYPE_VS && c.type != SVGA3D_SHADERTYPE_PS) return SVGA3_VLKN_ERROR_INVALID_PARAM;
         if (!c.sizeInBytes || c.sizeInBytes > kMaxGbShaderBytes || c.sizeInBytes % 4) return SVGA3_VLKN_ERROR_INVALID_PARAM;
         auto old = dev->gbShaders.find(c.shid);
-        if (old != dev->gbShaders.end()) forgetShaderEverywhere(dev, c.shid, old->second.type);
+        if (old == dev->gbShaders.end() && dev->gbShaders.size() >= kMaxGbShaders) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+        if (old != dev->gbShaders.end()) {
+            forgetShaderEverywhere(dev, c.shid, old->second.type);
+            dev->gbShaderBytes -= old->second.code.size() * 4;
+        }
         GbShader rec;
         rec.type = c.type; rec.sizeInBytes = c.sizeInBytes;
         rec.generation = ++dev->gbShaderGeneration;
@@ -356,12 +379,16 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
         GbShader &s = it->second;
         std::vector<uint32_t> code;
         if (c.mobid != SVGA3D_MOBID_INVALID) {
+            if (!mem.hasMob(c.mobid)) return SVGA3_VLKN_ERROR_NOT_FOUND;
+            if (dev->gbShaderBytes - s.code.size() * 4 + s.sizeInBytes > kMaxGbShaderTotal)
+                return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
             code.resize(s.sizeInBytes / 4);
             Svga3VlknStatus st = mem.readGuest(GuestMemoryManager::mobPtr(c.mobid, c.offsetInBytes),
                                                code.data(), s.sizeInBytes);
             if (st != SVGA3_VLKN_SUCCESS) return st;
         }
         forgetShaderEverywhere(dev, c.shid, s.type);
+        dev->gbShaderBytes = dev->gbShaderBytes - s.code.size() * 4 + code.size() * 4;
         s.code = std::move(code);
         s.generation = ++dev->gbShaderGeneration;
         return SVGA3_VLKN_SUCCESS;
@@ -371,6 +398,7 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
         auto it = dev->gbShaders.find(c.shid);
         if (it == dev->gbShaders.end()) return SVGA3_VLKN_SUCCESS;
         forgetShaderEverywhere(dev, c.shid, it->second.type);
+        dev->gbShaderBytes -= it->second.code.size() * 4;
         dev->gbShaders.erase(it);
         return SVGA3_VLKN_SUCCESS;
     }
@@ -405,6 +433,8 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
     case SVGA_3D_CMD_DEFINE_GB_SCREENTARGET: {
         READ(Svga3GbDefineScreenTarget, c);
         if (!c.width || !c.height || c.width > 8192 || c.height > 8192) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        if (!dev->screenTargets.count(c.stid) && dev->screenTargets.size() >= kMaxScreenTargets)
+            return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
         GbScreenTarget t;
         t.width = c.width; t.height = c.height; t.xRoot = c.xRoot; t.yRoot = c.yRoot;
         dev->screenTargets[c.stid] = t;

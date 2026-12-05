@@ -90,9 +90,18 @@ void GuestMemoryManager::clear() {
     m_fb = FramebufferInfo{};
 }
 
+/* MOBs are bounded by their declared byte size, not their last page. */
+uint64_t GuestMemoryManager::regionBytesLocked(uint32_t gmrId, const GuestMemoryRegion &region) const {
+    if (gmrId & SVGA3_MOB_GMR_TAG) {
+        auto it = m_mobBytes.find(gmrId & SVGA3_MAX_MOB_ID);
+        return it == m_mobBytes.end() ? 0 : it->second;
+    }
+    return static_cast<uint64_t>(region.numPages) * SVGA3_PAGE_SIZE;
+}
+
 Svga3VlknStatus GuestMemoryManager::defineMob(uint32_t mobid, uint32_t ptDepth, uint64_t base,
                                               uint32_t sizeInBytes) {
-    if (mobid > SVGA3_MAX_MOB_ID) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    if (mobid > SVGA3_MAX_MOB_ID || sizeInBytes > SVGA3_MAX_MOB_BYTES) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     const uint64_t pages = (uint64_t(sizeInBytes) + SVGA3_PAGE_SIZE - 1) >> SVGA3_PAGE_SHIFT;
     if (base > (UINT64_MAX >> SVGA3_PAGE_SHIFT)) return SVGA3_VLKN_ERROR_INVALID_PARAM;
 
@@ -101,12 +110,13 @@ Svga3VlknStatus GuestMemoryManager::defineMob(uint32_t mobid, uint32_t ptDepth, 
     auto existing = m_gmrs.find(key);
     const uint64_t oldPages = existing != m_gmrs.end() ? existing->second.numPages : 0;
     if (m_totalMobPages - oldPages + pages > SVGA3_MAX_MOB_PAGES) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+    if (existing == m_gmrs.end() && m_mobBytes.size() >= SVGA3_MAX_MOBS) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
 
     std::vector<uint64_t> ppns;
     try { ppns.reserve(size_t(pages)); } catch (const std::bad_alloc &) { return SVGA3_VLKN_ERROR_OUT_OF_MEMORY; }
     /* Read `count` page-table entries of `entryBytes` each from page `ppn`. */
     auto readEntries = [&](uint64_t ppn, uint64_t count, uint32_t entryBytes, std::vector<uint64_t> &out) {
-        if (!ppn || count * entryBytes > SVGA3_PAGE_SIZE) return false;
+        if (!ppn || ppn > (UINT64_MAX >> SVGA3_PAGE_SHIFT) || count * entryBytes > SVGA3_PAGE_SIZE) return false;
         uint8_t page[SVGA3_PAGE_SIZE];
         if (!readPhysicalLocked(ppn << SVGA3_PAGE_SHIFT, page, size_t(count * entryBytes))) return false;
         for (uint64_t i = 0; i < count; ++i) {
@@ -604,7 +614,7 @@ Svga3VlknStatus GuestMemoryManager::readGuest(const SVGAGuestPtr &ptr, void *dst
     }
 
     const auto &region = it->second;
-    uint64_t totalBytes = static_cast<uint64_t>(region.numPages) * SVGA3_PAGE_SIZE;
+    uint64_t totalBytes = regionBytesLocked(ptr.gmrId, region);
     if (ptr.offset > totalBytes || size > totalBytes - ptr.offset) {
         static uint32_t oob_cnt = 0;
         if (++oob_cnt <= 10) {
@@ -683,7 +693,7 @@ Svga3VlknStatus GuestMemoryManager::writeGuest(const SVGAGuestPtr &ptr, const vo
     }
 
     const auto &region = it->second;
-    uint64_t totalBytes = static_cast<uint64_t>(region.numPages) * SVGA3_PAGE_SIZE;
+    uint64_t totalBytes = regionBytesLocked(ptr.gmrId, region);
     if (ptr.offset > totalBytes || size > totalBytes - ptr.offset) {
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
     }

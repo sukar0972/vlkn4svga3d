@@ -246,6 +246,7 @@ Svga3VlknStatus svga3_vlkn_device_reset(Svga3VlknDevice *dev)
     dev->dxContexts.clear();
     dev->gbSurfaces.clear();
     dev->gbShaders.clear();
+    dev->gbShaderBytes = 0;
     dev->gbShadersLoaded.clear();
     dev->screenTargets.clear();
     if (dev->contextMgr) {
@@ -1023,6 +1024,14 @@ Svga3VlknStatus svga3_vlkn_device_set_framebuffer(
         if (status != SVGA3_VLKN_SUCCESS) return status;
     }
     return dev->guestMem->setFramebuffer(fbHva, fbGpa, fbSize, width, height, pitch, bpp);
+}
+
+Svga3VlknStatus svga3_vlkn_device_set_guest_backed(Svga3VlknDevice *dev, bool enabled)
+{
+    if (!dev) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    std::lock_guard<std::mutex> lock(dev->mutex);
+    dev->guestBacked = enabled;
+    return SVGA3_VLKN_SUCCESS;
 }
 
 Svga3VlknStatus svga3_vlkn_device_set_framebuffer_import(Svga3VlknDevice *dev, bool enabled)

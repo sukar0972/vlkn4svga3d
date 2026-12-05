@@ -32,6 +32,8 @@ constexpr uint32_t SVGA3_MAX_DESCRIPTOR_CHAIN = 2048;
 constexpr uint32_t SVGA3_MOB_GMR_TAG = 0x40000000u;
 constexpr uint32_t SVGA3_MAX_MOB_ID = 0x3FFFFFFFu;
 constexpr uint64_t SVGA3_MAX_MOB_PAGES = 1048576; /* 4 GiB across all MOBs */
+constexpr uint32_t SVGA3_MAX_MOB_BYTES = 1u << 30;  /* advertised SVGA_REG_MOB_MAX_SIZE */
+constexpr size_t SVGA3_MAX_MOBS = 262144;            /* includes empty MOBs */
 
 struct RamBlock {
     uint64_t gpaBase;
@@ -125,6 +127,7 @@ public:
 
 private:
     bool readPhysicalLocked(uint64_t gpa, void *dstHost, size_t size);
+    uint64_t regionBytesLocked(uint32_t gmrId, const GuestMemoryRegion &region) const;
     bool writePhysicalLocked(uint64_t gpa, const void *srcHost, size_t size);
 
     mutable std::mutex m_mutex;

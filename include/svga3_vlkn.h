@@ -420,6 +420,11 @@ Svga3VlknStatus svga3_vlkn_device_set_framebuffer(
  * show the previous contents. Falls back to readback when unavailable. */
 Svga3VlknStatus svga3_vlkn_device_set_framebuffer_import(Svga3VlknDevice *dev, bool enabled);
 
+/* Accept guest-backed object commands (MOBs, GB surfaces/contexts/shaders,
+ * screen targets). Only enable when the device advertises SVGA_CAP_GBOBJECTS;
+ * otherwise those commands are rejected like any unknown 3D command. */
+Svga3VlknStatus svga3_vlkn_device_set_guest_backed(Svga3VlknDevice *dev, bool enabled);
+
 Svga3VlknStatus svga3_vlkn_device_set_scanout_offset(
     Svga3VlknDevice *dev,
     uint32_t scanoutOffset

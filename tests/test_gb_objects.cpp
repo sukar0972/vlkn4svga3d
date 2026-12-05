@@ -37,6 +37,10 @@ int main() {
     cfg.enableValidationLayers = true;
     auto *d = svga3_vlkn_device_create(&cfg);
     if (!d) { printf("no Vulkan device\n"); return 1; }
+    /* Guest-backed commands are rejected until the device advertises them. */
+    CHECK(packet(d, 1135, Svga3GbDefineMob64{1, SVGA3D_MOBFMT_EMPTY, 0, 0}) == SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND);
+    CHECK(!d->guestMem->hasMob(1));
+    CHECK(svga3_vlkn_device_set_guest_backed(d, true) == SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_device_map_guest_ram(d, kRamBase, ram.data(), ram.size()) == SVGA3_VLKN_SUCCESS);
 
     /* MOB 1: three data pages through a two-level 64-bit page table. Data
@@ -147,12 +151,34 @@ int main() {
     CHECK((fb[9 * 32 + 9] & 0x00FFFFFF) == 0x123456);
     CHECK((fb[31 * 32 + 31] & 0x00FFFFFF) == (mip0[31 * 32 + 31] & 0x00FFFFFF));
 
+    /* MOB accesses stop at the declared size, not the end of the last page. */
+    Svga3GbDefineMob64 odd{5, SVGA3D_MOBFMT_PT64_0, ppnOf(60), 100};
+    CHECK(packet(d, 1135, odd) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->guestMem->readGuest(svga3_vlkn::GuestMemoryManager::mobPtr(5, 96), &got, 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->guestMem->readGuest(svga3_vlkn::GuestMemoryManager::mobPtr(5, 98), &got, 4) != SVGA3_VLKN_SUCCESS);
+    /* A wire MOB ID carrying the internal tag bit must not alias MOB 1. */
+    CHECK(packet(d, 1114, Svga3GbBindShader{9, 0x40000001u, 256}) == SVGA3_VLKN_ERROR_NOT_FOUND);
+    CHECK(packet(d, 1135, Svga3GbDefineMob64{6, SVGA3D_MOBFMT_PT64_0, ppnOf(61), (1u << 30) + 1}) == SVGA3_VLKN_ERROR_INVALID_PARAM);
+
+    /* COND_BIND with READBACK saves the rendered contents into the old MOB. */
+    memset(page(ppnOf(50)), 0, 4096);
+    CHECK(packet(d, 1100, Svga3GbCondBindSurface{10, 3, SVGA3D_MOBID_INVALID,
+                                                 SVGA3D_COND_BIND_GB_SURFACE_FLAG_READBACK}) == SVGA3_VLKN_SUCCESS);
+    svga3_vlkn_device_wait_idle(d);
+    CHECK(memcmp(page(ppnOf(50)), mip0.data(), 4096) == 0);
+    CHECK(d->gbSurfaces[10].mobid == SVGA3D_MOBID_INVALID);
+    CHECK(packet(d, 1100, Svga3GbCondBindSurface{10, 7, 3, 0}) == SVGA3_VLKN_SUCCESS);   /* test fails: no-op */
+    CHECK(d->gbSurfaces[10].mobid == SVGA3D_MOBID_INVALID);
+    CHECK(packet(d, 1099, Svga3GbBindSurface{10, 3}) == SVGA3_VLKN_SUCCESS);
+
     /* Teardown: destroying the MOB unbinds the surface; a stale bind fails. */
     CHECK(packet(d, 1094, Svga3GbMobId{3}) == SVGA3_VLKN_SUCCESS);
     CHECK(d->gbSurfaces[10].mobid == SVGA3D_MOBID_INVALID);
     CHECK(packet(d, 1099, Svga3GbBindSurface{10, 3}) == SVGA3_VLKN_ERROR_NOT_FOUND);
+    CHECK(d->screenTargets[0].bound);
     CHECK(packet(d, 1098, Svga3GbSid{10}) == SVGA3_VLKN_SUCCESS);
     CHECK(!d->surfaceMgr->getSurface(10));
+    CHECK(!d->screenTargets[0].bound && !d->gbSurfaces.count(10));   /* ID reuse cannot revive them */
     CHECK(packet(d, 1113, Svga3GbShid{9}) == SVGA3_VLKN_SUCCESS);
     CHECK(!ctx->hasShader(9, SVGA3D_SHADERTYPE_PS));
     CHECK(packet(d, 1108, Svga3GbCid{4}) == SVGA3_VLKN_SUCCESS);

@@ -361,6 +361,7 @@ void vlkn_svga_set_guest_backed(VlknSvga *s, bool enabled)
 {
     if (!s) return;
     s->guest_backed = enabled;
+    svga3_vlkn_device_set_guest_backed(s->device, enabled);
     /* Screen targets present every frame; let the GPU write VRAM directly. */
     svga3_vlkn_device_set_framebuffer_import(s->device, enabled);
 }
@@ -601,19 +602,26 @@ int vlkn_svga_dispatch(VlknSvga *s, uint8_t *fifo, uint32_t min,
     }
     /* The primary screen target becomes the console mode before the library
      * presents into VRAM. Body: stid, width, height, xRoot, yRoot, ... */
-    if (s->guest_backed && cmd == VLKN_CMD_DEFINE_GB_SCREENTARGET && packet_size >= 8 + 5 * 4) {
+    if (s->guest_backed && cmd == VLKN_CMD_DEFINE_GB_SCREENTARGET) {
+        /* Validate the whole body first; a primary target the console cannot
+         * show is dropped so the renderer never presents to a stale mode. */
+        if (packet_size < 8 + 7 * 4 || ldl_le_p(packet + 4) < 7 * 4) {
+            return (int)packet_size;
+        }
         const uint32_t stid = ldl_le_p(packet + 8), width = ldl_le_p(packet + 12);
         const uint32_t height = ldl_le_p(packet + 16);
         const int32_t x = (int32_t)ldl_le_p(packet + 20), y = (int32_t)ldl_le_p(packet + 24);
-        if (stid == 0 && x == 0 && y == 0 && width && height &&
-            width <= VLKN_SCREENTARGET_MAX && height <= VLKN_SCREENTARGET_MAX &&
-            (uint64_t)width * height * 4 <= memory_region_size(s->vram)) {
+        if (stid == 0) {
+            if (x != 0 || y != 0 || !width || !height ||
+                width > VLKN_SCREENTARGET_MAX || height > VLKN_SCREENTARGET_MAX ||
+                (uint64_t)width * height * 4 > memory_region_size(s->vram)) {
+                error_report_once("SVGA3D: unsupported primary screen target %ux%u at %d,%d",
+                                  width, height, x, y);
+                return (int)packet_size;
+            }
             s->screen_width = width;
             s->screen_height = height;
             s->set_mode(s->mode_opaque, width, height);
-        } else if (stid == 0) {
-            error_report_once("SVGA3D: unsupported primary screen target %ux%u at %d,%d",
-                              width, height, x, y);
         }
     }
     DisplaySurface *surface = qemu_console_surface(s->console);

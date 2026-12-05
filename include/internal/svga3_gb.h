@@ -84,6 +84,9 @@ struct Svga3GbDefineSurfaceV3 {
     uint32_t arraySize;
 };
 struct Svga3GbSid           { uint32_t sid; };
+struct Svga3GbCondBindSurface { uint32_t sid, testMobid, mobid, flags; };
+#define SVGA3D_COND_BIND_GB_SURFACE_FLAG_READBACK (1u << 0)
+#define SVGA3D_COND_BIND_GB_SURFACE_FLAG_UPDATE   (1u << 1)
 struct Svga3GbBindSurface   { uint32_t sid, mobid; };
 struct Svga3GbImage         { uint32_t sid, face, mipmap; };
 struct Svga3GbBox           { uint32_t x, y, z, w, h, d; };
@@ -116,5 +119,8 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
 Svga3VlknStatus svga3_gb_prepare_shader(::Svga3VlknDevice *dev, uint32_t cid,
                                       uint32_t type, uint32_t shid);
 bool svga3_gb_is_command(uint32_t cmd);
+/* Drop GB metadata and screen-target bindings for a surface ID that is being
+ * destroyed or redefined by any path. */
+void svga3_gb_forget_surface(::Svga3VlknDevice *dev, uint32_t sid);
 }
 #endif

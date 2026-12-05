@@ -47,7 +47,9 @@ struct Svga3VlknDevice {
     std::unordered_set<uint32_t> dxContexts;
     size_t dxContextLimit = 256;
     bool asyncFences = false;  // FENCE submits; the host reports completion
+    bool guestBacked = false;  // GB commands are rejected unless advertised
     std::unordered_map<uint32_t, svga3_vlkn::GbSurface> gbSurfaces;
+    size_t gbShaderBytes = 0;  // bytecode held by gbShaders
     std::unordered_map<uint32_t, svga3_vlkn::GbShader> gbShaders;
     /* (cid << 32 | shid) -> shader generation defined in that context */
     std::unordered_map<uint64_t, uint64_t> gbShadersLoaded;
