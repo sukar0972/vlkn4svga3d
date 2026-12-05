@@ -4,6 +4,7 @@
 
 #include "svga3_device.h"
 #include "svga3_dx.h"
+#include "svga3_gb.h"
 #include "svga3_fifo_framing.h"
 #include <algorithm>
 #include <cstring>
@@ -657,6 +658,12 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
             VlknContext *ctx = dev->contextMgr->getContext(pCmd->cid);
             if (!ctx) return SVGA3_VLKN_ERROR_NOT_FOUND;
 
+            /* Guest-backed shaders are device-wide; define this one in the
+             * context (or refresh it after a rebind) before selecting it. */
+            if (pCmd->shid != SVGA3D_INVALID_ID) {
+                Svga3VlknStatus prep = svga3_gb_prepare_shader(dev, pCmd->cid, pCmd->type, pCmd->shid);
+                if (prep != SVGA3_VLKN_SUCCESS) return prep;
+            }
             Svga3VlknStatus st = ctx->setShader(pCmd->type, pCmd->shid);
             *bytesRead = sizeof(SVGA3dCmdSetShader);
             return st;
@@ -905,6 +912,9 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
         default:
             /* DX path owns its command range; unknown DX commands fail
              * closed inside svga3_dx_dispatch. D3D9 cases above are untouched. */
+            if (svga3_gb_is_command(cmd)) {
+                return svga3_gb_dispatch(dev, cmd, payload, payloadSize, bytesRead);
+            }
             if (cmd >= SVGA_3D_CMD_DX_BASE && cmd < SVGA_3D_CMD_DX_MAX) {
                 return svga3_dx_dispatch(dev, cmd, payload, payloadSize, bytesRead);
             }

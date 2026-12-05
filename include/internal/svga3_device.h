@@ -12,7 +12,31 @@
 #include "svga3_guest_mem.h"
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <unordered_set>
+#include <vector>
+
+namespace svga3_vlkn {
+/* Guest-backed objects (SVGA_CAP_GBOBJECTS). Surfaces, contexts and shaders
+ * live in the existing managers; these records add their MOB backing. */
+struct GbSurface {
+    uint32_t mobid = 0xFFFFFFFFu;
+    uint32_t format = 0;
+    uint32_t width = 0, height = 0, depth = 0;
+    uint32_t mipLevels = 1, faces = 1;
+};
+struct GbShader {
+    uint32_t type = 0, sizeInBytes = 0;
+    std::vector<uint32_t> code;   /* empty until bound to a MOB */
+    uint64_t generation = 0;      /* bumps on every bind */
+};
+struct GbScreenTarget {
+    uint32_t width = 0, height = 0;
+    int32_t xRoot = 0, yRoot = 0;
+    bool bound = false;
+    uint32_t sid = 0, face = 0, mip = 0;
+};
+}
 
 struct Svga3VlknDevice {
     std::unique_ptr<svga3_vlkn::VlknBackend> backend;
@@ -23,6 +47,12 @@ struct Svga3VlknDevice {
     std::unordered_set<uint32_t> dxContexts;
     size_t dxContextLimit = 256;
     bool asyncFences = false;  // FENCE submits; the host reports completion
+    std::unordered_map<uint32_t, svga3_vlkn::GbSurface> gbSurfaces;
+    std::unordered_map<uint32_t, svga3_vlkn::GbShader> gbShaders;
+    /* (cid << 32 | shid) -> shader generation defined in that context */
+    std::unordered_map<uint64_t, uint64_t> gbShadersLoaded;
+    uint64_t gbShaderGeneration = 0;
+    std::unordered_map<uint32_t, svga3_vlkn::GbScreenTarget> screenTargets;
 
     Svga3VlknStats stats;
     std::mutex mutex;

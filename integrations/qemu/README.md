@@ -36,6 +36,13 @@ repeats after a full machine reset. It is a bare-metal protocol test, not a
 Linux desktop boot. Both paths use lavapipe with Vulkan synchronization
 validation; logs and results are retained in the output directory.
 
+`vlkn-dx=on` (experimental, off by default) additionally advertises guest-backed
+objects: memory objects (MOBs), guest-backed surfaces, contexts, shaders and
+queries, and screen-target display. Linux guests then use those paths; DX
+(VGPU10) rendering is not advertised yet. Accuracy matches the default path,
+but presentation is currently about four times slower because screen targets
+copy each frame from VRAM to the GPU and back.
+
 Migration and snapshots are explicitly blocked because renderer state is not
 serialized. Device loss requires restarting QEMU to recreate the Vulkan device.
 The patch is maintained here; it has not been accepted by upstream QEMU. Other

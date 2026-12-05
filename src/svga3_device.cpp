@@ -244,6 +244,10 @@ Svga3VlknStatus svga3_vlkn_device_reset(Svga3VlknDevice *dev)
         if (waitStatus != SVGA3_VLKN_SUCCESS) return waitStatus;
     }
     dev->dxContexts.clear();
+    dev->gbSurfaces.clear();
+    dev->gbShaders.clear();
+    dev->gbShadersLoaded.clear();
+    dev->screenTargets.clear();
     if (dev->contextMgr) {
         dev->contextMgr->clear();
     }
@@ -1011,11 +1015,21 @@ Svga3VlknStatus svga3_vlkn_device_set_framebuffer(
 {
     if (!dev || !dev->guestMem) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
-    if (dev->backend) {
+    /* An imported framebuffer only goes stale when its memory changes;
+     * integrations may re-register the same framebuffer for every packet. */
+    const auto &current = dev->guestMem->getFramebuffer();
+    if (dev->backend && (current.hva != fbHva || current.size != fbSize)) {
         auto status = dev->backend->releaseFramebufferImport();
         if (status != SVGA3_VLKN_SUCCESS) return status;
     }
     return dev->guestMem->setFramebuffer(fbHva, fbGpa, fbSize, width, height, pitch, bpp);
+}
+
+Svga3VlknStatus svga3_vlkn_device_set_framebuffer_import(Svga3VlknDevice *dev, bool enabled)
+{
+    if (!dev || !dev->backend) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    std::lock_guard<std::mutex> lock(dev->mutex);
+    return dev->backend->enableFramebufferImport(enabled);
 }
 
 Svga3VlknStatus svga3_vlkn_device_set_scanout_offset(

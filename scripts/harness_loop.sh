@@ -75,6 +75,7 @@ LAVAPIPE_SUITES=(
     test_draw_submissions
     test_submissions
     test_buffer_ordering
+    test_gb_objects
     test_dx_path
     test_shader_translation
     test_real_vulkan
