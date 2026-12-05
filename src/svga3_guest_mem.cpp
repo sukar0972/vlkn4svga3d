@@ -205,7 +205,9 @@ bool GuestMemoryManager::mobReadable(uint32_t mobid, uint64_t bytes) {
     const uint64_t pages = (bytes + SVGA3_PAGE_SIZE - 1) >> SVGA3_PAGE_SHIFT;
     for (uint64_t i = 0; i < pages && i < it->second.ppns.size(); ++i) {
         uint8_t probe;
-        if (!readPhysicalLocked(it->second.ppns[size_t(i)] << SVGA3_PAGE_SHIFT, &probe, 1)) return false;
+        const uint64_t base = it->second.ppns[size_t(i)] << SVGA3_PAGE_SHIFT;
+        if (!readPhysicalLocked(base, &probe, 1) || !readPhysicalLocked(base + SVGA3_PAGE_SIZE - 1, &probe, 1))
+            return false;
     }
     return true;
 }

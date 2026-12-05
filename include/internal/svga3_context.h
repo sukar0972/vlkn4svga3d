@@ -13,6 +13,7 @@
 #include <vector>
 #include <array>
 #include <bitset>
+#include <functional>
 #include <map>
 #include <cstdint>
 #include <cstring>
@@ -198,7 +199,10 @@ public:
     /* Guest-visible state as legacy SVGA3D command packets (id, size, body;
      * body cid set to 0), for saving a guest-backed context into its MOB.
      * Replaying them through the FIFO restores the state. */
-    void exportStateCommands(std::vector<uint32_t> &words) const;
+    /* isGlobalShader names device-wide (guest-backed) shaders: those are
+     * saved by ID only, never as a context-local copy. */
+    void exportStateCommands(std::vector<uint32_t> &words,
+                             const std::function<bool(uint32_t, SVGA3dShaderType)> &isGlobalShader) const;
     uint32_t getTexture(uint32_t stage) const {
         if (stage < SVGA3_MAX_TEXTURE_STAGES) return m_stages[stage].sid;
         return SVGA3D_INVALID_ID;

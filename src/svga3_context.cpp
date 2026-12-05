@@ -1013,7 +1013,8 @@ Svga3VlknStatus VlknContext::setScissorRect(const SVGA3dRect *rect) {
     return st;
 }
 
-void VlknContext::exportStateCommands(std::vector<uint32_t> &w) const {
+void VlknContext::exportStateCommands(std::vector<uint32_t> &w,
+                                      const std::function<bool(uint32_t, SVGA3dShaderType)> &isGlobalShader) const {
     auto packet = [&](uint32_t id, std::initializer_list<uint32_t> body) {
         w.push_back(id); w.push_back(uint32_t(body.size() * 4));
         w.insert(w.end(), body);
@@ -1027,9 +1028,14 @@ void VlknContext::exportStateCommands(std::vector<uint32_t> &w) const {
         w.push_back(0); w.insert(w.end(), rs.begin(), rs.end());
     }
     /* Texture stage states, raw guest values including bound textures. */
+    /* Texture bindings go in their own packets so a texture destroyed while
+     * the context was evicted can be restored as unbound on its own. */
     std::vector<uint32_t> ts;
     for (uint32_t s = 0; s < SVGA3_MAX_TEXTURE_STAGES; ++s)
-        for (const auto &[name, value] : m_textureStateLog[s]) { ts.push_back(s); ts.push_back(name); ts.push_back(value); }
+        for (const auto &[name, value] : m_textureStateLog[s]) {
+            if (name == SVGA3D_TS_BIND_TEXTURE) packet(SVGA_3D_CMD_SETTEXTURESTATE, {0, s, name, value});
+            else { ts.push_back(s); ts.push_back(name); ts.push_back(value); }
+        }
     if (!ts.empty()) {
         w.push_back(SVGA_3D_CMD_SETTEXTURESTATE); w.push_back(uint32_t(4 + ts.size() * 4));
         w.push_back(0); w.insert(w.end(), ts.begin(), ts.end());
@@ -1058,8 +1064,11 @@ void VlknContext::exportStateCommands(std::vector<uint32_t> &w) const {
         auto fresh = [&](uint32_t reg, uint32_t i) {
             return type == SVGA3D_SHADERTYPE_VS && reg < 4 && reg == i ? 1.0f : 0.0f;
         };
-        auto differs = [&](uint32_t reg) {
-            for (uint32_t i = 0; i < 4; ++i) if (b.floatConsts[reg][i] != fresh(reg, i)) return true;
+        auto differs = [&](uint32_t reg) {   /* bitwise, so -0.0 survives */
+            for (uint32_t i = 0; i < 4; ++i) {
+                const float want = fresh(reg, i);
+                if (memcmp(&b.floatConsts[reg][i], &want, sizeof(want)) != 0) return true;
+            }
             return false;
         };
         for (uint32_t reg = 0; reg < 256;) {
@@ -1086,20 +1095,21 @@ void VlknContext::exportStateCommands(std::vector<uint32_t> &w) const {
     };
     bank(SVGA3D_SHADERTYPE_VS, m_vsConsts);
     bank(SVGA3D_SHADERTYPE_PS, m_psConsts);
-    /* Bound shaders travel with their bytecode: a context-local definition
-     * is gone once the host context is destroyed. */
-    auto shader = [&](SVGA3dShaderType type, uint32_t shid,
-                      const std::unordered_map<uint32_t, Svga3Shader> &defined) {
-        auto it = defined.find(shid);
-        if (shid != SVGA3D_INVALID_ID && it != defined.end() && !it->second.bytecode.empty()) {
-            w.push_back(SVGA_3D_CMD_SHADER_DEFINE); w.push_back(uint32_t(12 + it->second.bytecode.size() * 4));
+    /* Every context-local shader travels with its bytecode: those
+     * definitions are gone once the host context is destroyed. Guest-backed
+     * shaders are device-wide and saved by ID only. */
+    auto defineAll = [&](SVGA3dShaderType type, const std::unordered_map<uint32_t, Svga3Shader> &defined) {
+        for (const auto &[shid, sh] : defined) {
+            if (sh.bytecode.empty() || (isGlobalShader && isGlobalShader(shid, type))) continue;
+            w.push_back(SVGA_3D_CMD_SHADER_DEFINE); w.push_back(uint32_t(12 + sh.bytecode.size() * 4));
             w.push_back(0); w.push_back(shid); w.push_back(type);
-            w.insert(w.end(), it->second.bytecode.begin(), it->second.bytecode.end());
+            w.insert(w.end(), sh.bytecode.begin(), sh.bytecode.end());
         }
-        packet(SVGA_3D_CMD_SET_SHADER, {0, uint32_t(type), shid});
     };
-    shader(SVGA3D_SHADERTYPE_VS, m_boundVS, m_vertexShaders);
-    shader(SVGA3D_SHADERTYPE_PS, m_boundPS, m_pixelShaders);
+    defineAll(SVGA3D_SHADERTYPE_VS, m_vertexShaders);
+    defineAll(SVGA3D_SHADERTYPE_PS, m_pixelShaders);
+    packet(SVGA_3D_CMD_SET_SHADER, {0, uint32_t(SVGA3D_SHADERTYPE_VS), m_boundVS});
+    packet(SVGA_3D_CMD_SET_SHADER, {0, uint32_t(SVGA3D_SHADERTYPE_PS), m_boundPS});
 }
 
 Svga3VlknStatus VlknContext::setTextureImpl(uint32_t stage, uint32_t sid) {

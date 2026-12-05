@@ -48,27 +48,51 @@ std::vector<uint32_t> readSavedContext(GuestMemoryManager &mem, uint32_t mobid) 
     return words;
 }
 
-/* Restore into a fresh context so the result is exactly the saved state; if
- * any command fails, leave the fresh context rather than a partial mix. */
-void restoreContext(::Svga3VlknDevice *dev, uint32_t cid, std::vector<uint32_t> &words) {
+/* Index of the object ID a binding command carries, for restoring it as
+ * unbound when that object was destroyed while the context was evicted. */
+size_t bindingIdWord(uint32_t id, uint32_t bytes) {
+    if (id == SVGA_3D_CMD_SET_SHADER && bytes == 12) return 2;            /* cid, type, shid */
+    if (id == SVGA_3D_CMD_SETRENDERTARGET && bytes == 20) return 2;       /* cid, type, sid, ... */
+    if (id == SVGA_3D_CMD_SETTEXTURESTATE && bytes == 16) return 3;       /* cid, stage, BIND, sid */
+    return 0;
+}
+
+/* Restore into a fresh context so the result is exactly the saved state. A
+ * binding whose object no longer exists is restored as unbound; any other
+ * rejected command leaves the fresh context rather than a partial mix. */
+Svga3VlknStatus restoreContext(::Svga3VlknDevice *dev, uint32_t cid, std::vector<uint32_t> &words) {
     auto fresh = [&]() {
         svga3_gb_forget_context(dev, cid);
         dev->contextMgr->destroyContext(cid);
-        return dev->contextMgr->createContext(cid) == SVGA3_VLKN_SUCCESS;
+        return dev->contextMgr->createContext(cid);
     };
-    if (!fresh()) return;
+    Svga3VlknStatus st = fresh();
+    if (st != SVGA3_VLKN_SUCCESS) return st;
     for (size_t at = 0; at < words.size();) {
         const uint32_t id = words[at], bytes = words[at + 1];
-        words[at + 2] = cid;
+        uint32_t *body = &words[at + 2];
+        body[0] = cid;
+        /* Surfaces destroyed while the context was evicted restore as unbound
+         * (the setters accept IDs that do not exist yet). */
+        const size_t ref = bindingIdWord(id, bytes);
+        if (ref && id != SVGA_3D_CMD_SET_SHADER && body[ref] != SVGA3D_INVALID_ID &&
+            !dev->surfaceMgr->getSurface(body[ref]))
+            body[ref] = SVGA3D_INVALID_ID;
         size_t consumed = 0;
-        if (processFifoPacket(dev, id, reinterpret_cast<const uint8_t *>(&words[at + 2]), bytes, &consumed) !=
-            SVGA3_VLKN_SUCCESS) {
+        Svga3VlknStatus applied = processFifoPacket(dev, id, reinterpret_cast<const uint8_t *>(body), bytes, &consumed);
+        if (applied != SVGA3_VLKN_SUCCESS) {
+            if (ref && body[ref] != SVGA3D_INVALID_ID) {
+                body[ref] = SVGA3D_INVALID_ID;
+                applied = processFifoPacket(dev, id, reinterpret_cast<const uint8_t *>(body), bytes, &consumed);
+            }
+        }
+        if (applied != SVGA3_VLKN_SUCCESS) {
             log_msg("[libqemu_svga3d] GB context %u: saved state rejected; starting fresh\n", cid);
-            fresh();
-            return;
+            return fresh();
         }
         at += 2 + bytes / 4;
     }
+    return SVGA3_VLKN_SUCCESS;
 }
 
 bool savedStateCommand(uint32_t cmd) {
@@ -492,7 +516,10 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
         if (!mem.hasMob(c.mobid)) return SVGA3_VLKN_ERROR_NOT_FOUND;
         std::vector<uint32_t> words;
         if (c.validContents) words = readSavedContext(mem, c.mobid);
-        if (!words.empty()) restoreContext(dev, c.cid, words);
+        if (!words.empty()) {
+            Svga3VlknStatus st = restoreContext(dev, c.cid, words);
+            if (st != SVGA3_VLKN_SUCCESS) return st;   /* context could not be recreated */
+        }
         dev->gbContextMob[c.cid] = c.mobid;
         return SVGA3_VLKN_SUCCESS;
     }
@@ -502,7 +529,10 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
         auto mob = dev->gbContextMob.find(c.cid);
         if (!ctx || mob == dev->gbContextMob.end()) return SVGA3_VLKN_SUCCESS;
         std::vector<uint32_t> words;
-        ctx->exportStateCommands(words);
+        ctx->exportStateCommands(words, [dev](uint32_t shid, SVGA3dShaderType type) {
+            auto it = dev->gbShaders.find(shid);
+            return it != dev->gbShaders.end() && it->second.type == uint32_t(type);
+        });
         uint64_t header[2] = {kContextStateMagic, uint64_t(words.size()) * 4};
         const size_t size = mem.mobSize(mob->second);
         if (header[1] > kMaxSavedContextBytes || size < sizeof(header) + header[1]) {

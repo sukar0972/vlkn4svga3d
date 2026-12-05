@@ -221,11 +221,17 @@ int main() {
     for (uint32_t junk = 1000; junk < 1600; ++junk)   /* ignored names must not bloat the save */
         c12->setTextureStageState(0, static_cast<SVGA3dTextureStateName>(junk), 1);
     CHECK(c12->defineShader(33, SVGA3D_SHADERTYPE_PS, ps, sizeof(ps) / 4) == SVGA3_VLKN_SUCCESS);   /* legacy */
+    CHECK(c12->defineShader(34, SVGA3D_SHADERTYPE_PS, ps, sizeof(ps) / 4) == SVGA3_VLKN_SUCCESS);   /* not selected */
     CHECK(c12->setShader(SVGA3D_SHADERTYPE_PS, 33) == SVGA3_VLKN_SUCCESS);
+    /* Render target 16 is destroyed while the context is evicted. */
+    Svga3GbDefineSurface rt16{16, 0, SVGA3D_A8R8G8B8, 1, 0, 0, {8, 8, 1}};
+    CHECK(packet(d, 1097, rt16) == SVGA3_VLKN_SUCCESS);
+    CHECK(c12->setRenderTarget(SVGA3D_RT_COLOR0, 16, 0, 0) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1110, Svga3GbCid{12}) == SVGA3_VLKN_SUCCESS);                 /* READBACK */
     CHECK(packet(d, 1109, Svga3GbBindContext{12, SVGA3D_MOBID_INVALID, 0}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1108, Svga3GbCid{12}) == SVGA3_VLKN_SUCCESS);
     CHECK(!d->contextMgr->getContext(12));
+    CHECK(packet(d, 1098, Svga3GbSid{16}) == SVGA3_VLKN_SUCCESS);
     memcpy(page(ppnOf(90)), page(ppnOf(80)), 4 * 4096);                         /* kernel moves the MOB */
     CHECK(packet(d, 1135, Svga3GbDefineMob64{9, SVGA3D_MOBFMT_RANGE, ppnOf(90), 16384}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1107, Svga3GbCid{13}) == SVGA3_VLKN_SUCCESS);
@@ -236,6 +242,8 @@ int main() {
     CHECK(c13 && c13->getShaderConst(5, SVGA3D_SHADERTYPE_PS, SVGA3D_CONST_TYPE_FLOAT, restored) == SVGA3_VLKN_SUCCESS &&
           memcmp(restored, constant, sizeof(constant)) == 0);
     CHECK(c13 && c13->hasShader(33, SVGA3D_SHADERTYPE_PS) && c13->getBoundShader(SVGA3D_SHADERTYPE_PS) == 33);
+    CHECK(c13 && c13->hasShader(34, SVGA3D_SHADERTYPE_PS));
+    CHECK(c13 && c13->getRenderTarget(SVGA3D_RT_COLOR0)->sid == SVGA3D_INVALID_ID);   /* gone: unbound, rest kept */
     /* A context with its own state gets exactly the saved state, nothing mixed. */
     CHECK(packet(d, 1107, Svga3GbCid{15}) == SVGA3_VLKN_SUCCESS);
     CHECK(d->contextMgr->getContext(15)->setRenderState(SVGA3D_RS_STENCILMASK, 0x0F) == SVGA3_VLKN_SUCCESS);
@@ -244,7 +252,7 @@ int main() {
     CHECK(d->contextMgr->getContext(15)->getRenderState(SVGA3D_RS_STENCILMASK, &mask) == SVGA3_VLKN_SUCCESS && mask == 0xFFFFFFFF);
     /* A blob that fails partway restores nothing: the context starts fresh. */
     const uint32_t partial[] = {SVGA_3D_CMD_SETRENDERSTATE, 12, 0, SVGA3D_RS_STENCILREF, 5,
-                                SVGA_3D_CMD_SET_SHADER, 12, 0, SVGA3D_SHADERTYPE_PS, 999};
+                                SVGA_3D_CMD_SETRENDERSTATE, 12, 0, SVGA3D_RS_LIGHTINGENABLE, 1};   /* unsupported */
     const uint64_t partialHeader[2] = {0x31585443584E4B4CULL, sizeof(partial)};
     memcpy(page(ppnOf(90)), partialHeader, 16);
     memcpy(page(ppnOf(90)) + 16, partial, sizeof(partial));
