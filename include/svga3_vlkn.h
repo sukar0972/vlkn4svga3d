@@ -420,6 +420,20 @@ Svga3VlknStatus svga3_vlkn_device_set_framebuffer(
  * show the previous contents. Falls back to readback when unavailable. */
 Svga3VlknStatus svga3_vlkn_device_set_framebuffer_import(Svga3VlknDevice *dev, bool enabled);
 
+/* Register guest VRAM separately from the scanout framebuffer, for devices
+ * whose display is not VRAM (screen targets). SVGA_GMR_FRAMEBUFFER pointers
+ * and guest physical addresses inside VRAM then use it. NULL unregisters:
+ * VRAM is the framebuffer again. */
+Svga3VlknStatus svga3_vlkn_device_set_vram(Svga3VlknDevice *dev, void *hva, uint64_t gpa, size_t size);
+
+/* With framebuffer import, presents complete asynchronously: the display
+ * update callback fires for a region only once its GPU copy has finished.
+ * deliver_presents reports finished presents without blocking (call it
+ * periodically, e.g. on display refresh); finish_presents waits for all in
+ * flight first (call it before writing the framebuffer from the CPU). */
+Svga3VlknStatus svga3_vlkn_device_finish_presents(Svga3VlknDevice *dev);
+Svga3VlknStatus svga3_vlkn_device_deliver_presents(Svga3VlknDevice *dev);
+
 /* Accept guest-backed object commands (MOBs, GB surfaces/contexts/shaders,
  * screen targets). Only enable when the device advertises SVGA_CAP_GBOBJECTS;
  * otherwise those commands are rejected like any unknown 3D command. */

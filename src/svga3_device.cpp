@@ -1032,6 +1032,28 @@ Svga3VlknStatus svga3_vlkn_device_set_framebuffer(
     return dev->guestMem->setFramebuffer(fbHva, fbGpa, fbSize, width, height, pitch, bpp);
 }
 
+Svga3VlknStatus svga3_vlkn_device_set_vram(Svga3VlknDevice *dev, void *hva, uint64_t gpa, size_t size)
+{
+    if (!dev || !dev->guestMem) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    std::lock_guard<std::mutex> lock(dev->mutex);
+    return dev->guestMem->setVram(hva, gpa, size);
+}
+
+Svga3VlknStatus svga3_vlkn_device_finish_presents(Svga3VlknDevice *dev)
+{
+    if (!dev || !dev->surfaceMgr) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    std::lock_guard<std::mutex> lock(dev->mutex);
+    return dev->surfaceMgr->finishPresents(dev->guestMem.get());
+}
+
+Svga3VlknStatus svga3_vlkn_device_deliver_presents(Svga3VlknDevice *dev)
+{
+    if (!dev || !dev->surfaceMgr) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    std::lock_guard<std::mutex> lock(dev->mutex);
+    dev->surfaceMgr->deliverPresents(dev->guestMem.get());
+    return SVGA3_VLKN_SUCCESS;
+}
+
 Svga3VlknStatus svga3_vlkn_device_set_guest_backed(Svga3VlknDevice *dev, bool enabled)
 {
     if (!dev) return SVGA3_VLKN_ERROR_INVALID_PARAM;

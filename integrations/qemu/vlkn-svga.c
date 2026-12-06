@@ -14,6 +14,7 @@
 #include "qemu/rcu.h"
 #include "qemu/main-loop.h"
 #include "qemu/timer.h"
+#include "qemu/memalign.h"
 #include <poll.h>
 #include "vlkn-svga.h"
 #undef PCI_VENDOR_ID_VMWARE
@@ -65,6 +66,11 @@ struct VlknSvga {
      * SVGA_REG_DEV_CAP and scans out through screen targets. */
     bool guest_backed;
     uint32_t dev_cap_index;
+    /* Screen targets are shown from a host-owned buffer, not guest VRAM:
+     * the guest keeps its own buffers in VRAM (vmwgfx places its front
+     * buffer at offset 0), and real screen targets never scan VRAM out. */
+    void *scanout_mem;
+    uint32_t scanout_width, scanout_height;
 };
 
 #define VLKN_SVGA_FENCE_REARM_MS 20
@@ -322,6 +328,7 @@ void vlkn_svga_free(VlknSvga *s)
     discard_fences(s);
     if (s->fence_rearm) timer_free(s->fence_rearm);
     migrate_del_blocker(&s->migration_blocker);
+    if (s->scanout_mem) qemu_vfree(s->scanout_mem);
     svga3_vlkn_device_destroy(s->device);
     g_free(s);
 }
@@ -332,6 +339,9 @@ void vlkn_svga_reset(VlknSvga *s)
     s->screen_active = false;
     s->gmrfb_defined = false;
     s->dev_cap_index = 0;
+    /* The console's next mode is VRAM-backed again; keep the old buffer
+     * alive until vlkn_svga_free, since the current surface may still use it. */
+    s->scanout_width = s->scanout_height = 0;
     discard_fences(s);
     if (s->fence_rearm) timer_del(s->fence_rearm);
     s->irq_mask = s->irq_status = 0;
@@ -355,6 +365,44 @@ static uint32_t devcap_value(VlknSvga *s, uint32_t cap, bool *supported)
         value |= SVGA3DFORMAT_OP_DISPLAYMODE | SVGA3DFORMAT_OP_3DACCELERATION
             | SVGA3DFORMAT_OP_MEMBEROFGROUP_ARGB | SVGA3DFORMAT_OP_CONVERT_TO_ARGB;
     return value;
+}
+
+/* Give the console a page-aligned host buffer (GPU-importable) for the
+ * primary screen target. The previous buffer is freed once replaced. */
+static void show_screen_target(VlknSvga *s, uint32_t width, uint32_t height)
+{
+    if (s->scanout_mem && s->scanout_width == width && s->scanout_height == height) {
+        return;
+    }
+    const size_t bytes = ROUND_UP((size_t)width * height * 4, qemu_real_host_page_size());
+    void *mem = qemu_memalign(qemu_real_host_page_size(), bytes);
+    memset(mem, 0, bytes);
+    DisplaySurface *ds = qemu_create_displaysurface_from(width, height, PIXMAN_x8r8g8b8,
+                                                         width * 4, mem);
+    dpy_gfx_replace_surface(s->console, ds);
+    if (s->scanout_mem) {
+        qemu_vfree(s->scanout_mem);
+    }
+    s->scanout_mem = mem;
+    s->scanout_width = width;
+    s->scanout_height = height;
+    dpy_gfx_update_full(s->console);
+}
+
+bool vlkn_svga_owns_display(VlknSvga *s)
+{
+    return s && s->scanout_mem && s->scanout_width;
+}
+
+void vlkn_svga_deliver_presents(VlknSvga *s)
+{
+    if (s) svga3_vlkn_device_deliver_presents(s->device);
+}
+
+void vlkn_svga_finish_presents(VlknSvga *s)
+{
+    if (s && svga3_vlkn_device_finish_presents(s->device) != SVGA3_VLKN_SUCCESS)
+        error_report_once("SVGA3D: waiting for a screen present failed");
 }
 
 void vlkn_svga_set_guest_backed(VlknSvga *s, bool enabled)
@@ -536,6 +584,7 @@ static void screen_command(VlknSvga *s, uint32_t cmd, const uint8_t *p, size_t s
         const uint32_t screen_pitch = s->screen_width * 4;
         bool ok;
         if (to_screen) {
+            vlkn_svga_finish_presents(s);   /* a GPU present must not land on top */
             ok = vram_blit(s, s->gmrfb.ptr.offset, s->gmrfb.bytesPerLine, gx, gy,
                            0, screen_pitch, x0, y0, x1 - x0, y1 - y0);
             if (ok) dpy_gfx_update(s->console, x0, y0, x1 - x0, y1 - y0);
@@ -624,16 +673,28 @@ int vlkn_svga_dispatch(VlknSvga *s, uint8_t *fifo, uint32_t min,
             primary_height = height;
         }
     }
-    DisplaySurface *surface = qemu_console_surface(s->console);
-    if (!surface) {
-        return -1;
-    }
-    uint32_t width = surface_width(surface), height = surface_height(surface);
-    if (svga3_vlkn_device_set_framebuffer(s->device,
-            memory_region_get_ram_ptr(s->vram), pci_get_bar_addr(s->pci, 1),
-            memory_region_size(s->vram), width, height,
-            surface_stride(surface), surface_bits_per_pixel(surface)) != SVGA3_VLKN_SUCCESS) {
-        return -1;
+    if (vlkn_svga_owns_display(s)) {
+        const uint32_t pitch = s->scanout_width * 4;
+        if (svga3_vlkn_device_set_framebuffer(s->device, s->scanout_mem, 0,
+                (size_t)pitch * s->scanout_height, s->scanout_width, s->scanout_height,
+                pitch, 32) != SVGA3_VLKN_SUCCESS ||
+            svga3_vlkn_device_set_vram(s->device, memory_region_get_ram_ptr(s->vram),
+                pci_get_bar_addr(s->pci, 1), memory_region_size(s->vram)) != SVGA3_VLKN_SUCCESS) {
+            return -1;
+        }
+    } else {
+        DisplaySurface *surface = qemu_console_surface(s->console);
+        if (!surface) {
+            return -1;
+        }
+        uint32_t width = surface_width(surface), height = surface_height(surface);
+        if (svga3_vlkn_device_set_framebuffer(s->device,
+                memory_region_get_ram_ptr(s->vram), pci_get_bar_addr(s->pci, 1),
+                memory_region_size(s->vram), width, height,
+                surface_stride(surface), surface_bits_per_pixel(surface)) != SVGA3_VLKN_SUCCESS ||
+            svga3_vlkn_device_set_vram(s->device, NULL, 0, 0) != SVGA3_VLKN_SUCCESS) {
+            return -1;
+        }
     }
     size_t consumed = 0;
     Svga3VlknStatus status = svga3_vlkn_fifo_execute(s->device, packet,
@@ -643,7 +704,7 @@ int vlkn_svga_dispatch(VlknSvga *s, uint8_t *fifo, uint32_t min,
     } else if (primary_width) {
         s->screen_width = primary_width;
         s->screen_height = primary_height;
-        s->set_mode(s->mode_opaque, primary_width, primary_height);
+        show_screen_target(s, primary_width, primary_height);
     }
     if (cmd == SVGA_CMD_FENCE) {
         if (status != SVGA3_VLKN_SUCCESS || consumed != packet_size) {
@@ -678,4 +739,5 @@ void vlkn_svga_submit(VlknSvga *s, uint8_t *fifo, uint32_t min)
         retire_fences(s, false);
         raise_irq(s, SVGA_IRQFLAG_FIFO_PROGRESS);
     }
+    vlkn_svga_deliver_presents(s);
 }

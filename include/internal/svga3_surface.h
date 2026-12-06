@@ -24,6 +24,7 @@ constexpr uint32_t SVGA3_MAX_RT_VIEWS = 256;               /* Max cached RT view
 class VlknContextManager;
 
 class GuestMemoryManager;
+struct FramebufferInfo;
 
 struct SurfaceMipLevel {
     uint32_t width;
@@ -283,7 +284,21 @@ public:
     size_t count() const;
     uint32_t capacity() const { return m_capacity; }
 
+    /* Direct presents write the framebuffer asynchronously, and the display
+     * learns about a region only once its present has finished on the GPU.
+     * deliverPresents reports finished ones without blocking; finishPresents
+     * waits for any in flight that overlap framebuffer bytes [lo, hi) before
+     * the CPU touches them, then reports them. */
+    void deliverPresents(GuestMemoryManager *guestMem);
+    Svga3VlknStatus finishPresents(GuestMemoryManager *guestMem, size_t lo = 0, size_t hi = SIZE_MAX);
+
 private:
+    /* A GPU access to framebuffer bytes [lo, hi) in flight; when `notify`,
+     * `rect` is shown once it completes. */
+    struct PendingPresent { uint64_t serial; SVGA3dCopyRect rect; size_t lo, hi; bool notify; };
+    void notePendingPresent(size_t lo, size_t hi, const SVGA3dCopyRect &rect, bool notify);
+    void notePendingPresent(const FramebufferInfo &fb, const SVGA3dCopyRect &rect);
+    std::vector<PendingPresent> m_pendingPresents;
     VlknBackend *m_backend;
     VlknContextManager *m_contextMgr = nullptr;
     bool m_batchImageTransfers = false;

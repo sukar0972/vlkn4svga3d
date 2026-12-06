@@ -62,6 +62,13 @@ public:
     Svga3VlknStatus exportCompletionFd(int *fd);
     bool isDeviceLost() const { return m_deviceLost; }
     uint64_t completedSubmissionSerial() const { return m_completedSubmissionSerial; }
+    uint64_t lastSubmittedSerial() const { return m_lastSubmittedSerial; }
+    /* Serial of the newest recorded work: the open command buffer if one is
+     * recording, else the last submission. */
+    uint64_t newestWorkSerial() const { return m_cmdBufferRecording ? m_recordingSerial : m_lastSubmittedSerial; }
+    /* Non-blocking: has the submission with this serial (and all before it)
+     * finished on the GPU? */
+    bool submissionComplete(uint64_t serial) { pollCompletedSubmissions(); return m_completedSubmissionSerial >= serial; }
 
     /* Memory allocation helpers */
     /* Returns the memory type index, or -1 if no type in typeFilter has all

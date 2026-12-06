@@ -2413,7 +2413,13 @@ Svga3VlknStatus VlknSurfaceManager::surfaceDMA(const SVGA3dGuestImage &guest,
                 }
             }
         } else if (guestBuffer) {
-            if (endOffset > guestBufferSize) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+            /* Same limits as the guest-memory path: guest offsets are 32-bit
+             * and one DMA moves at most SVGA3_MAX_DMA_BYTES. */
+            size_t limitBytes = 0;
+            if (endOffset > guestBufferSize || endOffset > uint64_t(UINT32_MAX) + 1 ||
+                __builtin_mul_overflow(rowBytes, size_t(rows), &limitBytes) ||
+                __builtin_mul_overflow(limitBytes, size_t(bd), &limitBytes) || limitBytes > SVGA3_MAX_DMA_BYTES)
+                return SVGA3_VLKN_ERROR_INVALID_PARAM;
             auto *data = reinterpret_cast<const uint8_t*>(guestBuffer) + guestOffset;
             Svga3VlknStatus st = transfer == SVGA3D_WRITE_HOST_VRAM
                 ? surf->dmaUpload(host.mipmap, &sBox, data, guestStride, isLinearBuffer, host.face)
@@ -2424,6 +2430,63 @@ Svga3VlknStatus VlknSurfaceManager::surfaceDMA(const SVGA3dGuestImage &guest,
         }
     }
 
+    return SVGA3_VLKN_SUCCESS;
+}
+
+void VlknSurfaceManager::notePendingPresent(const FramebufferInfo &fb, const SVGA3dCopyRect &r) {
+    if (!r.w || !r.h) return;
+    notePendingPresent(fb.scanoutOffset + size_t(r.y) * fb.pitch + size_t(r.x) * 4,
+                       fb.scanoutOffset + size_t(r.y + r.h - 1) * fb.pitch + size_t(r.x + r.w) * 4, r, true);
+}
+
+void VlknSurfaceManager::notePendingPresent(size_t lo, size_t hi, const SVGA3dCopyRect &r, bool notify) {
+    PendingPresent p{m_backend->newestWorkSerial(), r, lo, hi, notify};
+    std::lock_guard<std::mutex> lock(m_mutex);
+    /* Bounded: past the cap, fold everything into one covering entry. */
+    if (m_pendingPresents.size() >= 64) {
+        PendingPresent all = m_pendingPresents.front();
+        bool first = !all.notify;
+        for (const auto &q : m_pendingPresents) {
+            all.lo = std::min(all.lo, q.lo); all.hi = std::max(all.hi, q.hi);
+            all.serial = std::max(all.serial, q.serial);
+            if (!q.notify) continue;
+            if (first) { all.rect = q.rect; first = false; continue; }
+            const uint32_t x0 = std::min(all.rect.x, q.rect.x), y0 = std::min(all.rect.y, q.rect.y);
+            const uint32_t x1 = std::max(all.rect.x + all.rect.w, q.rect.x + q.rect.w);
+            const uint32_t y1 = std::max(all.rect.y + all.rect.h, q.rect.y + q.rect.h);
+            all.rect = SVGA3dCopyRect{x0, y0, x1 - x0, y1 - y0, 0, 0};
+            all.notify = true;
+        }
+        m_pendingPresents.assign(1, all);
+    }
+    m_pendingPresents.push_back(p);
+}
+
+void VlknSurfaceManager::deliverPresents(GuestMemoryManager *guestMem) {
+    std::vector<SVGA3dCopyRect> done;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_pendingPresents.empty()) return;
+        auto finished = [&](const PendingPresent &p) { return m_backend->submissionComplete(p.serial); };
+        for (const auto &p : m_pendingPresents) if (p.notify && finished(p)) done.push_back(p.rect);
+        m_pendingPresents.erase(std::remove_if(m_pendingPresents.begin(), m_pendingPresents.end(), finished),
+                                m_pendingPresents.end());
+    }
+    if (guestMem)
+        for (const auto &r : done) guestMem->notifyDisplayUpdate(r.x, r.y, r.w, r.h);
+}
+
+Svga3VlknStatus VlknSurfaceManager::finishPresents(GuestMemoryManager *guestMem, size_t lo, size_t hi) {
+    bool overlap = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (const auto &p : m_pendingPresents) overlap |= lo < p.hi && p.lo < hi;
+    }
+    if (overlap) {
+        Svga3VlknStatus st = m_backend->waitIdle();
+        if (st != SVGA3_VLKN_SUCCESS) return st;
+    }
+    deliverPresents(guestMem);
     return SVGA3_VLKN_SUCCESS;
 }
 
@@ -2483,6 +2546,15 @@ Svga3VlknStatus VlknSurfaceManager::generateMipmaps(uint32_t sid, SVGA3dTextureF
 }
 
 namespace {
+/* The whole framebuffer imported as one buffer, shared by presents and DMAs
+ * so they never re-import each other's range. */
+VkBuffer importedFramebuffer(VlknBackend *backend, const FramebufferInfo &fb, size_t &usable) {
+    const size_t alignment = backend->framebufferImportAlignment();
+    usable = alignment ? fb.size / alignment * alignment : 0;
+    if (!usable || !fb.hva) return VK_NULL_HANDLE;
+    return backend->importFramebuffer(fb.hva, usable);
+}
+
 // A coherent imported framebuffer is the transfer destination itself. Only
 // single rectangles use this path: no scaling, conversion or overlapping GPU
 // writes, and no dependency on staging memory or its allocation epoch.
@@ -2495,15 +2567,11 @@ bool directPresentation(VlknBackend *backend, VlknSurface *surface,
          surface->vkFormat() != VK_FORMAT_R8G8B8A8_UNORM)) return false;
     if (uint64_t(rect.y + rect.h - 1) * fb.pitch + uint64_t(rect.x + rect.w) * 4 > fb.scanoutSize())
         return false;
-    const size_t alignment = backend->framebufferImportAlignment();
-    if (!alignment) return false;
-    // A guest may place scanout far into VRAM. Import only the aligned range
-    // containing it, rather than pinning the entire unused prefix as well.
-    const size_t baseOffset = (fb.scanoutOffset / alignment) * alignment;
-    const size_t scanoutOffset = fb.scanoutOffset - baseOffset;
-    VkBuffer buffer = backend->importFramebuffer(fb.hva + baseOffset, fb.size - baseOffset,
-        scanoutOffset + size_t(fb.pitch) * fb.height);
-    if (!buffer) return false;
+    size_t usable = 0;
+    VkBuffer buffer = importedFramebuffer(backend, fb, usable);
+    const size_t scanoutOffset = fb.scanoutOffset;
+    if (!buffer || uint64_t(scanoutOffset) + uint64_t(rect.y + rect.h - 1) * fb.pitch +
+                   uint64_t(rect.x + rect.w) * 4 > usable) return false;
     VkCommandBuffer commands = backend->getActiveCommandBuffer();
     if (!commands) { status = SVGA3_VLKN_ERROR_DEVICE_LOST; return true; }
     surface->transitionLayout(commands, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -2712,8 +2780,7 @@ Svga3VlknStatus VlknSurfaceManager::blitSurfaceToScreen(const SVGA3dSurfaceImage
             const auto &rect = m_presentationRects.front();
             Svga3VlknStatus directStatus;
             if (directPresentation(m_backend, surf, srcImage.mipmap, srcImage.face, fb, rect, directStatus)) {
-                if (directStatus == SVGA3_VLKN_SUCCESS)
-                    guestMem->notifyDisplayUpdate(rect.x, rect.y, rect.w, rect.h);
+                if (directStatus == SVGA3_VLKN_SUCCESS) notePendingPresent(fb, rect);   /* shown on completion */
                 return directStatus;
             }
         }
@@ -2831,8 +2898,7 @@ Svga3VlknStatus VlknSurfaceManager::present(uint32_t sid,
     if (visibleCount == 1) {
         Svga3VlknStatus directStatus;
         if (directPresentation(m_backend, surf, 0, 0, fb, single, directStatus)) {
-            if (directStatus == SVGA3_VLKN_SUCCESS)
-                guestMem->notifyDisplayUpdate(single.x, single.y, single.w, single.h);
+            if (directStatus == SVGA3_VLKN_SUCCESS) notePendingPresent(fb, single);   /* shown on completion */
             return directStatus;
         }
     }

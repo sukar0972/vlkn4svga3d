@@ -20,6 +20,15 @@ void vlkn_svga_set_async_fences(VlknSvga *renderer, bool enabled);
 uint32_t vlkn_svga_irq_status(VlknSvga *renderer);
 void vlkn_svga_irq_ack(VlknSvga *renderer, uint32_t flags);
 void vlkn_svga_reg_write(VlknSvga *renderer, uint32_t reg, uint32_t value);
+/* Report presents whose GPU copy into VRAM has finished to the display, without
+ * blocking; call on display refresh. */
+void vlkn_svga_deliver_presents(VlknSvga *renderer);
+/* True while a guest-backed screen target is shown from a host buffer; the
+ * device must not scan out VRAM then. */
+bool vlkn_svga_owns_display(VlknSvga *renderer);
+/* Wait for GPU presents into VRAM still in flight; call before the CPU writes
+ * the scanout. */
+void vlkn_svga_finish_presents(VlknSvga *renderer);
 /* Advertise guest-backed objects (MOBs, GB surfaces, screen targets). */
 void vlkn_svga_set_guest_backed(VlknSvga *renderer, bool enabled);
 void vlkn_svga_fifo_init(VlknSvga *renderer, uint32_t *fifo);

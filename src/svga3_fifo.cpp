@@ -170,12 +170,27 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
 
             auto *hinted = pCmd->transfer == SVGA3D_WRITE_HOST_VRAM ? dev->surfaceMgr->getSurface(pCmd->host.sid) : nullptr;
             if (hinted) hinted->setUploadHints(dmaFlags.discard, dmaFlags.unsynchronized);
-            /* VRAM is one contiguous host mapping: transfer rows straight from
-             * or to it instead of copying row by row through the guest-memory
-             * path. Bounds are checked against the framebuffer size. */
+            /* VRAM is one contiguous host mapping: transfers use it directly
+             * instead of copying row by row through the guest-memory path,
+             * with the same size and offset limits. */
             const FramebufferInfo noFramebuffer{};
-            const auto &fb = dev->guestMem ? dev->guestMem->getFramebuffer() : noFramebuffer;
-            Svga3VlknStatus st = pCmd->guest.ptr.gmrId == SVGA_GMR_FRAMEBUFFER && fb.hva
+            const auto &fb = dev->guestMem ? dev->guestMem->getVram() : noFramebuffer;
+            const bool vramIsScanout = dev->guestMem && fb.hva == dev->guestMem->getFramebuffer().hva;
+            /* When VRAM is also the scanout, an upload reads bytes a GPU present
+             * may still be writing, so it waits for overlapping ones. A
+             * readback needs no wait: it waits for its own GPU copy, which is
+             * queued behind any earlier present. */
+            if (pCmd->guest.ptr.gmrId == SVGA_GMR_FRAMEBUFFER && fb.hva && vramIsScanout &&
+                pCmd->transfer == SVGA3D_WRITE_HOST_VRAM) {
+                Svga3VlknStatus wait = dev->surfaceMgr->finishPresents(dev->guestMem.get(), pCmd->guest.ptr.offset, SIZE_MAX);
+                if (wait != SVGA3_VLKN_SUCCESS) { if (hinted) hinted->setUploadHints(false, false); return wait; }
+            }
+            /* Readbacks of linear buffer surfaces keep the guest-memory path,
+             * which writes whole rows (zero-filled past the buffer end). */
+            auto *target = pCmd->transfer == SVGA3D_READ_HOST_VRAM ? dev->surfaceMgr->getSurface(pCmd->host.sid) : nullptr;
+            const bool imageReadback = target && target->image() && target->svgaFormat() != SVGA3D_BUFFER;
+            Svga3VlknStatus st = pCmd->guest.ptr.gmrId == SVGA_GMR_FRAMEBUFFER && fb.hva &&
+                                 (pCmd->transfer == SVGA3D_WRITE_HOST_VRAM || imageReadback)
                 ? dev->surfaceMgr->surfaceDMA(pCmd->guest, pCmd->host, pCmd->transfer,
                                               boxes, numBoxes, nullptr, fb.hva, fb.size)
                 : dev->surfaceMgr->surfaceDMA(pCmd->guest, pCmd->host, pCmd->transfer,
