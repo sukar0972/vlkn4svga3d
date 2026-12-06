@@ -170,10 +170,16 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
 
             auto *hinted = pCmd->transfer == SVGA3D_WRITE_HOST_VRAM ? dev->surfaceMgr->getSurface(pCmd->host.sid) : nullptr;
             if (hinted) hinted->setUploadHints(dmaFlags.discard, dmaFlags.unsynchronized);
-            Svga3VlknStatus st = dev->surfaceMgr->surfaceDMA(
-                pCmd->guest, pCmd->host, pCmd->transfer,
-                boxes, numBoxes, dev->guestMem.get()
-            );
+            /* VRAM is one contiguous host mapping: transfer rows straight from
+             * or to it instead of copying row by row through the guest-memory
+             * path. Bounds are checked against the framebuffer size. */
+            const FramebufferInfo noFramebuffer{};
+            const auto &fb = dev->guestMem ? dev->guestMem->getFramebuffer() : noFramebuffer;
+            Svga3VlknStatus st = pCmd->guest.ptr.gmrId == SVGA_GMR_FRAMEBUFFER && fb.hva
+                ? dev->surfaceMgr->surfaceDMA(pCmd->guest, pCmd->host, pCmd->transfer,
+                                              boxes, numBoxes, nullptr, fb.hva, fb.size)
+                : dev->surfaceMgr->surfaceDMA(pCmd->guest, pCmd->host, pCmd->transfer,
+                                              boxes, numBoxes, dev->guestMem.get());
             if (hinted) hinted->setUploadHints(false, false);
 
             *bytesRead = payloadSize;

@@ -2528,7 +2528,12 @@ bool directPresentation(VlknBackend *backend, VlknSurface *surface,
     backend->recordHostReadBarrier(commands, buffer, 0, VK_WHOLE_SIZE);
     if (auto *counters = backend->performanceCounters())
         counters->readbackBytes += uint64_t(rect.w) * rect.h * 4;
-    status = backend->flushCommandBuffer();
+    /* Submit without waiting: the GPU writes scanout memory asynchronously.
+     * Waiting here stalled every present behind all queued rendering. Host
+     * readers of the framebuffer (screen-to-GMRFB blits) wait for the GPU
+     * themselves; submitting keeps presents prompt for integrations that do
+     * not submit at the end of each batch. */
+    status = backend->submitCommandBuffer();
     return true;
 }
 
