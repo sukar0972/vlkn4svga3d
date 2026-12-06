@@ -110,6 +110,37 @@ int main() {
     svga3_vlkn_device_wait_idle(d);
     CHECK(memcmp(page(ppnOf(50)), mip0.data(), 4096) == 0);
 
+    /* DX_BUFFER_COPY uses byte offsets into buffers and preserves adjacent data. */
+    constexpr uint32_t bufferSize = 64;
+    auto *srcBytes = page(ppnOf(70));
+    auto *dstBytes = page(ppnOf(71));
+    for (uint32_t i = 0; i < bufferSize; ++i) srcBytes[i] = uint8_t(i);
+    memset(dstBytes, 0xFF, bufferSize);
+    const Svga3GbDefineSurface srcBuffer{16, 0, SVGA3D_BUFFER, 1, 0, 0, {bufferSize, 1, 1}};
+    const Svga3GbDefineSurface dstBuffer{17, 0, SVGA3D_BUFFER, 1, 0, 0, {bufferSize, 1, 1}};
+    CHECK(packet(d, 1097, srcBuffer) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1097, dstBuffer) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1135, Svga3GbDefineMob64{16, SVGA3D_MOBFMT_PT64_0, ppnOf(70), bufferSize}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1135, Svga3GbDefineMob64{17, SVGA3D_MOBFMT_PT64_0, ppnOf(71), bufferSize}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1099, Svga3GbBindSurface{16, 16}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1099, Svga3GbBindSurface{17, 17}) == SVGA3_VLKN_SUCCESS);
+    const uint32_t copy[] = {17, 16, 11, 3, 19};
+    const uint32_t outOfBounds[] = {17, 16, 60, 3, 19};
+    const uint32_t textureDestination[] = {10, 16, 11, 3, 19};
+    CHECK(packet(d, 1209, copy) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1209, outOfBounds) == SVGA3_VLKN_ERROR_INVALID_PARAM);
+    CHECK(packet(d, 1209, textureDestination) == SVGA3_VLKN_ERROR_INVALID_PARAM);
+    CHECK(packet(d, 1103, Svga3GbImage{17, 0, 0}) == SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_device_wait_idle(d) == SVGA3_VLKN_SUCCESS);
+    for (uint32_t i = 0; i < bufferSize; ++i) {
+        const uint8_t expected = i >= 11 && i < 30 ? srcBytes[i - 11 + 3] : 0xFF;
+        CHECK(dstBytes[i] == expected);
+    }
+    CHECK(packet(d, 1098, Svga3GbSid{16}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1098, Svga3GbSid{17}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1094, Svga3GbMobId{16}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1094, Svga3GbMobId{17}) == SVGA3_VLKN_SUCCESS);
+
     /* GB context + shader: SET_SHADER defines the MOB bytecode in the context
      * and picks up a rebind. ps_3_0: mov oC0, c0. */
     const uint32_t ps[] = {0xFFFF0300, 0x02000001, 0x800F0800, 0xA0E40000, 0x0000FFFF};
