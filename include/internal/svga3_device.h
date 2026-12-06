@@ -13,7 +13,6 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace svga3_vlkn {
@@ -44,7 +43,7 @@ struct Svga3VlknDevice {
     std::unique_ptr<svga3_vlkn::VlknContextManager> contextMgr;
     std::unique_ptr<svga3_vlkn::GuestMemoryManager> guestMem;
 
-    std::unordered_set<uint32_t> dxContexts;
+    std::unordered_map<uint32_t, uint32_t> dxContexts;  // cid -> bound MOB
     size_t dxContextLimit = 256;
     bool asyncFences = false;  // FENCE submits; the host reports completion
     bool guestBacked = false;  // GB commands are rejected unless advertised

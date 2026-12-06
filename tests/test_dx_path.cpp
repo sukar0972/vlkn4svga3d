@@ -27,12 +27,35 @@ int main() {
     CHECK(svga3_vlkn_context_create(d, cid) == SVGA3_VLKN_SUCCESS);
     // Literal wire opcodes ensure the fixtures do not mirror invented constants.
     CHECK(packet(d, 1143, &cid, 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.empty());
+    CHECK(svga3_vlkn_device_set_guest_backed(d, true) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1143, &cid, 4) == SVGA3_VLKN_SUCCESS);
     CHECK(d->dxContexts.count(cid) == 1);
     CHECK(d->contextMgr->getContext(cid) != nullptr);
     CHECK(packet(d, 1143, &cid, 4) == SVGA3_VLKN_ERROR_ALREADY_EXISTS);
     uint32_t second = 8, third = 9;
     CHECK(packet(d, 1143, &second, 4) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1143, &third, 4) == SVGA3_VLKN_ERROR_OUT_OF_MEMORY);
+    uint32_t bind[] = {cid, 3, 0};
+    CHECK(packet(d, 1145, bind, 8) == SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER);
+    CHECK(packet(d, 1145, bind, sizeof(bind)) == SVGA3_VLKN_ERROR_NOT_FOUND);
+    const uint32_t mob[] = {3, 7, 0, 0};
+    CHECK(packet(d, 1093, mob, sizeof(mob)) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1145, bind, sizeof(bind)) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(cid) == 3);
+    const uint32_t restore[] = {second, 3, 1};
+    size_t read = 123;
+    CHECK(svga3_vlkn::svga3_dx_dispatch(d, 1145, (const uint8_t*)restore,
+                                       sizeof(restore), &read) == SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND);
+    CHECK(read == 0);
+    CHECK(d->dxContexts.at(second) == SVGA3D_INVALID_ID);
+    bind[1] = SVGA3D_INVALID_ID;
+    CHECK(packet(d, 1145, bind, sizeof(bind)) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(cid) == SVGA3D_INVALID_ID);
+    bind[1] = 3;
+    CHECK(packet(d, 1145, bind, sizeof(bind)) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1094, &mob[0], 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(cid) == SVGA3D_INVALID_ID);
     CHECK(packet(d, 1144, &cid, 4) == SVGA3_VLKN_SUCCESS);
     CHECK(d->contextMgr->getContext(cid) != nullptr);
     CHECK(packet(d, 1144, &cid, 4) == SVGA3_VLKN_ERROR_NOT_FOUND);
@@ -42,9 +65,8 @@ int main() {
     CHECK(packet(d, 1143, nullptr, 0) == SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER);
     uint32_t invalid = SVGA3D_INVALID_ID;
     CHECK(packet(d, 1143, &invalid, 4) == SVGA3_VLKN_ERROR_INVALID_PARAM);
-    size_t read = 123;
-    // Binding, real view-based RT/clear, presentblt and invented opcodes reject.
-    for (auto cmd : {1145u, 1161u, 1176u, 1180u, 1291u}) {
+    // View-based RT/clear, presentblt and unimplemented opcodes reject.
+    for (auto cmd : {1161u, 1176u, 1180u, 1291u}) {
         CHECK(svga3_vlkn::processFifoPacket(d, cmd, (const uint8_t*)extra,
                                            sizeof(extra), &read) == SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND);
         CHECK(d->contextMgr->getContext(cid) != nullptr);
