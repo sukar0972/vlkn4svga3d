@@ -601,7 +601,7 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             outputs |= 1u << ins[2];
             position = true;
         } else if (op == 101 && length == 3 && ins[1] == 0x001020f2 &&
-                   ins[2] < (type == 2 ? 1u : 32u)) {
+                   ins[2] < (type == 2 ? 8u : 32u)) {
             outputs |= 1u << ins[2];
         } else if (op == 104 && length == 2 && !temps && ins[1] && ins[1] <= 64) {
             temps = ins[1];
