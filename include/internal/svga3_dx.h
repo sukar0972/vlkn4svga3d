@@ -215,6 +215,7 @@ struct DxContext {
 
     std::unordered_map<uint32_t, DxQuery> queries;
     std::array<VkQueryPool, 2> drawQueryPools{};
+    VkQueryPool streamOutputPool = VK_NULL_HANDLE;
     VkQueryPool timestampPool = VK_NULL_HANDLE;
     uint64_t lastTimestamp = 0, timestampEpoch = 0;
     uint32_t querySlots = 0, queryMob = SVGA3D_INVALID_ID;

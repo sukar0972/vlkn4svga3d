@@ -211,6 +211,10 @@ void svga3_dx_release_queries(::Svga3VlknDevice *dev, DxContext &context)
         backend.dispatch().vkDestroyQueryPool(backend.device(), pool, nullptr);
         pool = VK_NULL_HANDLE;
     }
+    if (context.streamOutputPool) {
+        backend.dispatch().vkDestroyQueryPool(backend.device(), context.streamOutputPool, nullptr);
+        context.streamOutputPool = VK_NULL_HANDLE;
+    }
     if (context.timestampPool) {
         backend.dispatch().vkDestroyQueryPool(backend.device(), context.timestampPool, nullptr);
         context.timestampPool = VK_NULL_HANDLE;
