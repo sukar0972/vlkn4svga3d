@@ -39,16 +39,16 @@ validation; logs and results are retained in the output directory.
 `vlkn-dx=on` is experimental and defaults to off. It enables guest-backed
 objects and screen-target display. On Vulkan devices with the required features,
 it also advertises physical command buffers and SM4.1, which Linux vmwgfx and
-Mesa use to select VGPU10. The command and shader coverage is incomplete.
+Mesa use to select VGPU10. Ordinary command buffers run on the FIFO worker
+when `vlkn-thread=on`. Device-control commands still complete on the register
+write. The command and shader coverage is incomplete.
 Matching screen targets can use QEMU's scanout directly as a linear Vulkan
 image. Other targets present via a GPU copy into the host scanout buffer.
 
 Migration and snapshots are explicitly blocked because renderer state is not
 serialized. Device loss requires restarting QEMU to recreate the Vulkan device.
 The patch is maintained here; it has not been accepted by upstream QEMU. Other
-QEMU versions require porting and the same tests. The existing lab VM's Piglit
-and glmark2 runs exercise its designated preload adapter, separately from this
-native adapter's tests.
+QEMU versions require porting and the same tests. The lab VM can run Piglit and glmark2 against the native QEMU adapter.
 
 API references: [QEMU memory API](https://www.qemu.org/docs/master/devel/memory.html)
 and [device load/store API](https://www.qemu.org/docs/master/devel/loads-stores.html).

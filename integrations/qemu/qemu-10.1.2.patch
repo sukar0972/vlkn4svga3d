@@ -94,7 +94,7 @@
  
          switch (cmd = vmsvga_fifo_read(s)) {
          case SVGA_CMD_UPDATE:
-@@ -790,9 +833,47 @@
+@@ -790,9 +833,50 @@
          }
      }
  
@@ -123,12 +123,15 @@
 +            bql_lock();
 +            uint32_t before = s->fifo_stop;
 +            uint32_t next_seen = s->fifo ? le32_to_cpu(qatomic_read(&s->fifo[SVGA_FIFO_NEXT])) : 0;
-+            vmsvga_fifo_run(s);
++            if (!vlkn_svga_command_buffers_pending(s->vlkn) || s->syncing ||
++                (s->config && s->enable && s->fifo && next_seen != before)) {
++                vmsvga_fifo_run(s);
++            }
++            again = vlkn_svga_process_command_buffer(s->vlkn);
 +            smp_mb();
-+            again = false;
 +            if (!qatomic_read(&s->vlkn_thread_exit) && s->config && s->enable && s->fifo) {
 +                uint32_t next_now = le32_to_cpu(qatomic_read(&s->fifo[SVGA_FIFO_NEXT]));
-+                again = next_now != s->fifo_stop &&
++                again |= next_now != s->fifo_stop &&
 +                        (s->fifo_stop != before || next_now != next_seen);
 +            }
 +            bql_unlock();
@@ -142,7 +145,7 @@
  static uint32_t vmsvga_index_read(void *opaque, uint32_t address)
  {
      struct vmsvga_state_s *s = opaque;
-@@ -907,6 +988,9 @@
+@@ -907,6 +991,9 @@
          caps |= SVGA_CAP_CURSOR | SVGA_CAP_CURSOR_BYPASS_2 |
                  SVGA_CAP_CURSOR_BYPASS;
  #endif
@@ -152,7 +155,7 @@
          ret = caps;
          break;
  
-@@ -950,12 +1034,29 @@
+@@ -950,12 +1037,29 @@
          ret = s->cursor.on;
          break;
  
@@ -182,7 +185,7 @@
      case SVGA_REG_PITCHLOCK:
      case SVGA_PALETTE_BASE ... SVGA_PALETTE_END:
          ret = 0;
-@@ -1051,6 +1152,12 @@
+@@ -1051,6 +1155,12 @@
  
      case SVGA_REG_SYNC:
          s->syncing = 1;
@@ -195,7 +198,7 @@
          vmsvga_fifo_run(s); /* Or should we just wait for update_display? */
          break;
  
-@@ -1087,6 +1194,15 @@
+@@ -1087,6 +1197,17 @@
  #endif
          break;
  
@@ -205,13 +208,15 @@
 +    case 52:   /* SVGA_REG_DEV_CAP index */
 +    case 58:   /* SVGA_REG_BLANK_SCREEN_TARGETS */
 +    case 61 ... 64:   /* SVGA_REG_GUEST_DRIVER_ID, VERSION1-3 */
-+        if (s->vlkn) vlkn_svga_reg_write(s->vlkn, s->index, value);
++        if (vlkn_svga_reg_write(s->vlkn, s->index, value, s->vlkn_threaded)) {
++            qemu_event_set(&s->vlkn_kick);
++        }
 +        break;
 +#endif
      case SVGA_REG_DEPTH:
      case SVGA_REG_MEM_REGS:
      case SVGA_REG_NUM_DISPLAYS:
-@@ -1135,10 +1251,35 @@
+@@ -1135,10 +1256,35 @@
      }
  }
  
@@ -247,7 +252,7 @@
      if (!s->enable || !s->config) {
          /* in standard vga mode */
          s->vga.hw_ops->gfx_update(&s->vga);
-@@ -1161,6 +1302,12 @@
+@@ -1161,6 +1307,12 @@
      struct pci_vmsvga_state_s *pci = VMWARE_SVGA(dev);
      struct vmsvga_state_s *s = &pci->chip;
  
@@ -260,7 +265,7 @@
      s->index = 0;
      s->enable = 0;
      s->config = 0;
-@@ -1256,6 +1403,11 @@
+@@ -1256,6 +1408,11 @@
      s->vga.con = graphic_console_init(dev, 0, &vmsvga_ops, s);
  
      s->fifo_size = SVGA_FIFO_SIZE;
@@ -272,7 +277,7 @@
      memory_region_init_ram(&s->fifo_ram, NULL, "vmsvga.fifo", s->fifo_size,
                             &error_fatal);
      s->fifo_ptr = memory_region_get_ram_ptr(&s->fifo_ram);
-@@ -1274,6 +1426,10 @@
+@@ -1274,6 +1431,10 @@
      case SVGA_IO_MUL * SVGA_INDEX_PORT: return vmsvga_index_read(s, addr);
      case SVGA_IO_MUL * SVGA_VALUE_PORT: return vmsvga_value_read(s, addr);
      case SVGA_IO_MUL * SVGA_BIOS_PORT: return vmsvga_bios_read(s, addr);
@@ -283,7 +288,7 @@
      default: return -1u;
      }
  }
-@@ -1293,6 +1449,11 @@
+@@ -1293,6 +1454,11 @@
      case SVGA_IO_MUL * SVGA_BIOS_PORT:
          vmsvga_bios_write(s, addr, data);
          break;
@@ -295,7 +300,7 @@
      }
  }
  
-@@ -1326,13 +1487,60 @@
+@@ -1326,13 +1492,60 @@
      vmsvga_init(DEVICE(dev), &s->chip,
                  pci_address_space(dev), pci_address_space_io(dev));
  
@@ -356,7 +361,7 @@
      DEFINE_PROP_UINT32("vgamem_mb", struct pci_vmsvga_state_s,
                         chip.vga.vram_size_mb, 16),
      DEFINE_PROP_BOOL("global-vmstate", struct pci_vmsvga_state_s,
-@@ -1345,6 +1553,7 @@
+@@ -1345,6 +1558,7 @@
      PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
  
      k->realize = pci_vmsvga_realize;

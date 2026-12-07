@@ -19,7 +19,11 @@ void vlkn_svga_reset(VlknSvga *renderer);
 void vlkn_svga_set_async_fences(VlknSvga *renderer, bool enabled);
 uint32_t vlkn_svga_irq_status(VlknSvga *renderer);
 void vlkn_svga_irq_ack(VlknSvga *renderer, uint32_t flags);
-void vlkn_svga_reg_write(VlknSvga *renderer, uint32_t reg, uint32_t value);
+/* Returns true when the write queued work for the FIFO worker. */
+bool vlkn_svga_reg_write(VlknSvga *renderer, uint32_t reg, uint32_t value, bool threaded);
+bool vlkn_svga_command_buffers_pending(VlknSvga *renderer);
+/* Process one submission and return whether the worker should run again. */
+bool vlkn_svga_process_command_buffer(VlknSvga *renderer);
 /* Report presents whose GPU copy into VRAM has finished to the display, without
  * blocking; call on display refresh. */
 void vlkn_svga_deliver_presents(VlknSvga *renderer);
