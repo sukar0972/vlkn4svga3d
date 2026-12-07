@@ -245,6 +245,19 @@ def main():
             assert machine.wait_read(0xf000000c, dwords(end)) == dwords(end)
             assert machine.wait_read(0xf0000018, dwords(77)) == dwords(77)
             assert machine.read(0xe0000000, 16 * 16 * 4) == dwords(0xff2468ac) * 256
+            # Like vmwgfx, acknowledge a stale goal IRQ before unmasking it.
+            # The fence can complete during that acknowledge/unmask sequence.
+            machine.reg(33, 0)
+            machine.write(0xf0000484, dwords(77))
+            machine.qt('outl 0xc008 0xffffffff')
+            machine.reg(33, 4)
+            assert int(machine.qt('inl 0xc008'), 0) & 4, 'completed goal lost while unmasking'
+            machine.reg(33, 0)
+            machine.write(0xf0000484, dwords(78))
+            machine.qt('outl 0xc008 0xffffffff')
+            machine.reg(33, 4)
+            assert not int(machine.qt('inl 0xc008'), 0) & 4, 'future goal signalled early'
+            machine.reg(33, 0)
             # Read back through a GMR backed by actual QEMU guest RAM.
             wire = dwords(41, 3, 1, 42, 3, 0, 0, 1, 0x200)
             wire += packet(1044, 3, 0, 64, 1, 0, 0, 2, 0, 0, 0, 16, 16, 1, 0, 0, 0)

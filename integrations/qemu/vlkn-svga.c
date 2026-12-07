@@ -22,6 +22,7 @@
 #include <vmsvga/svga3d_caps.h>
 
 #define VLKN_SVGA_MAX_PENDING_FENCES 64
+#define VLKN_SVGA_FENCE_IRQS (SVGA_IRQFLAG_ANY_FENCE | SVGA_IRQFLAG_FENCE_GOAL)
 
 /* Guest-backed object registers and capability (VMware svga_reg.h). */
 #define VLKN_CAP_GBOBJECTS                 0x08000000u
@@ -73,12 +74,13 @@ struct VlknSvga {
     bool async_fences;
     uint32_t *fifo;
     uint32_t irq_mask, irq_status;
+    uint32_t completed_fence;
+    bool has_completed_fence;
     struct { int fd; uint32_t value; } fences[VLKN_SVGA_MAX_PENDING_FENCES];
     unsigned fence_head, fence_count;
     int watched_fd;
-    /* While the guest has fence interrupts unmasked, someone is waiting:
-     * re-raise ANY_FENCE periodically so a missed wakeup costs at most one
-     * period. vmwgfx treats the interrupt as "re-read FIFO_FENCE". */
+    /* vmwgfx re-reads FIFO_FENCE when a fence interrupt arrives. Re-arm
+     * interrupts while an enabled waiter can use the completed value. */
     QEMUTimer *fence_rearm;
     /* Guest-backed objects (vlkn-dx=on): the guest reads 3D caps through
      * SVGA_REG_DEV_CAP and scans out through screen targets. */
@@ -156,18 +158,26 @@ static void raise_irq(VlknSvga *s, uint32_t flags)
     update_irq(s);
 }
 
+static uint32_t reached_goal_irq(const VlknSvga *s)
+{
+    /* Wrap-safe comparison. Use the device's value rather than trusting
+     * guest-writable FIFO_FENCE when re-arming an interrupt. */
+    if (s->fifo && s->has_completed_fence &&
+        (int32_t)(s->completed_fence - ldl_le_p(&s->fifo[SVGA_FIFO_FENCE_GOAL])) >= 0) {
+        return SVGA_IRQFLAG_FENCE_GOAL;
+    }
+    return 0;
+}
+
 static void signal_fence(VlknSvga *s, uint32_t value)
 {
-    uint32_t flags = SVGA_IRQFLAG_ANY_FENCE;
     if (s->fifo) {
+        s->completed_fence = value;
+        s->has_completed_fence = true;
         stl_le_p(&s->fifo[SVGA_FIFO_FENCE], value);
         smp_wmb();
-        /* IRQMASK implies goal interrupts. Fence values wrap, so compare
-         * signed differences; a coalesced value covers every goal below it. */
-        if ((int32_t)(value - ldl_le_p(&s->fifo[SVGA_FIFO_FENCE_GOAL])) >= 0)
-            flags |= SVGA_IRQFLAG_FENCE_GOAL;
     }
-    raise_irq(s, flags);
+    raise_irq(s, SVGA_IRQFLAG_ANY_FENCE | reached_goal_irq(s));
 }
 
 static void fence_ready(void *opaque);
@@ -175,8 +185,10 @@ static void fence_ready(void *opaque);
 static void fence_rearm(void *opaque)
 {
     VlknSvga *s = opaque;
-    if (!(s->irq_mask & SVGA_IRQFLAG_ANY_FENCE)) return;
-    raise_irq(s, SVGA_IRQFLAG_ANY_FENCE);
+    uint32_t mask = s->irq_mask & VLKN_SVGA_FENCE_IRQS;
+    if (!mask) return;
+    uint32_t flags = mask & (SVGA_IRQFLAG_ANY_FENCE | reached_goal_irq(s));
+    if (flags) raise_irq(s, flags);
     timer_mod(s->fence_rearm, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + VLKN_SVGA_FENCE_REARM_MS);
 }
 
@@ -301,10 +313,14 @@ void vlkn_svga_reg_write(VlknSvga *s, uint32_t reg, uint32_t value)
         return;
     }
     if (reg == SVGA_REG_IRQMASK) {
+        uint32_t newly_enabled = value & ~s->irq_mask;
         s->irq_mask = value;
+        /* A fence can retire before vmwgfx acknowledges stale status and
+         * enables its goal interrupt. Re-evaluate the goal on enable. */
+        s->irq_status |= newly_enabled & reached_goal_irq(s);
         update_irq(s);
         if (s->fence_rearm) {
-            if (value & SVGA_IRQFLAG_ANY_FENCE) {
+            if (value & VLKN_SVGA_FENCE_IRQS) {
                 if (!timer_pending(s->fence_rearm))
                     timer_mod(s->fence_rearm, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) +
                               VLKN_SVGA_FENCE_REARM_MS);
@@ -379,6 +395,7 @@ void vlkn_svga_reset(VlknSvga *s)
     discard_fences(s);
     if (s->fence_rearm) timer_del(s->fence_rearm);
     s->irq_mask = s->irq_status = 0;
+    s->has_completed_fence = false;
     update_irq(s);
     if (svga3_vlkn_device_reset(s->device) != SVGA3_VLKN_SUCCESS) {
         error_report("SVGA3D reset failed; restart QEMU to recreate the Vulkan device");
