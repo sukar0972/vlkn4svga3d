@@ -633,7 +633,7 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
     std::array<bool, 128> unsignedResources{};
     uint32_t comparisonSamplers = 0;
     uint32_t samplers = 0, temps = 0, immediateVectors = 0;
-    bool position = false, executable = false;
+    bool position = false, fragmentDepth = false, earlyDepth = false, executable = false;
     uint32_t geometryOutput = 0, geometryMaxVertices = 0, geometryEmits = 0;
     enum class Flow { If, Else, Loop };
     std::array<Flow, 16> flow{};
@@ -670,11 +670,13 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
         if (operand == 0x00004002 && available >= 5 + extra) return 5 + extra;
         return 0;
     };
-    auto destination = [&](const uint32_t *operand) {
+    auto destinationWords = [&](const uint32_t *operand, size_t available) -> size_t {
+        if (!available) return 0;
+        if (operand[0] == 0x0000c001 && fragmentDepth) return 1;
+        if (available < 2 || !(operand[0] & 0xf0u)) return 0;
         const uint32_t kind = operand[0] & ~0xf0u;
-        return (operand[0] & 0xf0u) &&
-               ((kind == 0x00100002 && operand[1] < temps) ||
-                (kind == 0x00102002 && operand[1] < 32 && (outputs & (1u << operand[1]))));
+        return ((kind == 0x00100002 && operand[1] < temps) ||
+                (kind == 0x00102002 && operand[1] < 32 && (outputs & (1u << operand[1])))) ? 2 : 0;
     };
     for (size_t i = 2; i < code[1];) {
         const uint32_t token = code[i];
@@ -777,8 +779,16 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             outputs |= 1u << ins[2];
         } else if (op == 104 && length == 2 && !temps && ins[1] && ins[1] <= 64) {
             temps = ins[1];
-        } else if ((op & ~(1u << 11)) == 106 && length == 1) {
-            // Refactoring is permitted without additional device features.
+        } else if (op == 101 && type == 2 && length == 2 && (ins[1] & ~1u) == 0x0000c000) {
+            if (fragmentDepth || earlyDepth) return false;
+            fragmentDepth = true;
+        } else if (opcode == 106 && length == 1) {
+            constexpr uint32_t refactoring = 1u << 11, forceEarlyDepth = 1u << 13;
+            if (op & ~(0x7ffu | refactoring | (type == 2 ? forceEarlyDepth : 0))) return false;
+            if (op & forceEarlyDepth) {
+                if (fragmentDepth) return false;
+                earlyDepth = true;
+            }
         } else if (op == 77) { // sincos, either result may be null
             if (length < 6) return false;
             size_t offset = 1;
@@ -787,18 +797,18 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
                 if (ins[offset] == 0x0000d000) {
                     ++offset;
                 } else {
-                    if (length - offset < 2 || !destination(ins + offset)) return false;
-                    offset += 2;
+                    const size_t consumed = destinationWords(ins + offset, length - offset);
+                    if (!consumed) return false;
+                    offset += consumed;
                 }
             }
             if (offset == length || sourceWords(ins + offset, length - offset) != length - offset)
                 return false;
-        } else if (type == 2 && (op == 11 || op == 12 || (op >= 122 && op <= 125))) {
-            if (length < 5 || !destination(ins + 1) || sourceWords(ins + 3, length - 3) != length - 3)
-                return false;
-        } else if (const size_t operands = dxAluSourceCount(op & ~(1u << 13))) {
-            if (length < 5 || !destination(ins + 1)) return false;
-            size_t offset = 3;
+        } else if (const size_t operands = dxAluSourceCount(op & ~(1u << 13)) +
+                    (type == 2 && (op == 11 || op == 12 || (op >= 122 && op <= 125)))) {
+            const size_t destinationSize = destinationWords(ins + 1, length - 1);
+            if (!destinationSize) return false;
+            size_t offset = 1 + destinationSize;
             for (size_t arg = 0; arg < operands; ++arg) {
                 const size_t consumed = sourceWords(ins + offset, length - offset);
                 if (!consumed) return false;

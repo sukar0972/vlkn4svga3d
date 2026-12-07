@@ -261,6 +261,24 @@ int main() {
           SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFFFF0000u);
+    const uint32_t psDepth[] = {
+        0x40, 20, 0x03000065, 0x001020f2, 0,
+        0x02000065, 0x0000c001, // dcl_output oDepth
+        0x04000036, 0x0000c001, 0x00004001, 0x3f600000, // oDepth = 0.875
+        0x08000036, 0x001020f2, 0, 0x00004002, 0, 0x3f800000, 0, 0x3f800000,
+        0x0100003e,
+    };
+    memcpy(page(ppnOf(60)) + 2200, psDepth, sizeof(psDepth));
+    const uint32_t drawFragmentDepth[] = {
+        1201, 12, 11, 2, sizeof(psDepth), 1203, 16, 4, 11, 18, 2200, 1150, 8, 11, 2,
+        1177, 12, SVGA3D_CLEAR_DEPTH, 6, 0x3f000000, // clear to 0.5
+        1152, 8, 3, 0,
+        1150, 8, 2, 2, 1202, 4, 11,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, drawFragmentDepth, sizeof(drawFragmentDepth), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0xFFFF0000u);
     const uint32_t passDepth[] = {
         1177, 12, SVGA3D_CLEAR_DEPTH, 6, 0x3f800000,
         1152, 8, 3, 0,
