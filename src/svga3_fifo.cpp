@@ -39,7 +39,10 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
     /* Optional FIFO tracing for rendering investigation. */
     // Tracing is configured when the process starts; avoid walking the
     // environment on every command/draw when tracing is disabled.
-    static const bool traceFifo = std::getenv("SVGA3_VLKN_TRACE_FIFO") != nullptr;
+    static const bool traceFifo = [] {
+        const char *mode = std::getenv("SVGA3_VLKN_TRACE_FIFO");
+        return mode && std::strcmp(mode, "dxbc") != 0;
+    }();
     if (traceFifo) {
         fprintf(stderr, "[fifo-trace] cmd=%u payloadSize=%zu\n", cmd, payloadSize);
     }

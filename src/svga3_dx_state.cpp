@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 VkBlendFactor svga3_blend_factor_to_vk(SVGA3dBlendOp);
@@ -76,6 +78,13 @@ Svga3VlknStatus defineRasterizer(DxContext &context, const uint8_t *payload, siz
     state.lineWidth = wire.lineWidth ? wire.lineWidth : 1.0f;
     raster.scissorEnabled = wire.scissor;
     raster.provokingVertexLast = wire.provokingLast;
+    static const bool traceShader = [] {
+        const char *mode = std::getenv("SVGA3_VLKN_TRACE_FIFO");
+        return mode && std::strcmp(mode, "dxbc") == 0;
+    }();
+    if (traceShader)
+        std::fprintf(stderr, "[DX rasterizer] id=%u ccw=%u cull=%u fill=%u\n",
+                     wire.id, wire.counterClockwise, wire.cull, wire.fill);
     return defineState(context.rasterizerStates, wire.id, raster);
 }
 

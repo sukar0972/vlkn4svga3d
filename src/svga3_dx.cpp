@@ -678,7 +678,7 @@ static size_t dxAluSourceCount(uint32_t opcode)
 // Check instruction framing, register bounds and structured control flow
 // before handing the supported DXBC subset to the compiler.
 static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t type,
-                                 bool drawParameters, DxGeometryInfo &geometry)
+                                 bool drawParameters, DxGeometryInfo &geometry, size_t &instructionOffset)
 {
     if (count < 2 || code[1] < 3 || code[1] > count || count > maxGuestShaderBytes / sizeof(uint32_t)) return false;
     const size_t codeWords = code[1];
@@ -760,6 +760,7 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
                 (kind == 0x00102002 && operand[1] < 32 && (outputs & (1u << operand[1])))) ? 2 : 0;
     };
     for (size_t i = 2; i < code[1];) {
+        instructionOffset = i;
         const uint32_t token = code[i];
         if (token == (53 | 3u << 11)) { // immediate constant buffer
             if (executable || immediateVectors || codeWords - i < 2) return false;
@@ -1006,18 +1007,22 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
         if (status != SVGA3_VLKN_SUCCESS) return status;
         if (words == shader->second.words) return SVGA3_VLKN_SUCCESS;
         DxGeometryInfo geometry;
-        if (!supportedGuestShader(words.data(), words.size(), shader->second.type,
-                                  dev->backend->shaderDrawParameters(), geometry)) {
-            static const bool trace = std::getenv("SVGA3_VLKN_TRACE_FIFO") != nullptr;
-            static std::atomic<uint32_t> reports{0};
-            if (trace && reports.fetch_add(1, std::memory_order_relaxed) < 16) {
-                std::fprintf(stderr, "[DXBC-rejected] type=%u words=%zu", shader->second.type, words.size());
-                for (size_t i = 0; i < std::min<size_t>(words.size(), 256); ++i)
-                    std::fprintf(stderr, " %08x", words[i]);
-                std::fputc('\n', stderr);
-            }
-            return SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER;
+        size_t instructionOffset = 0;
+        const bool supported = supportedGuestShader(words.data(), words.size(), shader->second.type,
+            dev->backend->shaderDrawParameters(), geometry, instructionOffset);
+        static const char *trace = std::getenv("SVGA3_VLKN_TRACE_FIFO");
+        static const bool traceAllShaders = trace && std::strcmp(trace, "dxbc") == 0;
+        static std::atomic<uint32_t> rejectionReports{0};
+        if (traceAllShaders || (trace && !supported && rejectionReports.fetch_add(1, std::memory_order_relaxed) < 16)) {
+            std::fprintf(stderr, "[DXBC-%s] cid=%u id=%u type=%u words=%zu offset=%zu",
+                         supported ? "accepted" : "rejected", bind[0], bind[1], shader->second.type,
+                         words.size(), supported ? 0 : instructionOffset);
+            const size_t first = !supported && instructionOffset >= 128 ? instructionOffset - 16 : 0;
+            for (size_t i = first; i < std::min(words.size(), first + 128); ++i)
+                std::fprintf(stderr, " %08x", words[i]);
+            std::fputc('\n', stderr);
         }
+        if (!supported) return SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER;
         status = compileDxShader(words.data(), words.size(), shader->second.type, shader->second.code);
         if (status == SVGA3_VLKN_SUCCESS) {
             shader->second.words = std::move(words);
