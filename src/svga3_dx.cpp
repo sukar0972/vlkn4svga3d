@@ -803,11 +803,11 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             !resources[ins[2]]) {
             resources[ins[2]] = uint8_t(resourceDim);
             unsignedResources[ins[2]] = ins[3] == 0x4444;
-        } else if ((op == 90 || (type == 2 && op == (90 | 1u << 11))) && type != 3 && length == 3 && ins[1] == 0x00106000 &&
+        } else if ((op == 90 || op == (90 | 1u << 11)) && type != 3 && length == 3 && ins[1] == 0x00106000 &&
                    ins[2] < 16 && !(samplers & (1u << ins[2]))) {
             samplers |= 1u << ins[2];
             if (op != 90) comparisonSamplers |= 1u << ins[2];
-        } else if ((op == 72 && type != 3) || ((op >= 69 && op <= 74) && type == 2)) {
+        } else if ((op >= 69 && op <= 72 && type != 3) || ((op == 73 || op == 74) && type == 2)) {
             if (length < 9) return false;
             const bool dest = (ins[1] == 0x001000f2 && ins[2] < temps) ||
                               (ins[1] == 0x001020f2 && ins[2] < 8 && (outputs & (1u << ins[2])));

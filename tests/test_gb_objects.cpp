@@ -772,6 +772,30 @@ int main() {
     }
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, extraSamplers.data(), extraSamplers.size() * sizeof(uint32_t),
           &badOffset) == SVGA3_VLKN_SUCCESS);
+    const uint32_t vsImplicitSample[] = {
+        0x10040, 37, 0x0300005f, 0x001010f2, 0,
+        0x04000067, 0x001020f2, 0, 1, 0x03000065, 0x001020f2, 1,
+        0x04001858, 0x00107000, 0, 0x5555, 0x0300005a, 0x00106000, 0,
+        0x05000036, 0x001020f2, 0, 0x00101e46, 0,
+        0x0c000045, 0x001020f2, 1, 0x00004002, 0x3f400000, 0x3f400000, 0, 0,
+        0x00107e46, 0, 0x00106000, 0, 0x0100003e,
+    };
+    const uint32_t psVertexSample[] = {
+        0x40, 14, 0x03001062, 0x001010f2, 1, 0x03000065, 0x001020f2, 0,
+        0x05000036, 0x001020f2, 0, 0x00101e46, 1, 0x0100003e,
+    };
+    memcpy(page(ppnOf(60)) + 2800, vsImplicitSample, sizeof(vsImplicitSample));
+    memcpy(page(ppnOf(60)) + 3000, psVertexSample, sizeof(psVertexSample));
+    const uint32_t drawVertexSample[] = {
+        1201, 12, 11, 1, sizeof(vsImplicitSample), 1203, 16, 4, 11, 18, 2800,
+        1201, 12, 12, 2, sizeof(psVertexSample), 1203, 16, 4, 12, 18, 3000,
+        1150, 8, 11, 1, 1150, 8, 12, 2, 1149, 12, 0, 1, 3, 1151, 12, 0, 1, 2,
+        1152, 8, 3, 0, 1150, 8, 1, 1, 1150, 8, 4, 2, 1202, 4, 11, 1202, 4, 12,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, drawVertexSample, sizeof(drawVertexSample), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0xFF0000FFu);
     const uint32_t destroySamplerAndView[] = {1200, 4, 2, 1186, 4, 3};
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, destroySamplerAndView, sizeof(destroySamplerAndView),
           &badOffset) == SVGA3_VLKN_SUCCESS);

@@ -4048,20 +4048,33 @@ namespace dxvk {
 
     if (sampledImageId) {
       switch (ins.op) {
-        // Simple image sample operation
+        // Mesa uses SAMPLE for vertex texture() as well as fragment texture().
+        // Vertex shaders have no implicit derivatives and select mip zero.
         case DxbcOpcode::Sample:
         case DxbcOpcode::SampleClampS: {
-          resultId = m_module.opImageSampleImplicitLod(
-            resultTypeId, sampledImageId, coord.id,
-            imageOperands);
+          if (m_programInfo.type() == DxbcProgramType::VertexShader) {
+            imageOperands.flags |= spv::ImageOperandsLodMask;
+            imageOperands.sLod = m_module.constf32(0.0f);
+            resultId = m_module.opImageSampleExplicitLod(
+              resultTypeId, sampledImageId, coord.id, imageOperands);
+          } else {
+            resultId = m_module.opImageSampleImplicitLod(
+              resultTypeId, sampledImageId, coord.id, imageOperands);
+          }
         } break;
 
-        // Depth-compare operation
+        // Mesa also emits implicit comparison sampling in vertex shaders.
         case DxbcOpcode::SampleC:
         case DxbcOpcode::SampleCClampS: {
-          resultId = m_module.opImageSampleDrefImplicitLod(
-            resultTypeId, sampledImageId, coord.id,
-            referenceValue.id, imageOperands);
+          if (m_programInfo.type() == DxbcProgramType::VertexShader) {
+            imageOperands.flags |= spv::ImageOperandsLodMask;
+            imageOperands.sLod = m_module.constf32(0.0f);
+            resultId = m_module.opImageSampleDrefExplicitLod(
+              resultTypeId, sampledImageId, coord.id, referenceValue.id, imageOperands);
+          } else {
+            resultId = m_module.opImageSampleDrefImplicitLod(
+              resultTypeId, sampledImageId, coord.id, referenceValue.id, imageOperands);
+          }
         } break;
 
         // Depth-compare operation on mip level zero
