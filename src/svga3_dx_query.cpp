@@ -7,17 +7,38 @@
 namespace svga3_vlkn {
 namespace {
 
-constexpr uint32_t occlusion = 0, timestamp = 1, timestampDisjoint = 2, pipelineStats = 3, occlusionPredicate = 4, occlusion64 = 7;
+enum QueryType : uint32_t {
+    occlusion = 0, timestamp = 1, timestampDisjoint = 2, pipelineStats = 3,
+    occlusionPredicate = 4, streamOutputStats = 5, streamOverflow = 6,
+    occlusion64 = 7, streamZeroStats = 8, streamZeroOverflow = 12,
+};
 constexpr uint32_t nanosecondsPerSecond = 1'000'000'000;
+
+bool isStreamStats(uint32_t type)
+{
+    return type == streamOutputStats || type == streamZeroStats;
+}
+
+bool isStreamOverflow(uint32_t type)
+{
+    return type == streamOverflow || type == streamZeroOverflow;
+}
 
 bool drawsContribute(const DxQuery &query)
 {
-    return query.active && query.type != timestamp && query.type != timestampDisjoint;
+    return query.active && (query.type == occlusion || query.type == occlusion64 ||
+                            query.type == occlusionPredicate || query.type == pipelineStats);
+}
+
+bool predicateResult(const DxQuery &query)
+{
+    return isStreamOverflow(query.type) ? query.streamPrimitivesNeeded > query.value : query.value != 0;
 }
 
 size_t resultSize(uint32_t type)
 {
     if (type == pipelineStats) return 4 + 11 * sizeof(uint64_t);
+    if (isStreamStats(type)) return 20;
     if (type == timestampDisjoint) return 16;
     if (type == occlusion64 || type == timestamp) return 12;
     return 8;
@@ -45,9 +66,11 @@ Svga3VlknStatus writeResult(::Svga3VlknDevice *dev, const DxQuery &query)
     }
     const uint32_t result[] = {
         SVGA3D_QUERYSTATE_SUCCEEDED,
-        query.type == occlusionPredicate ? uint32_t(query.value != 0) : uint32_t(query.value),
+        query.type == occlusionPredicate || isStreamOverflow(query.type) ?
+            uint32_t(predicateResult(query)) : uint32_t(query.value),
         uint32_t(query.value >> 32),
-        0, // disjoint flag; Vulkan timestampPeriod is constant for the selected device
+        uint32_t(query.streamPrimitivesNeeded),
+        uint32_t(query.streamPrimitivesNeeded >> 32),
     };
     return dev->guestMem->writeGuest(ptr, result, resultSize(query.type));
 }
@@ -188,7 +211,16 @@ bool svga3_dx_should_render(const DxContext &context)
 {
     const auto query = context.queries.find(context.predicate);
     return query == context.queries.end() || !query->second.finished ||
-           (query->second.value != 0) != context.predicateValue;
+           predicateResult(query->second) != context.predicateValue;
+}
+
+void svga3_dx_accumulate_stream_output(DxContext &context, uint64_t written, uint64_t needed)
+{
+    for (auto &[id, query] : context.queries) {
+        if (!query.active || (!isStreamStats(query.type) && !isStreamOverflow(query.type))) continue;
+        query.value += std::min(UINT64_MAX - query.value, written);
+        query.streamPrimitivesNeeded += std::min(UINT64_MAX - query.streamPrimitivesNeeded, needed);
+    }
 }
 
 Svga3VlknStatus svga3_dx_prepare_query_draw(::Svga3VlknDevice *dev, DxContext &context,
@@ -221,7 +253,10 @@ Svga3VlknStatus svga3_dx_query_command(::Svga3VlknDevice *dev, DxContext &contex
         const uint32_t type = fields[1];
         if (id == SVGA3D_INVALID_ID || fields[2] & ~1u) return SVGA3_VLKN_ERROR_INVALID_PARAM;
         if (type != occlusion && type != occlusionPredicate && type != occlusion64 &&
-            type != timestamp && type != timestampDisjoint && type != pipelineStats)
+            type != timestamp && type != timestampDisjoint && type != pipelineStats &&
+            !isStreamStats(type) && !isStreamOverflow(type))
+            return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+        if ((isStreamStats(type) || isStreamOverflow(type)) && !dev->backend->hasTransformFeedback())
             return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
         if (type == pipelineStats && !dev->backend->features().pipelineStatisticsQuery)
             return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
@@ -273,7 +308,8 @@ Svga3VlknStatus svga3_dx_query_command(::Svga3VlknDevice *dev, DxContext &contex
         return SVGA3_VLKN_SUCCESS;
     case SVGA_3D_CMD_DX_BEGIN_QUERY: {
         if (query.active) return SVGA3_VLKN_ERROR_INVALID_PARAM;
-        if (query.type != timestamp && query.type != timestampDisjoint) {
+        if (query.type == occlusion || query.type == occlusionPredicate ||
+            query.type == occlusion64 || query.type == pipelineStats) {
             if (query.type != pipelineStats && query.type != occlusionPredicate &&
                 !dev->backend->features().occlusionQueryPrecise)
                 return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
@@ -285,6 +321,7 @@ Svga3VlknStatus svga3_dx_query_command(::Svga3VlknDevice *dev, DxContext &contex
         query.active = true;
         query.finished = false;
         query.value = 0;
+        query.streamPrimitivesNeeded = 0;
         query.pipelineCounts.fill(0);
         return SVGA3_VLKN_SUCCESS;
     }
@@ -295,7 +332,7 @@ Svga3VlknStatus svga3_dx_query_command(::Svga3VlknDevice *dev, DxContext &contex
             if (status != SVGA3_VLKN_SUCCESS) return status;
         } else if (query.type == timestampDisjoint) {
             query.value = nanosecondsPerSecond;
-        } else {
+        } else if (drawsContribute(query)) {
             const auto status = collect(dev, context);
             if (status != SVGA3_VLKN_SUCCESS) return status;
         }
@@ -306,7 +343,7 @@ Svga3VlknStatus svga3_dx_query_command(::Svga3VlknDevice *dev, DxContext &contex
     case SVGA_3D_CMD_DX_READBACK_QUERY:
         return query.finished ? writeResult(dev, query) : SVGA3_VLKN_ERROR_INVALID_PARAM;
     case SVGA_3D_CMD_DX_SET_PREDICATION:
-        if (query.type != occlusionPredicate || !query.finished || fields[1] > 1)
+        if ((query.type != occlusionPredicate && !isStreamOverflow(query.type)) || !query.finished || fields[1] > 1)
             return SVGA3_VLKN_ERROR_INVALID_PARAM;
         context.predicate = id;
         context.predicateValue = fields[1] != 0;

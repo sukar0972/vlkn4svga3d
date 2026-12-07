@@ -160,7 +160,7 @@ struct DxBlendState {
 struct DxQuery {
     uint32_t type;
     uint32_t mobid = SVGA3D_INVALID_ID, offset = 0;
-    uint64_t value = 0;
+    uint64_t value = 0, streamPrimitivesNeeded = 0;
     bool active = false, finished = false;
     std::array<uint64_t, 11> pipelineCounts{};
 };
@@ -230,6 +230,7 @@ Svga3VlknStatus svga3_dx_render_state(DxContext &context, uint32_t cmd,
                                      const uint8_t *payload, size_t size);
 Svga3VlknStatus svga3_dx_query_command(::Svga3VlknDevice *dev, DxContext &context,
                                       uint32_t cmd, const uint8_t *payload, size_t size);
+void svga3_dx_accumulate_stream_output(DxContext &context, uint64_t written, uint64_t needed);
 Svga3VlknStatus svga3_dx_prepare_query_draw(::Svga3VlknDevice *dev, DxContext &context, std::array<VkQueryPool, 2> &pools);
 bool svga3_dx_should_render(const DxContext &context);
 void svga3_dx_release_queries(::Svga3VlknDevice *dev, DxContext &context);

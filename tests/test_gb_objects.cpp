@@ -346,16 +346,27 @@ int main() {
         CHECK(svga3_vlkn_command_buffer_execute(d, 4, define.data(), sizeof(define), &badOffset) ==
               SVGA3_VLKN_SUCCESS);
         const uint32_t capture[] = {
+            1165, 12, 8, 5, 0, 1165, 12, 9, 6, 1, 1213, 8, 4, 18,
+            1168, 8, 8, 2300, 1168, 8, 9, 2320,
+            1169, 4, 8, 1169, 4, 9,
             1206, 4, 1, 1173, 16, 0, 25, 16, 112,
             1152, 8, 3, 0, 1173, 4, 0,
             1173, 16, 0, 25, UINT32_MAX, 112,
-            1152, 8, 3, 0, 1173, 4, 0, 1205, 4, 1,
+            1152, 8, 3, 0, 1152, 8, 3, 0,
+            1170, 4, 8, 1170, 4, 9, 1166, 4, 8, 1166, 4, 9,
+            1173, 4, 0, 1205, 4, 1,
             1176, 20, 5, 0x3f800000, 0, 0, 0x3f800000,
             1158, 16, 0, 25, 16, 16, 1156, 4, 0,
             1158, 16, 0, 19, 16, 0,
         };
         CHECK(svga3_vlkn_command_buffer_execute(d, 4, capture, sizeof(capture), &badOffset) ==
               SVGA3_VLKN_SUCCESS);
+        uint32_t statistics[5]{}, overflow[2]{};
+        memcpy(statistics, page(ppnOf(60)) + 2300, sizeof(statistics));
+        memcpy(overflow, page(ppnOf(60)) + 2320, sizeof(overflow));
+        CHECK(statistics[0] == SVGA3D_QUERYSTATE_SUCCEEDED &&
+              statistics[1] == 2 && statistics[2] == 0 && statistics[3] == 3 && statistics[4] == 0);
+        CHECK(overflow[0] == SVGA3D_QUERYSTATE_SUCCEEDED && overflow[1] == 1);
         std::array<float, 32> captured{};
         CHECK(svga3_vlkn_surface_dma_download(d, 25, 0, nullptr, captured.data(), 128) == SVGA3_VLKN_SUCCESS);
         for (size_t i = 0; i < captured.size(); ++i)
