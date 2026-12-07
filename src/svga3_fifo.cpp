@@ -32,7 +32,7 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                                   uint32_t cmd,
                                   const uint8_t *payload,
                                   size_t payloadSize,
-                                  size_t *bytesRead, uint32_t dxContext)
+                                  size_t *bytesRead, uint32_t dxContext, bool deferPresent)
 {
     *bytesRead = 0;
 
@@ -958,7 +958,7 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                     *bytesRead = payloadSize;
                     return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
                 }
-                return svga3_gb_dispatch(dev, cmd, payload, payloadSize, bytesRead);
+                return svga3_gb_dispatch(dev, cmd, payload, payloadSize, bytesRead, deferPresent);
             }
             if (cmd >= SVGA_3D_CMD_DX_BASE && cmd < SVGA_3D_CMD_DX_MAX) {
                 return svga3_dx_dispatch(dev, cmd, payload, payloadSize, bytesRead, dxContext);
@@ -1035,7 +1035,7 @@ static Svga3VlknStatus executeCommands(Svga3VlknDevice *dev, const void *command
             st = SVGA3_VLKN_SUCCESS;
         } else {
             try {
-                st = svga3_vlkn::processFifoPacket(dev, cmd, ptr + headerBytes, payloadSize, &packetRead, dxContext);
+                st = svga3_vlkn::processFifoPacket(dev, cmd, ptr + headerBytes, payloadSize, &packetRead, dxContext, strict);
             } catch (const std::bad_alloc &) {
                 st = SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
             }

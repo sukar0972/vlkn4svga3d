@@ -325,7 +325,7 @@ public:
                                     bool deferCompletion = false);
 
     Svga3VlknStatus presentScanoutImage(VlknSurface &surface, const FramebufferInfo &framebuffer,
-                                        const SVGA3dCopyRect &rect);
+                                        const SVGA3dCopyRect &rect, bool deferSubmit);
     Svga3VlknStatus blitSurfaceToScreen(const SVGA3dSurfaceImageId &srcImage,
                                         const SVGASignedRect &srcRect,
                                         uint32_t destScreenId,

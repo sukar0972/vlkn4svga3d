@@ -2780,7 +2780,7 @@ Svga3VlknStatus VlknSurfaceManager::surfaceDMA(const SVGA3dGuestImage &guest,
 }
 
 Svga3VlknStatus VlknSurfaceManager::presentScanoutImage(VlknSurface &surface, const FramebufferInfo &fb,
-                                                                const SVGA3dCopyRect &rect)
+                                                          const SVGA3dCopyRect &rect, bool deferSubmit)
 {
     const VkCommandBuffer cb = m_backend->getActiveCommandBuffer();
     if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
@@ -2792,9 +2792,12 @@ Svga3VlknStatus VlknSurfaceManager::presentScanoutImage(VlknSurface &surface, co
     barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
     m_backend->dispatch().vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
         VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
-    const auto status = m_backend->submitCommandBuffer();
-    if (status == SVGA3_VLKN_SUCCESS) notePendingPresent(fb, rect);
-    return status;
+    if (!deferSubmit) {
+        const auto status = m_backend->submitCommandBuffer();
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
+    notePendingPresent(fb, rect);
+    return SVGA3_VLKN_SUCCESS;
 }
 
 void VlknSurfaceManager::notePendingPresent(const FramebufferInfo &fb, const SVGA3dCopyRect &r) {

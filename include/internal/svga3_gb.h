@@ -114,7 +114,7 @@ namespace svga3_vlkn {
 /* Returns SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND for commands it does not own. */
 Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
                                 const uint8_t *payload, size_t payloadSize,
-                                size_t *bytesRead);
+                                size_t *bytesRead, bool deferPresent = false);
 /* Defines a guest-backed shader in a context before SET_SHADER uses it. */
 Svga3VlknStatus svga3_gb_prepare_shader(::Svga3VlknDevice *dev, uint32_t cid,
                                       uint32_t type, uint32_t shid);

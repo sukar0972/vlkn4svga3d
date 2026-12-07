@@ -74,7 +74,7 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                                   uint32_t cmd,
                                   const uint8_t *payload,
                                   size_t payloadSize,
-                                  size_t *bytesRead, uint32_t dxContext = SVGA3D_INVALID_ID);
+                                  size_t *bytesRead, uint32_t dxContext = SVGA3D_INVALID_ID, bool deferPresent = false);
 
 /* Present rendered client window surfaces to framebuffer */
 Svga3VlknStatus svga3_vlkn_present_client_surfaces(Svga3VlknDevice *dev, const char *reason);

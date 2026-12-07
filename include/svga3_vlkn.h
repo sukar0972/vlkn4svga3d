@@ -216,7 +216,8 @@ Svga3VlknStatus  svga3_vlkn_fifo_execute(Svga3VlknDevice *dev,
 
 /* Execute a guest-backed command buffer. Pass SVGA3D_INVALID_ID for a
  * context-free buffer. The offset identifies the first rejected packet on
- * error, or the end of the command buffer on success. */
+ * error, or the end of the command buffer on success. Submit queued GPU
+ * work before returning command-buffer completion to the guest. */
 Svga3VlknStatus svga3_vlkn_command_buffer_execute(Svga3VlknDevice *dev, uint32_t dxContext,
                                                   const void *commands, size_t bytes, size_t *errorOffset);
 

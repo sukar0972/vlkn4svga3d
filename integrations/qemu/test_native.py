@@ -219,7 +219,12 @@ def test_command_buffers(binary, directory):
             wire += packet(1126, 0, sid, 0, 0)
             wire += packet(1127, 0, 0, 0, width, height)
             wire += dwords(30, 100 + sid)
-            start = machine.submit(wire, start)
+            if sid == 2:
+                assert submit(dwords(1, 1, 0), queue=0x3f) == (1, 0)
+                assert submit(wire) == (1, 0)
+                assert submit(dwords(1, 0, 0), queue=0x3f) == (1, 0)
+            else:
+                start = machine.submit(wire, start)
             assert machine.wait_read(0xf0000018, dwords(100 + sid)) == dwords(100 + sid)
             if sid == 1:
                 pixel ^= 0x00ffffff
@@ -229,11 +234,11 @@ def test_command_buffers(binary, directory):
                 assert machine.wait_read(0xf0000018, dwords(110)) == dwords(110)
             screenshot = directory / 'screen.ppm'
             machine.command('screendump', {'filename': str(screenshot)})
-            header = f'P6\n{width} {height}\n255\n'.encode()
+            ppm_header = f'P6\n{width} {height}\n255\n'.encode()
             rgb = (pixel & 0xffffff).to_bytes(3, 'big')
             raw = screenshot.read_bytes()
-            assert raw.startswith(header)
-            data = raw[len(header):]
+            assert raw.startswith(ppm_header)
+            data = raw[len(ppm_header):]
             stride = len(data) // height
             assert stride in (width * 3, (width * 3 + 3) & ~3) and len(data) == height * stride
             for row in range(height):

@@ -273,7 +273,7 @@ void forgetShaderEverywhere(::Svga3VlknDevice *dev, uint32_t shid, uint32_t type
     }
 }
 
-Svga3VlknStatus updateScreenTarget(::Svga3VlknDevice *dev, const Svga3GbUpdateScreenTarget &cmd) {
+Svga3VlknStatus updateScreenTarget(::Svga3VlknDevice *dev, const Svga3GbUpdateScreenTarget &cmd, bool deferPresent) {
     auto it = dev->screenTargets.find(cmd.stid);
     if (it == dev->screenTargets.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
     const GbScreenTarget &t = it->second;
@@ -311,7 +311,7 @@ Svga3VlknStatus updateScreenTarget(::Svga3VlknDevice *dev, const Svga3GbUpdateSc
         const auto &fb = dev->guestMem->getFramebuffer();
         const SVGA3dCopyRect region{uint32_t(x0), uint32_t(y0), uint32_t(x1 - x0), uint32_t(y1 - y0),
                                     uint32_t(x0), uint32_t(y0)};
-        return dev->surfaceMgr->presentScanoutImage(*surface, fb, region);
+        return dev->surfaceMgr->presentScanoutImage(*surface, fb, region, deferPresent);
     }
     return dev->surfaceMgr->blitSurfaceToScreen(image, rect, 0, rect, nullptr, 0, dev->guestMem.get());
 }
@@ -374,7 +374,7 @@ Svga3VlknStatus svga3_gb_prepare_shader(::Svga3VlknDevice *dev, uint32_t cid, ui
 }
 
 Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const uint8_t *payload,
-                                size_t payloadSize, size_t *bytesRead) {
+                                size_t payloadSize, size_t *bytesRead, bool deferPresent) {
     if (!svga3_gb_is_command(cmd)) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
     if (!dev || !bytesRead || (!payload && payloadSize) || !dev->guestMem || !dev->surfaceMgr || !dev->contextMgr)
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
@@ -733,7 +733,7 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
     }
     case SVGA_3D_CMD_UPDATE_GB_SCREENTARGET: {
         READ(Svga3GbUpdateScreenTarget, c);
-        return updateScreenTarget(dev, c);
+        return updateScreenTarget(dev, c, deferPresent);
     }
     default:
         /* Recognised but unused by VGPU9 guests (GART, screen DMA, MOB fences). */
