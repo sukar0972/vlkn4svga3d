@@ -68,6 +68,14 @@ int main() {
     Svga3GbDefineMob mob32{3, SVGA3D_MOBFMT_PT_1, uint32_t(ppnOf(3)), 4 * 4096};
     CHECK(packet(d, 1093, mob32) == SVGA3_VLKN_SUCCESS);
 
+    const auto pageBoundary = svga3_vlkn::GuestMemoryManager::mobPtr(3, 4096 - sizeof(marker));
+    const uint32_t boundaryWrite[] = {marker, marker + 1};
+    CHECK(d->guestMem->writeGuest(pageBoundary, boundaryWrite, sizeof(boundaryWrite)) == SVGA3_VLKN_SUCCESS);
+    uint32_t boundaryRead[2]{};
+    CHECK(d->guestMem->readGuest(pageBoundary, boundaryRead, sizeof(boundaryRead)) == SVGA3_VLKN_SUCCESS);
+    CHECK(boundaryRead[0] == marker && boundaryRead[1] == marker + 1);
+    CHECK(memcmp(page(ppnOf(51)), &boundaryWrite[1], sizeof(marker)) == 0);
+
     /* GB surface: 32x32 A8R8G8B8 with two mips, backed by MOB 3. */
     Svga3GbDefineSurface surf{10, 0, SVGA3D_A8R8G8B8, 2, 0, 0, {32, 32, 1}};
     CHECK(packet(d, 1097, surf) == SVGA3_VLKN_SUCCESS);

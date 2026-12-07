@@ -148,6 +148,19 @@ static bool guest_write(void *opaque, uint64_t gpa, const void *src, size_t size
     return guest_transfer(opaque, gpa, (void *)src, size, true);
 }
 
+static void *guest_map_readonly(void *opaque, uint64_t gpa, size_t size, bool write)
+{
+    VlknSvga *s = opaque;
+    if (write || !size || gpa > UINT64_MAX - (size - 1)) return NULL;
+    RCU_READ_LOCK_GUARD();
+    hwaddr offset, length = size;
+    MemoryRegion *mr = address_space_translate(pci_get_address_space(s->pci),
+        gpa, &offset, &length, false, MEMTXATTRS_UNSPECIFIED);
+    if (length < size || !memory_region_is_ram(mr)) return NULL;
+    /* The caller holds the BQL until the copy finishes. */
+    return (uint8_t *)memory_region_get_ram_ptr(mr) + offset;
+}
+
 static void display_update(void *opaque, int32_t x, int32_t y,
                            int32_t width, int32_t height)
 {
@@ -156,6 +169,16 @@ static void display_update(void *opaque, int32_t x, int32_t y,
         memory_region_set_dirty(s->vram, 0, memory_region_size(s->vram));
     }
     dpy_gfx_update(s->console, x, y, width, height);
+}
+
+static void set_guest_adapter(VlknSvga *s)
+{
+    const Svga3HostAdapter adapter = {
+        .opaque = s, .guestRamRead = guest_read, .guestRamWrite = guest_write,
+        .guestRamMap = s->guest_backed ? guest_map_readonly : NULL,
+        .displayUpdate = display_update,
+    };
+    svga3_vlkn_device_set_host_adapter(s->device, &adapter);
 }
 
 static void update_irq(VlknSvga *s)
@@ -366,11 +389,7 @@ VlknSvga *vlkn_svga_new(PCIDevice *pci, QemuConsole *console,
         g_free(s);
         return NULL;
     }
-    Svga3HostAdapter adapter = {
-        .opaque = s, .guestRamRead = guest_read, .guestRamWrite = guest_write,
-        .displayUpdate = display_update,
-    };
-    svga3_vlkn_device_set_host_adapter(s->device, &adapter);
+    set_guest_adapter(s);
     error_setg(&s->migration_blocker,
                "SVGA3D Vulkan state cannot be migrated or snapshotted");
     if (migrate_add_blocker(&s->migration_blocker, errp) < 0) {
@@ -483,6 +502,7 @@ void vlkn_svga_set_guest_backed(VlknSvga *s, bool enabled)
 {
     if (!s) return;
     s->guest_backed = enabled;
+    set_guest_adapter(s);
     svga3_vlkn_device_set_guest_backed(s->device, enabled);
     uint32_t dx_contexts = 0;
     s->dx_capable = enabled && svga3_vlkn_query_cap(s->device, VLKN_DEVCAP_DXCONTEXT, &dx_contexts) && dx_contexts;
