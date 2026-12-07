@@ -413,6 +413,22 @@ int main() {
             CHECK(captured[i] == (i >= 4 && i < 28 ? triangle[(i - 4) % 12] : 0.0f));
         CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
         CHECK(host1[8 * 16 + 8] == 0xFFFF00FFu);
+        const uint32_t declaration[] = {0, 1, 15, 0};
+        memcpy(page(ppnOf(60)) + 2600, declaration, sizeof(declaration));
+        const uint32_t defineMobOutput[] = {1273, 32, 2, 1, 1, 16, 0, 0, 0, 0};
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, defineMobOutput, sizeof(defineMobOutput), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        const uint32_t invalidDeclaration[] = {1275, 16, 2, 18, 4092, sizeof(declaration)};
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, invalidDeclaration, sizeof(invalidDeclaration), &badOffset) ==
+              SVGA3_VLKN_ERROR_INVALID_PARAM);
+        const uint32_t captureMobOutput[] = {
+            1275, 16, 2, 18, 2600, sizeof(declaration), 1206, 4, 2,
+            1173, 16, 0, 25, 0, 48, 1152, 8, 3, 0, 1173, 4, 0, 1205, 4, 2,
+        };
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, captureMobOutput, sizeof(captureMobOutput), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        CHECK(svga3_vlkn_surface_dma_download(d, 25, 0, nullptr, captured.data(), 128) == SVGA3_VLKN_SUCCESS);
+        for (size_t i = 0; i < 12; ++i) CHECK(captured[i] == (i % 4 == 1 ? 0.0f : 1.0f));
         CHECK(packet(d, 1098, Svga3GbSid{25}) == SVGA3_VLKN_SUCCESS);
     }
 

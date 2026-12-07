@@ -851,8 +851,35 @@ static Svga3VlknStatus inputCommand(DxContext &context, uint32_t cmd, const uint
 
 static bool isStreamOutputCommand(uint32_t cmd)
 {
-    return cmd == SVGA_3D_CMD_DX_SET_SOTARGETS ||
+    return cmd == SVGA_3D_CMD_DX_SET_SOTARGETS || cmd == SVGA_3D_CMD_DX_DEFINE_STREAMOUTPUT_WITH_MOB ||
+           cmd == SVGA_3D_CMD_DX_BIND_STREAMOUTPUT ||
            (cmd >= SVGA_3D_CMD_DX_DEFINE_STREAMOUTPUT && cmd <= SVGA_3D_CMD_DX_SET_STREAMOUTPUT);
+}
+
+static Svga3VlknStatus parseStreamOutput(const VkPhysicalDeviceTransformFeedbackPropertiesEXT &limits,
+                                         const uint32_t *data, size_t count, DxStreamOutput &output)
+{
+    std::array<uint32_t, 4> offsets{};
+    uint32_t streamBytes = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const auto *entry = data + i * 4;
+        const uint32_t slot = entry[0], reg = entry[1], mask = entry[2], stream = entry[3];
+        if (slot >= output.strides.size() || slot >= limits.maxTransformFeedbackBuffers || reg >= 32 ||
+            !mask || mask > 15 || stream)
+            return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+        const uint32_t first = __builtin_ctz(mask), components = __builtin_popcount(mask);
+        const uint32_t bytes = components * sizeof(uint32_t);
+        if (mask != ((1u << components) - 1) << first || output.strides[slot] % 4 ||
+            output.strides[slot] > limits.maxTransformFeedbackBufferDataStride ||
+            offsets[slot] + bytes > output.strides[slot] ||
+            offsets[slot] + bytes > limits.maxTransformFeedbackBufferDataSize)
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        streamBytes += bytes;
+        output.entries.push_back({slot, reg, first, components, offsets[slot]});
+        offsets[slot] += bytes;
+    }
+    if (streamBytes > limits.maxTransformFeedbackStreamDataSize) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    return SVGA3_VLKN_SUCCESS;
 }
 
 static Svga3VlknStatus streamOutputCommand(::Svga3VlknDevice *dev, DxContext &context,
@@ -890,6 +917,48 @@ static Svga3VlknStatus streamOutputCommand(::Svga3VlknDevice *dev, DxContext &co
         context.streamTargets = targets;
         return SVGA3_VLKN_SUCCESS;
     }
+    if (cmd == SVGA_3D_CMD_DX_DEFINE_STREAMOUTPUT_WITH_MOB) {
+        uint32_t fields[8];
+        if (size != sizeof(fields)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        memcpy(fields, payload, size);
+        if (fields[0] == SVGA3D_INVALID_ID || !fields[1] || fields[1] > 128 || !fields[2] || fields[2] > maxBuffers)
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        if (fields[7] && fields[7] != UINT32_MAX) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+        if (context.streamOutputs.count(fields[0])) return SVGA3_VLKN_ERROR_ALREADY_EXISTS;
+        if (context.streamOutputs.size() >= 256) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+        DxStreamOutput output;
+        output.rasterize = fields[7] == 0;
+        output.mobEntryCount = fields[1];
+        std::copy_n(fields + 3, fields[2], output.strides.begin());
+        context.streamOutputs.emplace(fields[0], std::move(output));
+        return SVGA3_VLKN_SUCCESS;
+    }
+    if (cmd == SVGA_3D_CMD_DX_BIND_STREAMOUTPUT) {
+        uint32_t bind[4];
+        if (size != sizeof(bind)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        memcpy(bind, payload, size);
+        auto entry = context.streamOutputs.find(bind[0]);
+        if (entry == context.streamOutputs.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        auto &output = entry->second;
+        if (!output.mobEntryCount) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        if (bind[1] == SVGA3D_INVALID_ID) {
+            output.entries.clear();
+            return SVGA3_VLKN_SUCCESS;
+        }
+        const size_t words = size_t(output.mobEntryCount) * entryWords;
+        if (bind[2] % 4 || bind[3] < words * sizeof(uint32_t) ||
+            uint64_t(bind[2]) + bind[3] > dev->guestMem->mobSize(bind[1]))
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        std::vector<uint32_t> declarations(words);
+        auto status = dev->guestMem->readGuest(GuestMemoryManager::mobPtr(bind[1], bind[2]),
+                                              declarations.data(), words * sizeof(uint32_t));
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+        DxStreamOutput updated{output.strides, output.mobEntryCount, output.rasterize, {}};
+        status = parseStreamOutput(dev->backend->transformFeedbackProperties, declarations.data(),
+                                   output.mobEntryCount, updated);
+        if (status == SVGA3_VLKN_SUCCESS) output.entries = std::move(updated.entries);
+        return status;
+    }
     if (cmd != SVGA_3D_CMD_DX_DEFINE_STREAMOUTPUT) {
         if (size != 4) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
         uint32_t id;
@@ -913,29 +982,12 @@ static Svga3VlknStatus streamOutputCommand(::Svga3VlknDevice *dev, DxContext &co
     if (context.streamOutputs.count(fields[0])) return SVGA3_VLKN_ERROR_ALREADY_EXISTS;
     if (context.streamOutputs.size() >= 256) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
 
-    const auto &limits = dev->backend->transformFeedbackProperties;
     DxStreamOutput output;
     output.rasterize = fields.back() == 0;
     std::copy_n(fields.end() - maxBuffers - 1, maxBuffers, output.strides.begin());
-    std::array<uint32_t, maxBuffers> offsets{};
-    uint32_t streamBytes = 0;
-    for (size_t i = 0; i < fields[1]; ++i) {
-        const auto *entry = fields.data() + 2 + i * entryWords;
-        const uint32_t slot = entry[0], reg = entry[1], mask = entry[2], stream = entry[3];
-        if (slot >= maxBuffers || slot >= limits.maxTransformFeedbackBuffers || reg >= 32 ||
-            !mask || mask > 15 || stream)
-            return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
-        const uint32_t first = __builtin_ctz(mask), count = __builtin_popcount(mask), bytes = count * sizeof(uint32_t);
-        if (mask != ((1u << count) - 1) << first || output.strides[slot] % 4 ||
-            output.strides[slot] > limits.maxTransformFeedbackBufferDataStride ||
-            offsets[slot] + bytes > output.strides[slot] ||
-            offsets[slot] + bytes > limits.maxTransformFeedbackBufferDataSize)
-            return SVGA3_VLKN_ERROR_INVALID_PARAM;
-        streamBytes += bytes;
-        output.entries.push_back({slot, reg, first, count, offsets[slot]});
-        offsets[slot] += bytes;
-    }
-    if (streamBytes > limits.maxTransformFeedbackStreamDataSize) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    const auto status = parseStreamOutput(dev->backend->transformFeedbackProperties,
+                                          fields.data() + 2, fields[1], output);
+    if (status != SVGA3_VLKN_SUCCESS) return status;
     context.streamOutputs.emplace(fields[0], std::move(output));
     return SVGA3_VLKN_SUCCESS;
 }

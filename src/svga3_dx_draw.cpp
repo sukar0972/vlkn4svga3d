@@ -401,6 +401,7 @@ Svga3VlknStatus prepareCapture(::Svga3VlknDevice *dev, const DxContext &context,
                      [](const auto &target) { return target.sid != SVGA3D_INVALID_ID; }))
         return SVGA3_VLKN_SUCCESS;
     if (!dev->backend->hasTransformFeedback()) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+    if (output->second.entries.empty()) return SVGA3_VLKN_ERROR_NOT_FOUND;
 
     const uint32_t primitiveSize = context.topology == SVGA3D_PRIMITIVE_TRIANGLELIST ? 3 :
                                    context.topology == SVGA3D_PRIMITIVE_LINELIST ? 2 :
