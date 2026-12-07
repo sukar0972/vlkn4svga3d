@@ -444,9 +444,18 @@ Svga3VlknStatus createDescriptors(DrawObjects &objects, DescriptorState &descrip
         write.descriptorCount = 1;
         write.descriptorType = descriptors.layout[i].descriptorType;
         if (auto *sampler = descriptors.samplers[i]) {
-            if (!sampler->handle &&
-                vk.vkCreateSampler(device, &sampler->info, nullptr, &sampler->handle) != VK_SUCCESS)
-                return SVGA3_VLKN_ERROR_PIPELINE_CREATION;
+            if (!sampler->handle) {
+                auto info = sampler->info;
+                VkSamplerCustomBorderColorCreateInfoEXT border{};
+                if (info.borderColor == VK_BORDER_COLOR_FLOAT_CUSTOM_EXT) {
+                    border.sType = VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT;
+                    std::copy(sampler->border.begin(), sampler->border.end(), border.customBorderColor.float32);
+                    border.format = VK_FORMAT_UNDEFINED;
+                    info.pNext = &border;
+                }
+                if (vk.vkCreateSampler(device, &info, nullptr, &sampler->handle) != VK_SUCCESS)
+                    return SVGA3_VLKN_ERROR_PIPELINE_CREATION;
+            }
             descriptors.images[i].sampler = sampler->handle;
         }
         write.pBufferInfo = &descriptors.buffers[i];

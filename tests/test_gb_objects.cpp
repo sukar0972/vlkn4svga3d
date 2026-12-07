@@ -414,6 +414,22 @@ int main() {
           &badOffset) == SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF0000FFu);
+    if (d->backend->customBorderColors()) {
+        uint32_t borderShader[std::size(psSample)];
+        std::copy(std::begin(psSample), std::end(psSample), borderShader);
+        borderShader[18] = 0xbe800000; // sample outside the U coordinate range
+        memcpy(page(ppnOf(60)) + 2800, borderShader, sizeof(borderShader));
+        const uint32_t drawBorder[] = {
+            1201, 12, 11, 2, sizeof(borderShader), 1203, 16, 4, 11, 18, 2800, 1150, 8, 11, 2,
+            1185, 32, 3, 24, SVGA3D_A8R8G8B8, 3, 0, 0, 1, 1, 1149, 12, 0, 2, 3,
+            1199, 44, 2, 0, 0x00030304, 0, 0, 0x3f800000, 0, 0x3f800000, 0x3f800000, 0, 0,
+            1151, 12, 0, 2, 2, 1152, 8, 3, 0, 1200, 4, 2, 1186, 4, 3, 1202, 4, 11,
+        };
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, drawBorder, sizeof(drawBorder), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+        CHECK(host1[8 * 16 + 8] == 0xFFFF00FFu);
+    }
     const Svga3GbDefineSurfaceV2 arrayTexture{30, 0, SVGA3D_A8R8G8B8, 1, 0, 0, {2, 2, 1}, 2, 0};
     CHECK(packet(d, 1134, arrayTexture) == SVGA3_VLKN_SUCCESS);
     uint32_t arrayShader[std::size(psSample)];

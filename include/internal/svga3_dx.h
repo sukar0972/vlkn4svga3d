@@ -191,6 +191,7 @@ struct DxQuery {
 
 struct DxSampler {
     VkSamplerCreateInfo info{};
+    std::array<float, 4> border{};
     VkSampler handle{};
     uint64_t serial = 0;
 };

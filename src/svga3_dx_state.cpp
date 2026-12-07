@@ -77,7 +77,7 @@ Svga3VlknStatus defineRasterizer(DxContext &context, const uint8_t *payload, siz
     return defineState(context.rasterizerStates, wire.id, raster);
 }
 
-Svga3VlknStatus defineSampler(DxContext &context, const uint8_t *payload, size_t size)
+Svga3VlknStatus defineSampler(const VlknBackend &backend, DxContext &context, const uint8_t *payload, size_t size)
 {
     struct Wire {
         uint32_t id, filter;
@@ -126,9 +126,16 @@ Svga3VlknStatus defineSampler(DxContext &context, const uint8_t *payload, size_t
             sampler.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
         else if (wire.border == std::array<float, 4>{1, 1, 1, 1})
             sampler.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
-        else return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+        else if (backend.customBorderColors()) {
+            for (float value : wire.border) {
+                if (!std::isfinite(value)) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+            }
+            sampler.borderColor = VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
+        } else {
+            return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+        }
     }
-    return defineState(context.samplers, wire.id, DxSampler{sampler});
+    return defineState(context.samplers, wire.id, DxSampler{sampler, wire.border});
 }
 
 Svga3VlknStatus defineBlend(DxContext &context, const uint8_t *payload, size_t size)
@@ -183,7 +190,7 @@ Svga3VlknStatus svga3_dx_render_state(::Svga3VlknDevice *dev, DxContext &context
     memcpy(&id, payload, sizeof(id));
     switch (cmd) {
     case SVGA_3D_CMD_DX_DEFINE_SAMPLER:
-        return defineSampler(context, payload, size);
+        return defineSampler(*dev->backend, context, payload, size);
     case SVGA_3D_CMD_DX_DESTROY_SAMPLER: {
         if (size != sizeof(id)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
         const auto sampler = context.samplers.find(id);
