@@ -109,7 +109,8 @@ struct IndexState {
     uint32_t lastVertex = 0;
 };
 
-Svga3VlknStatus indexInput(::Svga3VlknDevice *dev, const DxContext &context, const DxDraw &draw, IndexState &index)
+Svga3VlknStatus indexInput(::Svga3VlknDevice *dev, const DxContext &context, const DxDraw &draw,
+                            bool restart, IndexState &index)
 {
     auto *surface = dev->surfaceMgr->getSurface(context.indexBuffer.sid);
     if (!surface || !surface->buffer() || surface->svgaFormat() != SVGA3D_BUFFER)
@@ -127,10 +128,12 @@ Svga3VlknStatus indexInput(::Svga3VlknDevice *dev, const DxContext &context, con
     const SVGA3dBox box{uint32_t(offset), 0, 0, bytes, 1, 1};
     const auto status = surface->dmaDownload(0, &box, data.data(), bytes, true);
     if (status != SVGA3_VLKN_SUCCESS) return status;
+    const uint32_t cutIndex = elementBytes == 2 ? UINT16_MAX : UINT32_MAX;
     uint32_t maxIndex = 0;
     for (uint32_t i = 0; i < draw.count; ++i) {
         uint32_t value = 0;
         memcpy(&value, data.data() + i * elementBytes, elementBytes);
+        if (restart && value == cutIndex) continue;
         const int64_t vertex = int64_t(value) + draw.baseVertex;
         if (vertex < 0 || vertex >= UINT32_MAX) return SVGA3_VLKN_ERROR_INVALID_PARAM;
         maxIndex = std::max(maxIndex, uint32_t(vertex));
@@ -439,7 +442,7 @@ Svga3VlknStatus prepareCapture(::Svga3VlknDevice *dev, const DxContext &context,
 }
 
 Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, const DxShaderCode &ps, const DxShaderCode *gs,
-                               const ColorAttachments &colors, VkPrimitiveTopology topology, const InputState &input,
+                               const ColorAttachments &colors, VkPrimitiveTopology topology, bool restart, const InputState &input,
                                const DepthAttachment &depth, const OutputState &output)
 {
     const auto &vk = objects.backend.dispatch();
@@ -537,6 +540,7 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
     VkPipelineInputAssemblyStateCreateInfo assembly{};
     assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
     assembly.topology = topology;
+    assembly.primitiveRestartEnable = restart;
     VkPipelineViewportStateCreateInfo vp{};
     vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
     vp.viewportCount = vp.scissorCount = 1;
@@ -602,6 +606,7 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
 
     VkPrimitiveTopology topology;
     switch (context.topology) {
+    case SVGA3D_PRIMITIVE_POINTLIST: topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST; break;
     case SVGA3D_PRIMITIVE_TRIANGLELIST: topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; break;
     case SVGA3D_PRIMITIVE_TRIANGLESTRIP: topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP; break;
     case SVGA3D_PRIMITIVE_LINELIST: topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST; break;
@@ -612,18 +617,21 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     if (gs) {
         const auto &shader = context.shaders.at(context.activeShaders[2]);
         const uint32_t inputVertices = topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ||
-                                       topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP ? 3 : 2;
+                                       topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP ? 3 :
+                                       topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST ? 1 : 2;
         if (shader.inputVertices != inputVertices ||
             (gs->inputMask && 4u * (32u - __builtin_clz(gs->inputMask)) >
                 dev->backend->properties().limits.maxGeometryInputComponents))
             return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
     }
 
+    const bool restart = draw.indexed &&
+        (topology == VK_PRIMITIVE_TOPOLOGY_LINE_STRIP || topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP);
     IndexState index;
     uint32_t lastVertex = draw.first + draw.count - 1;
     if (draw.indexed) {
         dev->contextMgr->endAllRenderPasses();
-        const auto status = indexInput(dev, context, draw, index);
+        const auto status = indexInput(dev, context, draw, restart, index);
         if (status != SVGA3_VLKN_SUCCESS) return status;
         lastVertex = index.lastVertex;
     }
@@ -701,7 +709,7 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     DrawObjects objects{backend};
     status = createDescriptors(objects, descriptors);
     if (status != SVGA3_VLKN_SUCCESS) return status;
-    status = createPipeline(objects, capture.primitivesWritten ? captureShader : *vs, *ps, gs, colors, topology, input, depth, output);
+    status = createPipeline(objects, capture.primitivesWritten ? captureShader : *vs, *ps, gs, colors, topology, restart, input, depth, output);
     if (status != SVGA3_VLKN_SUCCESS) return status;
 
     dev->contextMgr->endAllRenderPasses();
