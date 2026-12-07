@@ -121,12 +121,16 @@ static bool guest_transfer(VlknSvga *s, uint64_t gpa, void *data, size_t size, b
             MemoryRegion *mr = address_space_translate(pci_get_address_space(s->pci),
                 gpa + done, &offset, &length, write, MEMTXATTRS_UNSPECIFIED);
             if (!length || !memory_region_is_ram(mr) || (write && memory_region_is_rom(mr))) return false;
-            if (pass) {
+            /* A single translation preflights the whole DX transfer when
+             * the command buffer or MOB page fits in one RAM region. */
+            const bool contiguous = s->guest_backed && length == size;
+            if (pass || contiguous) {
                 uint8_t *ram = memory_region_get_ram_ptr(mr);
                 if (write) {
                     memcpy(ram + offset, (uint8_t *)data + done, length);
                     memory_region_set_dirty(mr, offset, length);
                 } else memcpy((uint8_t *)data + done, ram + offset, length);
+                if (contiguous) return true;
             }
             done += length;
         }
