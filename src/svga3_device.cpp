@@ -226,8 +226,10 @@ void svga3_vlkn_device_destroy(Svga3VlknDevice *dev)
         if (dev->surfaceMgr) {
             dev->surfaceMgr->setContextManager(nullptr);
         }
-        for (auto &[cid, context] : dev->dxContexts)
+        for (auto &[cid, context] : dev->dxContexts) {
+            svga3_vlkn::svga3_dx_release_draw_pipeline(dev, context);
             svga3_vlkn::svga3_dx_release_queries(dev, context);
+        }
         dev->dxContexts.clear();
         dev->guestMem.reset();
         dev->contextMgr.reset();
@@ -247,8 +249,10 @@ Svga3VlknStatus svga3_vlkn_device_reset(Svga3VlknDevice *dev)
         waitStatus = dev->backend->releaseFramebufferImport();
         if (waitStatus != SVGA3_VLKN_SUCCESS) return waitStatus;
     }
-    for (auto &[cid, context] : dev->dxContexts)
+    for (auto &[cid, context] : dev->dxContexts) {
+        svga3_vlkn::svga3_dx_release_draw_pipeline(dev, context);
         svga3_vlkn::svga3_dx_release_queries(dev, context);
+    }
     dev->dxContexts.clear();
     dev->gbSurfaces.clear();
     dev->gbShaders.clear();

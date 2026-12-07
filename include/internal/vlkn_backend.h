@@ -137,6 +137,8 @@ public:
      * none is, the last submitted one) completes; at once if that has. */
     void retireFramebuffer(VkFramebuffer framebuffer);
     Svga3VlknStatus prepareDxDraw();
+    void retireCachedPipeline(VkPipeline pipeline, VkPipelineLayout layout,
+                              VkRenderPass renderPass, uint64_t serial);
     void retireDrawPipeline(VkPipeline pipeline, VkPipelineLayout layout,
                             VkRenderPass renderPass, VkFramebuffer framebuffer, VkDescriptorSet set,
                             const std::vector<VkSampler> &samplers);

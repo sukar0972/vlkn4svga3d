@@ -3,11 +3,20 @@
 
 #include <algorithm>
 #include <cstring>
+#include <cstdio>
+#include <cstdlib>
 #include <cmath>
 #include <utility>
 
 namespace svga3_vlkn {
 namespace {
+
+Svga3VlknStatus unsupportedDraw(const char *reason)
+{
+    static const bool trace = std::getenv("SVGA3_VLKN_TRACE_FIFO") != nullptr;
+    if (trace) std::fprintf(stderr, "[DX draw] unsupported %s\n", reason);
+    return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+}
 
 struct DrawObjects {
     VlknBackend &backend;
@@ -16,6 +25,7 @@ struct DrawObjects {
     VkRenderPass renderPass{};
     VkFramebuffer framebuffer{};
     VkPipeline pipeline{};
+    bool ownsPipeline = true;
     VkDescriptorSetLayout descriptorLayout{};
     VkDescriptorSet descriptors{};
     std::vector<VkSampler> samplers;
@@ -26,10 +36,12 @@ struct DrawObjects {
     {
         const auto &vk = backend.dispatch();
         const VkDevice device = backend.device();
-        if (pipeline) vk.vkDestroyPipeline(device, pipeline, nullptr);
         if (framebuffer) vk.vkDestroyFramebuffer(device, framebuffer, nullptr);
-        if (renderPass) vk.vkDestroyRenderPass(device, renderPass, nullptr);
-        if (layout) vk.vkDestroyPipelineLayout(device, layout, nullptr);
+        if (ownsPipeline) {
+            if (pipeline) vk.vkDestroyPipeline(device, pipeline, nullptr);
+            if (renderPass) vk.vkDestroyRenderPass(device, renderPass, nullptr);
+            if (layout) vk.vkDestroyPipelineLayout(device, layout, nullptr);
+        }
         if (geometry) vk.vkDestroyShaderModule(device, geometry, nullptr);
         if (fragment) vk.vkDestroyShaderModule(device, fragment, nullptr);
         if (vertex) vk.vkDestroyShaderModule(device, vertex, nullptr);
@@ -241,7 +253,7 @@ Svga3VlknStatus outputState(const VlknBackend &backend, const DxContext &context
         (output.raster.lineWidth != 1.0f && (!features.wideLines ||
             output.raster.lineWidth < backend.properties().limits.lineWidthRange[0] ||
             output.raster.lineWidth > backend.properties().limits.lineWidthRange[1])))
-        return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+        return unsupportedDraw("rasterizer state");
 
     const auto blend = context.blendStates.find(context.blendState);
     if (blend != context.blendStates.end()) {
@@ -267,7 +279,7 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, const DxContext &conte
 {
     const auto &limits = dev->backend->properties().limits;
     if (!shader.uniforms.empty() || shader.bindings.size() > limits.maxPerStageResources)
-        return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+        return unsupportedDraw("shader resource binding");
     std::array<uint32_t, 3> count{};
     for (const auto &binding : shader.bindings) {
         descriptors.layout.push_back({binding.binding, binding.type, 1, shader.stage, nullptr});
@@ -278,14 +290,14 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, const DxContext &conte
         if (binding.type == VK_DESCRIPTOR_TYPE_SAMPLER) {
             if (binding.guestSlot >= context.activeSamplers[stage].size() ||
                 ++count[0] > limits.maxPerStageDescriptorSamplers)
-                return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+                return unsupportedDraw("shader resource binding");
             const auto sampler = context.samplers.find(context.activeSamplers[stage][binding.guestSlot]);
             if (sampler == context.samplers.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
             const auto &info = sampler->second;
             if (std::abs(info.mipLodBias) > limits.maxSamplerLodBias || info.compareEnable ||
                 (info.anisotropyEnable && (!dev->backend->features().samplerAnisotropy ||
                     info.maxAnisotropy < 1 || info.maxAnisotropy > limits.maxSamplerAnisotropy)))
-                return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+                return unsupportedDraw("shader resource binding");
             descriptors.samplers.back() = &info;
             continue;
         }
@@ -295,7 +307,7 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, const DxContext &conte
                 ++count[1] > limits.maxPerStageDescriptorSampledImages ||
                 (binding.viewType != VK_IMAGE_VIEW_TYPE_2D &&
                  binding.viewType != VK_IMAGE_VIEW_TYPE_2D_ARRAY))
-                return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+                return unsupportedDraw("shader resource binding");
             const auto view = context.shaderResourceViews.find(context.shaderResources[stage][binding.guestSlot]);
             if (view == context.shaderResourceViews.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
             const auto &range = view->second;
@@ -304,7 +316,7 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, const DxContext &conte
             if (std::find(colors.surfaces.begin(), colors.surfaces.end(), surface) != colors.surfaces.end() ||
                 surface == depth || surface->isVolumeImage() ||
                 shader.unsignedResources[binding.guestSlot] != (surface->svgaFormat() == SVGA3D_R10G10B10A2_UINT))
-                return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+                return unsupportedDraw("shader resource binding");
             VkImageView image = VK_NULL_HANDLE;
             const bool array = binding.viewType == VK_IMAGE_VIEW_TYPE_2D_ARRAY;
             if (array == (surface->arrayLayers() > 1) && !(surface->flags() & SVGA3D_SURFACE_CUBEMAP) &&
@@ -313,7 +325,7 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, const DxContext &conte
                 image = surface->sampledView(range.srgb);
             else if (!array && !surface->isDepthStencil() && range.layerCount == 1 && range.mipCount == 1)
                 image = surface->getRenderTargetView(range.firstMip, range.firstLayer, range.srgb);
-            if (!image) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+            if (!image) return unsupportedDraw("shader resource binding");
             descriptors.images.back() = {VK_NULL_HANDLE, image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             descriptors.imageSurfaces.push_back(surface);
             continue;
@@ -322,7 +334,7 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, const DxContext &conte
         if (binding.type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
             binding.guestSlot >= context.constantBuffers[stage].size() ||
             ++count[2] > limits.maxPerStageDescriptorUniformBuffers)
-            return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+            return unsupportedDraw("shader resource binding");
         const auto &constant = context.constantBuffers[stage][binding.guestSlot];
         auto *surface = dev->surfaceMgr->getSurface(constant.sid);
         if (!surface || !surface->buffer() || surface->svgaFormat() != SVGA3D_BUFFER)
@@ -452,6 +464,61 @@ Svga3VlknStatus prepareCapture(::Svga3VlknDevice *dev, const DxContext &context,
     return compileDxShader(vs.words.data(), vs.words.size(), vs.type, shader, &output->second);
 }
 
+std::vector<uint64_t> pipelineKey(const DxContext &context, bool ps, bool gs,
+                                    const ColorAttachments &colors, VkPrimitiveTopology topology,
+                                    bool restart, const InputState &input, const DepthAttachment &depth,
+                                    const OutputState &output)
+{
+    const auto &raster = output.raster;
+    uint32_t lineWidth;
+    memcpy(&lineWidth, &raster.lineWidth, sizeof(lineWidth));
+    const auto &zs = depth.state;
+    std::vector<uint64_t> key{
+        context.shaders.at(context.activeShaders[0]).generation,
+        ps ? context.shaders.at(context.activeShaders[1]).generation : 0,
+        gs ? context.shaders.at(context.activeShaders[2]).generation : 0,
+        colors.mask, colors.count, depth.surface ? uint32_t(depth.surface->vkFormat()) : 0,
+        topology, restart, output.samples, output.alphaToCoverage, raster.rasterizerDiscardEnable,
+        raster.depthClampEnable, raster.polygonMode, raster.cullMode, raster.frontFace,
+        raster.depthBiasEnable, lineWidth,
+        zs.depthTestEnable, zs.depthWriteEnable, zs.depthCompareOp, zs.stencilTestEnable,
+        zs.front.failOp, zs.front.passOp, zs.front.depthFailOp, zs.front.compareOp,
+        zs.back.failOp, zs.back.passOp, zs.back.depthFailOp, zs.back.compareOp,
+        input.bindings.size(), input.attributes.size(),
+    };
+    for (uint32_t slot = 0; slot < colors.count; ++slot) {
+        const auto &blend = output.blends[slot];
+        key.insert(key.end(), {colors.formats[slot], blend.blendEnable,
+            blend.srcColorBlendFactor, blend.dstColorBlendFactor, blend.colorBlendOp,
+            blend.srcAlphaBlendFactor, blend.dstAlphaBlendFactor, blend.alphaBlendOp, blend.colorWriteMask});
+    }
+    for (const auto &binding : input.bindings)
+        key.insert(key.end(), {binding.binding, binding.stride, binding.inputRate});
+    for (const auto &attr : input.attributes)
+        key.insert(key.end(), {attr.location, attr.binding, attr.format, attr.offset});
+    return key;
+}
+
+Svga3VlknStatus createFramebuffer(DrawObjects &objects, const ColorAttachments &colors, const DepthAttachment &depth)
+{
+    std::array<VkImageView, 9> views{};
+    uint32_t count = 0;
+    for (const auto view : colors.views) {
+        if (view) views[count++] = view;
+    }
+    if (depth.view) views[count++] = depth.view;
+    VkFramebufferCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+    info.renderPass = objects.renderPass;
+    info.attachmentCount = count;
+    info.pAttachments = views.data();
+    info.width = colors.extent.width;
+    info.height = colors.extent.height;
+    info.layers = 1;
+    return objects.backend.dispatch().vkCreateFramebuffer(objects.backend.device(), &info, nullptr,
+        &objects.framebuffer) == VK_SUCCESS ? SVGA3_VLKN_SUCCESS : SVGA3_VLKN_ERROR_PIPELINE_CREATION;
+}
+
 Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, const DxShaderCode *ps, const DxShaderCode *gs,
                                const ColorAttachments &colors, VkPrimitiveTopology topology, bool restart, const InputState &input,
                                const DepthAttachment &depth, const OutputState &output)
@@ -480,7 +547,6 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
         return SVGA3_VLKN_ERROR_PIPELINE_CREATION;
 
     std::array<VkAttachmentDescription, 9> attachments{};
-    std::array<VkImageView, 9> views{};
     std::array<VkAttachmentReference, 8> colorRefs{};
     uint32_t count = 0;
     const VkAttachmentDescription colorAttachment{
@@ -498,7 +564,7 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
         colorRefs[slot] = {count, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
         attachments[count] = colorAttachment;
         attachments[count].format = colors.formats[slot];
-        views[count++] = colors.views[slot];
+        ++count;
     }
     const VkAttachmentReference depthRef{count, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
     if (depth.surface) {
@@ -507,7 +573,7 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
         attachments[count].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         attachments[count].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
         attachments[count].initialLayout = attachments[count].finalLayout = depthRef.layout;
-        views[count++] = depth.view;
+        ++count;
     }
     VkSubpassDescription subpass{};
     subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
@@ -521,17 +587,6 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
     renderPass.subpassCount = 1;
     renderPass.pSubpasses = &subpass;
     if (vk.vkCreateRenderPass(device, &renderPass, nullptr, &objects.renderPass) != VK_SUCCESS)
-        return SVGA3_VLKN_ERROR_PIPELINE_CREATION;
-
-    VkFramebufferCreateInfo framebuffer{};
-    framebuffer.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-    framebuffer.renderPass = objects.renderPass;
-    framebuffer.attachmentCount = renderPass.attachmentCount;
-    framebuffer.pAttachments = views.data();
-    framebuffer.width = colors.extent.width;
-    framebuffer.height = colors.extent.height;
-    framebuffer.layers = 1;
-    if (vk.vkCreateFramebuffer(device, &framebuffer, nullptr, &objects.framebuffer) != VK_SUCCESS)
         return SVGA3_VLKN_ERROR_PIPELINE_CREATION;
 
     std::array<VkPipelineShaderStageCreateInfo, 3> stages{};
@@ -593,6 +648,14 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
 
 }
 
+void svga3_dx_release_draw_pipeline(::Svga3VlknDevice *dev, DxContext &context)
+{
+    auto &cache = context.drawPipeline;
+    if (dev->backend)
+        dev->backend->retireCachedPipeline(cache.pipeline, cache.layout, cache.renderPass, cache.serial);
+    cache = {};
+}
+
 Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
                              const DxDraw &draw)
 {
@@ -610,16 +673,18 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     if ((context.activeShaders[2] != SVGA3D_INVALID_ID && !gs) || !vs || (rasterize && !ps))
         return SVGA3_VLKN_ERROR_NOT_FOUND;
     if ((ps && (ps->inputMask & ~(gs ? gs->outputMask : vs->outputMask))) ||
-        (gs && (gs->inputMask & ~vs->outputMask)) ||
-        (rasterize && (context.viewportCount != 1 || context.scissorCount > 1)))
-        return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+        (gs && (gs->inputMask & ~vs->outputMask)))
+        return unsupportedDraw("shader stage interface");
+    // The validated shaders do not write a viewport array index.
+    // Mesa can still populate every slot, with rasterization using slot zero.
+    if (rasterize && !context.viewportCount) return SVGA3_VLKN_SUCCESS;
     ColorAttachments colors;
     Svga3VlknStatus status = SVGA3_VLKN_SUCCESS;
     if (rasterize) {
         status = colorInput(dev, context, colors);
         if (status != SVGA3_VLKN_SUCCESS) return status;
         if (ps->outputMask != colors.mask || ps->unsignedOutputMask != colors.unsignedMask)
-            return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+            return unsupportedDraw("color attachment interface");
     } else {
         colors.extent = {1, 1};
     }
@@ -631,7 +696,7 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     case SVGA3D_PRIMITIVE_TRIANGLESTRIP: topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP; break;
     case SVGA3D_PRIMITIVE_LINELIST: topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST; break;
     case SVGA3D_PRIMITIVE_LINESTRIP: topology = VK_PRIMITIVE_TOPOLOGY_LINE_STRIP; break;
-    default: return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+    default: return unsupportedDraw("primitive topology");
     }
 
     if (gs) {
@@ -739,7 +804,23 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     DrawObjects objects{backend};
     status = createDescriptors(objects, descriptors);
     if (status != SVGA3_VLKN_SUCCESS) return status;
-    status = createPipeline(objects, capture.primitivesWritten ? captureShader : *vs, ps, gs, colors, topology, restart, input, depth, output);
+    // Stream-output variants depend on the bound declarations and use the
+    // uncached path. The ordinary pipeline key excludes Vulkan dynamic state.
+    const bool cacheable = !capture.primitivesWritten;
+    auto key = cacheable ? pipelineKey(context, ps != nullptr, gs != nullptr, colors, topology,
+                                       restart, input, depth, output) : std::vector<uint64_t>{};
+    auto &cache = context.drawPipeline;
+    if (cacheable && cache.pipeline && cache.key == key) {
+        objects.pipeline = cache.pipeline;
+        objects.layout = cache.layout;
+        objects.renderPass = cache.renderPass;
+        objects.ownsPipeline = false;
+    } else {
+        status = createPipeline(objects, capture.primitivesWritten ? captureShader : *vs, ps, gs,
+                                colors, topology, restart, input, depth, output);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
+    status = createFramebuffer(objects, colors, depth);
     if (status != SVGA3_VLKN_SUCCESS) return status;
 
     dev->contextMgr->endAllRenderPasses();
@@ -750,9 +831,17 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     if (status != SVGA3_VLKN_SUCCESS) return status;
     const VkCommandBuffer cb = backend.getActiveCommandBuffer();
     if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
-    // Register ownership before recording commands that reference the handles.
-    backend.retireDrawPipeline(objects.pipeline, objects.layout, objects.renderPass,
+    if (cacheable && objects.ownsPipeline) {
+        svga3_dx_release_draw_pipeline(dev, context);
+        cache = {std::move(key), objects.pipeline, objects.layout, objects.renderPass, 0};
+        objects.ownsPipeline = false;
+    }
+    // Transient objects and cached pipelines are retired against submission serials.
+    backend.retireDrawPipeline(objects.ownsPipeline ? objects.pipeline : VK_NULL_HANDLE,
+                               objects.ownsPipeline ? objects.layout : VK_NULL_HANDLE,
+                               objects.ownsPipeline ? objects.renderPass : VK_NULL_HANDLE,
                                objects.framebuffer, objects.descriptors, objects.samplers);
+    if (cacheable) cache.serial = backend.recordingSerial();
     objects.samplers.clear();
     const VkDescriptorSet set = std::exchange(objects.descriptors, VK_NULL_HANDLE);
     const VkPipeline pipeline = std::exchange(objects.pipeline, VK_NULL_HANDLE);

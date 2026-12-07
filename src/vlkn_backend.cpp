@@ -281,6 +281,20 @@ Svga3VlknStatus VlknBackend::prepareDxDraw()
     return SVGA3_VLKN_SUCCESS;
 }
 
+void VlknBackend::retireCachedPipeline(VkPipeline pipeline, VkPipelineLayout layout,
+                                       VkRenderPass renderPass, uint64_t serial)
+{
+    if (!pipeline) return;
+    if (serial <= m_completedSubmissionSerial) {
+        m_dispatch.vkDestroyPipeline(m_device, pipeline, nullptr);
+        m_dispatch.vkDestroyPipelineLayout(m_device, layout, nullptr);
+        m_dispatch.vkDestroyRenderPass(m_device, renderPass, nullptr);
+        return;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_retiredObjects.push_back({VK_NULL_HANDLE, {}, serial, pipeline, layout, renderPass, {}});
+}
+
 void VlknBackend::retireDrawPipeline(VkPipeline pipeline, VkPipelineLayout layout,
                                      VkRenderPass renderPass, VkFramebuffer framebuffer, VkDescriptorSet set,
                                      const std::vector<VkSampler> &samplers)

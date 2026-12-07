@@ -157,6 +157,7 @@ struct DxShader {
     DxShaderCode code;
     std::vector<uint32_t> words;
     uint32_t inputVertices = 0;
+    uint64_t generation = 0;
 };
 
 struct DxRasterizerState {
@@ -177,8 +178,18 @@ struct DxQuery {
     std::array<uint64_t, 11> pipelineCounts{};
 };
 
+struct DxCachedPipeline {
+    std::vector<uint64_t> key;
+    VkPipeline pipeline{};
+    VkPipelineLayout layout{};
+    VkRenderPass renderPass{};
+    uint64_t serial = 0;
+};
+
 struct DxContext {
     std::array<uint32_t, 11> cotableMobs{};
+    DxCachedPipeline drawPipeline;
+    uint64_t shaderGeneration = 0;
 
     std::unordered_map<uint32_t, DxQuery> queries;
     std::array<VkQueryPool, 2> drawQueryPools{};
@@ -249,6 +260,7 @@ void svga3_dx_accumulate_stream_output(DxContext &context, uint64_t written, uin
 Svga3VlknStatus svga3_dx_prepare_query_draw(::Svga3VlknDevice *dev, DxContext &context, std::array<VkQueryPool, 2> &pools);
 bool svga3_dx_should_render(const DxContext &context);
 void svga3_dx_release_queries(::Svga3VlknDevice *dev, DxContext &context);
+void svga3_dx_release_draw_pipeline(::Svga3VlknDevice *dev, DxContext &context);
 Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
                              const DxDraw &draw);
 Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,

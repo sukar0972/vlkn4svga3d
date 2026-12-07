@@ -806,6 +806,7 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
         auto status = dev->guestMem->readGuest(GuestMemoryManager::mobPtr(bind[2], bind[3]),
                                                words.data(), shader->second.bytes);
         if (status != SVGA3_VLKN_SUCCESS) return status;
+        if (words == shader->second.words) return SVGA3_VLKN_SUCCESS;
         uint32_t inputVertices = 0;
         if (!supportedGuestShader(words.data(), words.size(), shader->second.type, inputVertices)) {
             static const bool trace = std::getenv("SVGA3_VLKN_TRACE_FIFO") != nullptr;
@@ -820,8 +821,9 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
         }
         status = compileDxShader(words.data(), words.size(), shader->second.type, shader->second.code);
         if (status == SVGA3_VLKN_SUCCESS) {
-            if (shader->second.type == 1) shader->second.words = std::move(words);
+            shader->second.words = std::move(words);
             shader->second.inputVertices = inputVertices;
+            shader->second.generation = ++context.shaderGeneration;
         }
         return status;
     }
@@ -1439,6 +1441,7 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
             const auto status = dev->backend->flushCommandBuffer();
             if (status != SVGA3_VLKN_SUCCESS) return status;
         }
+        svga3_dx_release_draw_pipeline(dev, context->second);
         svga3_dx_release_queries(dev, context->second);
         dev->dxContexts.erase(context);
     }
