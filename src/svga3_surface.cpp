@@ -2201,7 +2201,8 @@ Svga3VlknStatus VlknSurfaceManager::copy(uint32_t srcSid,
     VkCommandBuffer cb = m_backend->getActiveCommandBuffer();
     if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
     const VkImageLayout srcLayout = (src == dst && !snapshot) ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    const VkImageLayout dstLayout = (src == dst && !snapshot) ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    const VkImageLayout dstLayout = (src == dst && !snapshot) || dst->isScanoutImage() ?
+        VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     if (src->image()) src->transitionLayout(cb, srcLayout);
     if (snapshot) {
         snapshot->transitionLayout(cb, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -2682,7 +2683,8 @@ Svga3VlknStatus VlknSurfaceManager::presentScanoutImage(VlknSurface &surface, co
 {
     const VkCommandBuffer cb = m_backend->getActiveCommandBuffer();
     if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
-    surface.transitionLayout(cb, VK_IMAGE_LAYOUT_GENERAL);
+    if (surface.currentLayout() != VK_IMAGE_LAYOUT_GENERAL)
+        surface.transitionLayout(cb, VK_IMAGE_LAYOUT_GENERAL);
     VkMemoryBarrier barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
