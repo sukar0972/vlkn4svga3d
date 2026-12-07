@@ -2370,21 +2370,31 @@ Svga3VlknStatus VlknSurfaceManager::surfaceDMA(const SVGA3dGuestImage &guest,
             }
             std::vector<uint8_t> staging(totalBytes);
 
+            const bool packedMob = guest.ptr.gmrId != SVGA_GMR_FRAMEBUFFER &&
+                                   (guest.ptr.gmrId & SVGA3_MOB_GMR_TAG) && guestStride == rowBytes;
+            if (packedMob && endOffset > uint64_t(UINT32_MAX) + 1)
+                return SVGA3_VLKN_ERROR_INVALID_PARAM;
             if (transfer == SVGA3D_WRITE_HOST_VRAM) {
-                for (uint32_t z = 0; z < bd; ++z) {
-                    for (uint32_t y = 0; y < rows; ++y) {
-                        uint64_t rowGuestOffset = guestOffset + uint64_t(z) * guestSlicePitch + uint64_t(y) * guestStride;
-                        if (rowGuestOffset > UINT32_MAX) return SVGA3_VLKN_ERROR_INVALID_PARAM;
-                        SVGAGuestPtr rowPtr = { guest.ptr.gmrId, static_cast<uint32_t>(rowGuestOffset) };
-                        uint8_t *dstRow = staging.data() + (size_t(z) * rows + y) * rowBytes;
-                        Svga3VlknStatus st = guestMem->readGuest(rowPtr, dstRow, rowBytes);
-                        if (st != SVGA3_VLKN_SUCCESS) {
-                            static uint32_t dma_read_err_cnt = 0;
-                            if (++dma_read_err_cnt <= 10) {
-                                log_msg("[libqemu_svga3d] surfaceDMA error: readGuest failed (st=%d, gmrId=%u, offset=%lu, rowBytes=%zu)\n",
-                                        st, rowPtr.gmrId, (unsigned long)rowGuestOffset, rowBytes);
+                if (packedMob) {
+                    const SVGAGuestPtr start{guest.ptr.gmrId, uint32_t(guestOffset)};
+                    const auto status = guestMem->readGuest(start, staging.data(), totalBytes);
+                    if (status != SVGA3_VLKN_SUCCESS) return status;
+                } else {
+                    for (uint32_t z = 0; z < bd; ++z) {
+                        for (uint32_t y = 0; y < rows; ++y) {
+                            uint64_t rowGuestOffset = guestOffset + uint64_t(z) * guestSlicePitch + uint64_t(y) * guestStride;
+                            if (rowGuestOffset > UINT32_MAX) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+                            SVGAGuestPtr rowPtr = { guest.ptr.gmrId, static_cast<uint32_t>(rowGuestOffset) };
+                            uint8_t *dstRow = staging.data() + (size_t(z) * rows + y) * rowBytes;
+                            Svga3VlknStatus st = guestMem->readGuest(rowPtr, dstRow, rowBytes);
+                            if (st != SVGA3_VLKN_SUCCESS) {
+                                static uint32_t dma_read_err_cnt = 0;
+                                if (++dma_read_err_cnt <= 10) {
+                                    log_msg("[libqemu_svga3d] surfaceDMA error: readGuest failed (st=%d, gmrId=%u, offset=%lu, rowBytes=%zu)\n",
+                                            st, rowPtr.gmrId, (unsigned long)rowGuestOffset, rowBytes);
+                                }
+                                return st;
                             }
-                            return st;
                         }
                     }
                 }
@@ -2408,6 +2418,12 @@ Svga3VlknStatus VlknSurfaceManager::surfaceDMA(const SVGA3dGuestImage &guest,
                     return st;
                 }
 
+                if (packedMob) {
+                    const SVGAGuestPtr start{guest.ptr.gmrId, uint32_t(guestOffset)};
+                    const auto status = guestMem->writeGuest(start, staging.data(), totalBytes);
+                    if (status != SVGA3_VLKN_SUCCESS) return status;
+                    continue;
+                }
                 for (uint32_t z = 0; z < bd; ++z) {
                     for (uint32_t y = 0; y < rows; ++y) {
                         uint64_t rowGuestOffset = guestOffset + uint64_t(z) * guestSlicePitch + uint64_t(y) * guestStride;
