@@ -465,6 +465,24 @@ int main() {
           SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFFFF0000u);
+    CHECK(packet(d, 1135, Svga3GbDefineMob64{40, SVGA3D_MOBFMT_PT64_0, ppnOf(120), 4096}) ==
+          SVGA3_VLKN_SUCCESS);
+    const uint32_t bindAttachmentTables[] = {1207, 16, 4, 40, 0, 0, 1207, 16, 4, 40, 1, 0};
+    CHECK(svga3_vlkn_command_buffer_execute(d, SVGA3D_INVALID_ID, bindAttachmentTables,
+                                          sizeof(bindAttachmentTables), &badOffset) == SVGA3_VLKN_SUCCESS);
+    const uint32_t restoreAttachments[] = {
+        1187, 28, 5, 18, SVGA3D_A8R8G8B8, 3, 0, 0, 1,
+        1189, 32, 6, 21, SVGA3D_Z_D16, 3, 0, 0, 1, 0, 1161, 8, 6, 5,
+        1208, 8, 4, 0, 1207, 16, 4, 40, 0, 4096,
+        1208, 8, 4, 1, 1207, 16, 4, 40, 1, 4096,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, restoreAttachments,
+                                          sizeof(restoreAttachments), &badOffset) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(4).renderTargets[0] == 5 && d->dxContexts.at(4).depthStencilTarget == 6);
+    uint32_t depthEntry[8]{};
+    memcpy(depthEntry, page(ppnOf(120)) + 6 * 32, sizeof(depthEntry));
+    CHECK(depthEntry[0] == 21 && depthEntry[1] == SVGA3D_Z_D16 && depthEntry[2] == 3 && depthEntry[5] == 1);
+    CHECK(packet(d, 1094, Svga3GbMobId{40}) == SVGA3_VLKN_SUCCESS);
     const uint32_t depthOnly[] = {
         1177, 12, SVGA3D_CLEAR_DEPTH, 6, 0x3f800000,
         1161, 4, 6, 1150, 8, SVGA3D_INVALID_ID, 2,

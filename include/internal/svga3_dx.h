@@ -114,6 +114,7 @@ struct DxScissorRect {
 
 struct DxRenderTargetView {
     uint32_t sid, mip, firstLayer, layerCount;
+    uint32_t format, dimension;
     bool srgb = false;
 };
 

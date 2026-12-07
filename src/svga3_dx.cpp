@@ -343,7 +343,7 @@ static Svga3VlknStatus renderTargetCommand(::Svga3VlknDevice *dev, DxContext &co
         if (context.renderTargetViews.size() >= DxContext::maxRenderTargetViews)
             return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
         context.renderTargetViews.emplace(id, DxRenderTargetView{
-            define.sid, define.mip, define.firstLayer, define.layerCount,
+            define.sid, define.mip, define.firstLayer, define.layerCount, define.format, define.dimension,
             isSrgbView(*surface, static_cast<SVGA3dSurfaceFormat>(define.format))
         });
         return SVGA3_VLKN_SUCCESS;
@@ -450,7 +450,8 @@ static Svga3VlknStatus depthViewCommand(::Svga3VlknDevice *dev, DxContext &conte
         if (views.count(define.id)) return SVGA3_VLKN_ERROR_ALREADY_EXISTS;
         if (views.size() >= DxContext::maxRenderTargetViews) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
         views.emplace(define.id, DxDepthStencilView{
-            {define.sid, define.mip, define.firstLayer, define.layerCount}, define.flags
+            {define.sid, define.mip, define.firstLayer, define.layerCount, define.format, define.dimension},
+            define.flags
         });
         return SVGA3_VLKN_SUCCESS;
     }
@@ -1342,7 +1343,7 @@ struct CotableElementLayout {
     std::array<uint32_t, 62> padding{};
 };
 static_assert(sizeof(CotableElementLayout) == 1024);
-constexpr uint32_t shaderResourceCotable = 2;
+constexpr uint32_t renderTargetCotable = 0, depthStencilCotable = 1, shaderResourceCotable = 2;
 constexpr uint32_t elementLayoutCotable = 3, samplerCotable = 7, shaderCotable = 10;
 constexpr uint32_t maxCotableIds = UINT16_MAX - 2;
 
@@ -1471,9 +1472,70 @@ static Svga3VlknStatus shaderResourceCotableTransfer(::Svga3VlknDevice *dev, DxC
     return SVGA3_VLKN_SUCCESS;
 }
 
+struct CotableAttachment {
+    uint32_t sid = SVGA3D_INVALID_ID, format = 0, dimension = 0;
+    uint32_t mip = 0, firstLayer = 0, layerCount = 0, flags = 0, padding = 0;
+};
+static_assert(sizeof(CotableAttachment) == 32);
+
+static Svga3VlknStatus attachmentCotableTransfer(::Svga3VlknDevice *dev, DxContext &context,
+                                                uint32_t mob, uint32_t bytes, bool depth, bool readback)
+{
+    if (bytes % sizeof(CotableAttachment) || bytes / sizeof(CotableAttachment) > UINT16_MAX + 1u)
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    std::vector<CotableAttachment> table(bytes / sizeof(CotableAttachment));
+    const auto ptr = GuestMemoryManager::mobPtr(mob, 0);
+    if (readback) {
+        const auto writeEntry = [&](uint32_t id, const DxRenderTargetView &view, uint32_t flags) {
+            if (id >= table.size()) return false;
+            table[id] = {view.sid, view.format, view.dimension, view.mip, view.firstLayer,
+                         view.layerCount, flags, 0};
+            return true;
+        };
+        if (depth) {
+            for (const auto &[id, view] : context.depthStencilViews) {
+                if (!writeEntry(id, view.target, view.readOnly)) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+            }
+        } else {
+            for (const auto &[id, view] : context.renderTargetViews) {
+                if (!writeEntry(id, view, 0)) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+            }
+        }
+        return dev->guestMem->writeGuest(ptr, table.data(), bytes);
+    }
+    const auto read = dev->guestMem->readGuest(ptr, table.data(), bytes);
+    if (read != SVGA3_VLKN_SUCCESS) return read;
+    DxContext restored;
+    for (uint32_t id = 0; id < table.size(); ++id) {
+        const auto &entry = table[id];
+        if (entry.sid == SVGA3D_INVALID_ID || !entry.dimension) continue;
+        const uint32_t define[] = {id, entry.sid, entry.format, entry.dimension, entry.mip,
+                                   entry.firstLayer, entry.layerCount, entry.flags};
+        const auto *payload = reinterpret_cast<const uint8_t *>(define);
+        const auto status = depth
+            ? depthViewCommand(dev, restored, SVGA_3D_CMD_DX_DEFINE_DEPTH_STENCIL_VIEW, payload, sizeof(define))
+            : renderTargetCommand(dev, restored, SVGA_3D_CMD_DX_DEFINE_RENDER_TARGET_VIEW, payload,
+                                  sizeof(define) - sizeof(entry.flags));
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
+    if (depth) {
+        context.depthStencilViews.swap(restored.depthStencilViews);
+        if (!context.depthStencilViews.count(context.depthStencilTarget))
+            context.depthStencilTarget = SVGA3D_INVALID_ID;
+    } else {
+        context.renderTargetViews.swap(restored.renderTargetViews);
+        for (auto &slot : context.renderTargets) {
+            if (!context.renderTargetViews.count(slot)) slot = SVGA3D_INVALID_ID;
+        }
+    }
+    return SVGA3_VLKN_SUCCESS;
+}
+
 static Svga3VlknStatus transferCotable(::Svga3VlknDevice *dev, DxContext &context, uint32_t type,
                                        uint32_t mob, uint32_t bytes, bool readback)
 {
+    if (type == renderTargetCotable || type == depthStencilCotable)
+        return attachmentCotableTransfer(dev, context, mob, bytes, type == depthStencilCotable, readback);
     if (type == shaderResourceCotable) return shaderResourceCotableTransfer(dev, context, mob, bytes, readback);
     if (type == elementLayoutCotable) return elementLayoutCotableTransfer(dev, context, mob, bytes, readback);
     if (type == samplerCotable) return svga3_dx_sampler_cotable_transfer(dev, context, mob, bytes, readback);
