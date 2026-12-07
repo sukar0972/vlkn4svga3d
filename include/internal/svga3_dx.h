@@ -99,6 +99,8 @@ struct SVGA3dCmdDXPredCopyRegion {
 };
 struct SVGA3dCmdDXBufferCopy { uint32_t dstSid, srcSid, dstOffset, srcOffset, width; };
 namespace svga3_vlkn {
+class VlknBackend;
+bool svga3_dx_supports_vertex_format(VlknBackend &backend, uint32_t format);
 void svga3_dx_forget_surface(::Svga3VlknDevice *dev, uint32_t sid);
 struct DxViewport {
     float x, y, width, height, minDepth, maxDepth;

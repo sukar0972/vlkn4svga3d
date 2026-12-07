@@ -326,28 +326,40 @@ static uint32_t queryDxCapability(Svga3VlknDevice *dev, uint32_t index)
     }
 
     constexpr uint32_t supported = 1 << 0, sample = 1 << 1, color = 1 << 2, depth = 1 << 3;
-    constexpr uint32_t blend = 1 << 4, mip = 1 << 5, array = 1 << 6;
+    constexpr uint32_t blend = 1 << 4, mip = 1 << 5, array = 1 << 6, volume = 1 << 7, vertex = 1 << 8;
     if (index < 100 || index > 243) return 0;
     auto format = static_cast<SVGA3dSurfaceFormat>(index - 99);
+    uint32_t flags = svga3_vlkn::svga3_dx_supports_vertex_format(backend, format) ? supported | vertex : 0;
     const bool depthAlias = format == SVGA3D_R24_UNORM_X8 || format == SVGA3D_R32_FLOAT_X8X24;
     if (format == SVGA3D_R24_UNORM_X8) format = SVGA3D_D24_UNORM_S8_UINT;
     if (format == SVGA3D_R32_FLOAT_X8X24) format = SVGA3D_D32_FLOAT_S8X24_UINT;
     if (format == SVGA3D_BUFFER) return supported;
     const auto vkFormat = svga3_format_to_vk(format);
     if (vkFormat == VK_FORMAT_UNDEFINED ||
-        (svga3_vlkn::svga3_format_is_compressed(format) && !features.textureCompressionBC)) return 0;
+        (svga3_vlkn::svga3_format_is_compressed(format) && !features.textureCompressionBC)) return flags;
     VkFormatProperties properties{};
     backend.dispatch().vkGetPhysicalDeviceFormatProperties(backend.physicalDevice(), vkFormat, &properties);
     const auto available = properties.optimalTilingFeatures;
-    if (!(available & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) return 0;
+    if (!(available & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) return flags;
 
-    uint32_t flags = supported | sample;
+    flags |= supported | sample;
     if (depthAlias) return flags;
     if (available & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) flags |= color;
     if (available & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) flags |= depth;
     if (available & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) flags |= blend;
     if (limits.maxImageDimension2D > 1) flags |= mip;
     if (limits.maxImageArrayLayers > 1) flags |= array;
+    if (!svga3_vlkn::svga3_format_is_depth_stencil(format) && backend.dispatch().vkGetInstanceProcAddr) {
+        auto queryImage = reinterpret_cast<PFN_vkGetPhysicalDeviceImageFormatProperties>(
+            backend.dispatch().vkGetInstanceProcAddr(backend.instance(), "vkGetPhysicalDeviceImageFormatProperties"));
+        VkImageUsageFlags usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                  VK_IMAGE_USAGE_SAMPLED_BIT;
+        if (flags & color) usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        VkImageFormatProperties image{};
+        if (queryImage && queryImage(backend.physicalDevice(), vkFormat, VK_IMAGE_TYPE_3D,
+            VK_IMAGE_TILING_OPTIMAL, usage, VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT, &image) == VK_SUCCESS)
+            flags |= volume;
+    }
     return flags;
 }
 

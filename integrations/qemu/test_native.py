@@ -124,6 +124,10 @@ class TestMachine:
         assert self.reg(52) == int(self.dx), 'SM41 devcap must match vlkn-dx'
         self.reg(52, 240)
         assert bool(self.reg(52) & 4) == self.dx, 'BGRA render-target DX format cap must match vlkn-dx'
+        self.reg(52, 167)
+        assert bool(self.reg(52) & (1 << 7)) == self.dx, 'RGBA8 volume cap must match vlkn-dx'
+        self.reg(52, 221)
+        assert bool(self.reg(52) & (1 << 8)) == self.dx, 'float4 vertex format cap must match vlkn-dx'
         assert self.read(0xf000001c, 4) == dwords(0x20001), 'Mesa legacy protocol negotiation requires WS8_B1'
         length = struct.unpack('<I', self.read(0xf0000080, 4))[0]
         words = struct.unpack('<' + 'I' * (length - 2), self.read(0xf0000088, (length - 2) * 4))

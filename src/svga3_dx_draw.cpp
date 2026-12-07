@@ -754,6 +754,15 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
 
 }
 
+bool svga3_dx_supports_vertex_format(VlknBackend &backend, uint32_t format)
+{
+    const auto mapped = vertexFormat(format).format;
+    if (mapped == VK_FORMAT_UNDEFINED) return false;
+    VkFormatProperties properties{};
+    backend.dispatch().vkGetPhysicalDeviceFormatProperties(backend.physicalDevice(), mapped, &properties);
+    return (properties.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) != 0;
+}
+
 void svga3_dx_release_draw_resources(::Svga3VlknDevice *dev, DxContext &context)
 {
     if (dev->backend) {
