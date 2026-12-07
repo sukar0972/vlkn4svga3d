@@ -295,7 +295,15 @@
      }
  }
  
-@@ -1326,13 +1487,60 @@
+@@ -1326,13 +1487,68 @@
++#ifdef CONFIG_VLKN_SVGA3D
++    if (s->chip.vlkn_enabled && s->chip.vlkn_dx) {
++        /* vmwgfx writes the index immediately before touching the value
++         * port. Drain the coalesced index write before serving that access. */
++        memory_region_add_coalescing(&s->io_bar, SVGA_IO_MUL * SVGA_INDEX_PORT, 4);
++    }
++#endif
++
      vmsvga_init(DEVICE(dev), &s->chip,
                  pci_address_space(dev), pci_address_space_io(dev));
  
@@ -356,7 +364,7 @@
      DEFINE_PROP_UINT32("vgamem_mb", struct pci_vmsvga_state_s,
                         chip.vga.vram_size_mb, 16),
      DEFINE_PROP_BOOL("global-vmstate", struct pci_vmsvga_state_s,
-@@ -1346,6 +1554,7 @@
+@@ -1346,6 +1562,7 @@
      PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
  
      k->realize = pci_vmsvga_realize;
