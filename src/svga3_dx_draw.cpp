@@ -56,30 +56,57 @@ const DxShaderCode *activeShader(const DxContext &context, size_t stage)
     return &shader->second.code;
 }
 
-VkFormat vertexFormat(uint32_t format, uint32_t &bytes)
+struct VertexFormat {
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    uint32_t bytes = 0;
+    DxComponentType type = DxComponentType::Float;
+};
+
+VertexFormat vertexFormat(uint32_t format)
 {
     switch (format) {
-    case SVGA3D_R32G32B32A32_FLOAT: bytes = 16; return VK_FORMAT_R32G32B32A32_SFLOAT;
-    case 50: bytes = 12; return VK_FORMAT_R32G32B32_SFLOAT;
-    case 125: bytes = 8; return VK_FORMAT_R32G32_SFLOAT;
-    case SVGA3D_R32_FLOAT: bytes = 4; return VK_FORMAT_R32_SFLOAT;
-    case SVGA3D_R16G16B16A16_FLOAT: bytes = 8; return VK_FORMAT_R16G16B16A16_SFLOAT;
-    case 124: bytes = 8; return VK_FORMAT_R16G16B16A16_UNORM;
-    case 55: bytes = 8; return VK_FORMAT_R16G16B16A16_SNORM;
-    case 128: bytes = 4; return VK_FORMAT_R16G16_SFLOAT;
-    case SVGA3D_R16G16_UNORM: bytes = 4; return VK_FORMAT_R16G16_UNORM;
-    case 130: bytes = 4; return VK_FORMAT_R16G16_SNORM;
-    case 133: bytes = 2; return VK_FORMAT_R16_SFLOAT;
-    case 88: bytes = 2; return VK_FORMAT_R16_UNORM;
-    case 90: bytes = 2; return VK_FORMAT_R16_SNORM;
-    case SVGA3D_R8G8B8A8_UNORM: bytes = 4; return VK_FORMAT_R8G8B8A8_UNORM;
-    case SVGA3D_R8G8B8A8_SNORM: bytes = 4; return VK_FORMAT_R8G8B8A8_SNORM;
-    case SVGA3D_B8G8R8A8_UNORM: bytes = 4; return VK_FORMAT_B8G8R8A8_UNORM;
-    case SVGA3D_R8G8_UNORM: bytes = 2; return VK_FORMAT_R8G8_UNORM;
-    case 132: bytes = 2; return VK_FORMAT_R8G8_SNORM;
-    case SVGA3D_R8_UNORM: bytes = 1; return VK_FORMAT_R8_UNORM;
-    case 95: bytes = 1; return VK_FORMAT_R8_SNORM;
-    default: return VK_FORMAT_UNDEFINED;
+    case SVGA3D_R32G32B32A32_FLOAT: return {VK_FORMAT_R32G32B32A32_SFLOAT, 16};
+    case 50: return {VK_FORMAT_R32G32B32_SFLOAT, 12};
+    case 125: return {VK_FORMAT_R32G32_SFLOAT, 8};
+    case SVGA3D_R32_FLOAT: return {VK_FORMAT_R32_SFLOAT, 4};
+    case SVGA3D_R16G16B16A16_FLOAT: return {VK_FORMAT_R16G16B16A16_SFLOAT, 8};
+    case 124: return {VK_FORMAT_R16G16B16A16_UNORM, 8};
+    case 55: return {VK_FORMAT_R16G16B16A16_SNORM, 8};
+    case 128: return {VK_FORMAT_R16G16_SFLOAT, 4};
+    case SVGA3D_R16G16_UNORM: return {VK_FORMAT_R16G16_UNORM, 4};
+    case 130: return {VK_FORMAT_R16G16_SNORM, 4};
+    case 133: return {VK_FORMAT_R16_SFLOAT, 2};
+    case 88: return {VK_FORMAT_R16_UNORM, 2};
+    case 90: return {VK_FORMAT_R16_SNORM, 2};
+    case SVGA3D_R8G8B8A8_UNORM: return {VK_FORMAT_R8G8B8A8_UNORM, 4};
+    case SVGA3D_R8G8B8A8_SNORM: return {VK_FORMAT_R8G8B8A8_SNORM, 4};
+    case SVGA3D_B8G8R8A8_UNORM: return {VK_FORMAT_B8G8R8A8_UNORM, 4};
+    case SVGA3D_R8G8_UNORM: return {VK_FORMAT_R8G8_UNORM, 2};
+    case 132: return {VK_FORMAT_R8G8_SNORM, 2};
+    case SVGA3D_R8_UNORM: return {VK_FORMAT_R8_UNORM, 1};
+    case 95: return {VK_FORMAT_R8_SNORM, 1};
+    case 47: return {VK_FORMAT_R32G32B32A32_UINT, 16, DxComponentType::Uint};
+    case 51: return {VK_FORMAT_R32G32B32_UINT, 12, DxComponentType::Uint};
+    case 54: return {VK_FORMAT_R16G16B16A16_UINT, 8, DxComponentType::Uint};
+    case 58: return {VK_FORMAT_R32G32_UINT, 8, DxComponentType::Uint};
+    case SVGA3D_R10G10B10A2_UINT: return {VK_FORMAT_A2B10G10R10_UINT_PACK32, 4, DxComponentType::Uint};
+    case 70: return {VK_FORMAT_R8G8B8A8_UINT, 4, DxComponentType::Uint};
+    case 73: return {VK_FORMAT_R16G16_UINT, 4, DxComponentType::Uint};
+    case 77: return {VK_FORMAT_R32_UINT, 4, DxComponentType::Uint};
+    case 85: return {VK_FORMAT_R8G8_UINT, 2, DxComponentType::Uint};
+    case 89: return {VK_FORMAT_R16_UINT, 2, DxComponentType::Uint};
+    case 94: return {VK_FORMAT_R8_UINT, 1, DxComponentType::Uint};
+    case 48: return {VK_FORMAT_R32G32B32A32_SINT, 16, DxComponentType::Sint};
+    case 52: return {VK_FORMAT_R32G32B32_SINT, 12, DxComponentType::Sint};
+    case 56: return {VK_FORMAT_R16G16B16A16_SINT, 8, DxComponentType::Sint};
+    case 59: return {VK_FORMAT_R32G32_SINT, 8, DxComponentType::Sint};
+    case 71: return {VK_FORMAT_R8G8B8A8_SINT, 4, DxComponentType::Sint};
+    case 74: return {VK_FORMAT_R16G16_SINT, 4, DxComponentType::Sint};
+    case 78: return {VK_FORMAT_R32_SINT, 4, DxComponentType::Sint};
+    case 86: return {VK_FORMAT_R8G8_SINT, 2, DxComponentType::Sint};
+    case 91: return {VK_FORMAT_R16_SINT, 2, DxComponentType::Sint};
+    case 96: return {VK_FORMAT_R8_SINT, 1, DxComponentType::Sint};
+    default: return {};
     }
 }
 
@@ -89,9 +116,10 @@ struct InputState {
     std::array<VlknSurface *, 32> surfaces{};
 };
 
-Svga3VlknStatus vertexInput(::Svga3VlknDevice *dev, const DxContext &context, uint32_t inputMask,
+Svga3VlknStatus vertexInput(::Svga3VlknDevice *dev, const DxContext &context, const DxShaderCode &shader,
                             uint32_t lastVertex, uint32_t lastInstance, InputState &input)
 {
+    const auto inputMask = shader.inputMask;
     if (!inputMask) return SVGA3_VLKN_SUCCESS;
     const auto elements = context.inputLayouts.find(context.inputLayout);
     if (elements == context.inputLayouts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
@@ -105,9 +133,8 @@ Svga3VlknStatus vertexInput(::Svga3VlknDevice *dev, const DxContext &context, ui
             element.slot >= limits.maxVertexInputBindings)
             return SVGA3_VLKN_ERROR_INVALID_PARAM;
 
-        uint32_t bytes = 0;
-        const VkFormat format = vertexFormat(element.format, bytes);
-        if (format == VK_FORMAT_UNDEFINED) return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
+        const auto [format, bytes, type] = vertexFormat(element.format);
+        if (format == VK_FORMAT_UNDEFINED || type != shader.inputTypes[element.location]) return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
         auto &backend = *dev->backend;
         VkFormatProperties properties{};
         backend.dispatch().vkGetPhysicalDeviceFormatProperties(backend.physicalDevice(), format, &properties);
@@ -756,7 +783,7 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
         lastVertex = index.lastVertex;
     }
     InputState input;
-    status = vertexInput(dev, context, vs->inputMask, lastVertex, draw.firstInstance + draw.instances - 1, input);
+    status = vertexInput(dev, context, *vs, lastVertex, draw.firstInstance + draw.instances - 1, input);
     if (status != SVGA3_VLKN_SUCCESS) return status;
     auto &backend = *dev->backend;
     const auto &limits = backend.properties().limits;

@@ -720,22 +720,28 @@ int main() {
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF00FF00u);
     if (d->backend->shaderDrawParameters()) {
+        const uint8_t integerColors[] = {1, 0, 0, 1, 0, 1, 0, 1};
+        CHECK(svga3_vlkn_surface_dma_upload(d, 27, 0, nullptr, integerColors, sizeof(integerColors)) ==
+              SVGA3_VLKN_SUCCESS);
         const uint32_t vsInstanceId[] = {
-            0x10040, 37, 0x0300005f, 0x001010f2, 0, 0x0300005f, 0x001010f2, 1,
+            0x10040, 43, 0x0300005f, 0x001010f2, 0, 0x0300005f, 0x001010f2, 1,
             0x04000060, 0x00101012, 2, 8, // SV_InstanceID
             0x04000067, 0x001020f2, 0, 1, 0x03000065, 0x001020f2, 1,
             0x05000036, 0x001020f2, 0, 0x00101e46, 0,
-            0x0c000037, 0x001020f2, 1, 0x0010100a, 2,
-            0x00004002, 0x3f800000, 0, 0, 0x3f800000, 0x00101e46, 1,
+            0x0304001f, 0x0010100a, 2, // if InstanceID is nonzero
+            0x08000036, 0x001020f2, 1, 0x00004002, 0x3f800000, 0, 0, 0x3f800000,
+            0x01000012, // else, convert the unsigned input color
+            0x05000056, 0x001020f2, 1, 0x00101e46, 1,
+            0x01000015,
             0x0100003e,
-            0x08a92d12, 3, 2, 0, 0, 0, 15, 3, 0, 1, 0, 15, 3, 0, 2, 8, 1, 1, 0,
+            0x08a92d12, 3, 2, 0, 0, 0, 15, 3, 0, 1, 0, 15, 1, 0, 2, 8, 1, 1, 0,
             0, 1, 15, 3, 0, 1, 0, 15, 3, 0,
         };
         memcpy(page(ppnOf(60)) + 1728, vsInstanceId, sizeof(vsInstanceId));
         const uint32_t instanceIdDraw[] = {
             1201, 12, 10, 1, sizeof(vsInstanceId), 1203, 16, 4, 10, 18, 1728,
             1150, 8, 10, 1, 1150, 8, 6, 2,
-            1191, 52, 2, 0, 0, 122, 0, 0, 0, 1, 0, SVGA3D_R8G8B8A8_UNORM, 1, 1, 1,
+            1191, 52, 2, 0, 0, 122, 0, 0, 0, 1, 0, 70, 1, 1, 1, // R8G8B8A8_UINT
             1157, 4, 2, 1158, 16, 1, 27, 4, 0,
             1176, 20, 5, 0x3f800000, 0, 0, 0x3f800000,
             1154, 16, 3, 1, 0, 1,

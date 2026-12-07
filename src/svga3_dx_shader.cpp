@@ -122,6 +122,18 @@ Svga3VlknStatus compileDxShader(const uint32_t *words, size_t count, uint32_t ty
         result.stage = compiled->info.stage;
         result.inputMask = compiled->info.inputMask;
         result.outputMask = compiled->info.outputMask;
+        result.inputTypes.fill(DxComponentType::Float);
+        if (type == 1) {
+            const auto signature = module.isgn();
+            for (const auto &entry : *signature) {
+                if (entry.systemValue == dxvk::DxbcSystemValue::None) {
+                    if (entry.componentType == dxvk::DxbcScalarType::Uint32)
+                        result.inputTypes.at(entry.registerId) = DxComponentType::Uint;
+                    else if (entry.componentType == dxvk::DxbcScalarType::Sint32)
+                        result.inputTypes.at(entry.registerId) = DxComponentType::Sint;
+                }
+            }
+        }
         uint16_t usedSamplers = 0;
         dxvk::DxbcCodeSlice instructions(words + 2, words + codeWords);
         dxvk::DxbcDecodeContext decoder;

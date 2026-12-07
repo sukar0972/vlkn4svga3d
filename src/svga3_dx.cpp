@@ -622,10 +622,11 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             const bool frontFace = type == 2 && input && entry[1] == 9;
             const bool drawId = type == 1 && input && drawParameters && (entry[1] == 6 || entry[1] == 8);
             const bool scalarSystemValue = frontFace || drawId;
+            const bool integerInput = type == 1 && input && !entry[1] && (entry[3] == 1 || entry[3] == 2);
             const bool unsignedValue = entry[3] == 1 && (scalarSystemValue || (type == 2 && !input));
             const bool positionValue = entry[1] == 1 && (type == 3 || (type == 2 && input) || (type == 1 && !input));
             if (entry[0] >= 32 || (entry[2] != 15 && !(scalarSystemValue && entry[2] == 1)) ||
-                (entry[3] != 3 && !unsignedValue) || entry[4] ||
+                (entry[3] != 3 && !unsignedValue && !integerInput) || entry[4] ||
                 (entry[1] && !positionValue && !scalarSystemValue))
                 return false;
         }

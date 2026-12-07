@@ -27,11 +27,14 @@ struct DxStreamOutput {
     std::vector<DxStreamOutputEntry> entries;
 };
 
+enum class DxComponentType : uint8_t { Uint = 1, Sint, Float };
+
 struct DxShaderCode {
     VkShaderStageFlagBits stage{};
     uint32_t inputMask = 0;
     uint32_t outputMask = 0;
     uint32_t unsignedOutputMask = 0;
+    std::array<DxComponentType, 32> inputTypes{};
     std::array<bool, 128> unsignedResources{};
     std::array<bool, 128> comparisonResources{};
     std::array<uint16_t, 128> resourceSamplers{};
