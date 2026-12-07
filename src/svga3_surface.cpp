@@ -35,6 +35,7 @@ size_t svga3_format_bytes_per_pixel(SVGA3dSurfaceFormat format) {
         case SVGA3D_BUFFER:
         case SVGA3D_LUMINANCE8:
         case SVGA3D_ALPHA8:
+        case SVGA3D_R8_UNORM:
             return 1;
 
         case SVGA3D_R5G6B5:
@@ -50,12 +51,17 @@ size_t svga3_format_bytes_per_pixel(SVGA3dSurfaceFormat format) {
         case SVGA3D_V8U8:
         case SVGA3D_CxV8U8:
         case SVGA3D_R_S10E5:
+        case SVGA3D_R8G8_UNORM:
             return 2;
 
         case SVGA3D_X8R8G8B8:
         case SVGA3D_A8R8G8B8:
         case SVGA3D_B8G8R8A8_UNORM:
         case SVGA3D_B8G8R8X8_UNORM:
+        case SVGA3D_D24_UNORM_S8_UINT:
+        case SVGA3D_D32_FLOAT:
+        case SVGA3D_R10G10B10A2_UINT:
+        case SVGA3D_R11G11B10_FLOAT:
         case SVGA3D_Z_D32:
         case SVGA3D_Z_D24S8:
         case SVGA3D_Z_D24X8:
@@ -76,9 +82,12 @@ size_t svga3_format_bytes_per_pixel(SVGA3dSurfaceFormat format) {
         case SVGA3D_ARGB_S10E5:
         case SVGA3D_RG_S23E8:
         case SVGA3D_A16B16G16R16:
+        case SVGA3D_R16G16B16A16_FLOAT:
+        case SVGA3D_D32_FLOAT_S8X24_UINT:
             return 8;
 
         case SVGA3D_ARGB_S23E8:
+        case SVGA3D_R32G32B32A32_FLOAT:
             return 16;
 
         case SVGA3D_DXT1:
@@ -101,6 +110,8 @@ bool svga3_format_has_stencil(SVGA3dSurfaceFormat format) {
     switch (format) {
         case SVGA3D_Z_D24S8:
         case SVGA3D_Z_D24S8_INT:
+        case SVGA3D_D24_UNORM_S8_UINT:
+        case SVGA3D_D32_FLOAT_S8X24_UINT:
             return true;
         default:
             return false;
@@ -109,6 +120,7 @@ bool svga3_format_has_stencil(SVGA3dSurfaceFormat format) {
 
 bool svga3_format_is_depth_stencil(SVGA3dSurfaceFormat format) {
     switch (format) {
+        case SVGA3D_D32_FLOAT:
         case SVGA3D_Z_D32:
         case SVGA3D_Z_D16:
         case SVGA3D_Z_D24S8:
@@ -117,6 +129,8 @@ bool svga3_format_is_depth_stencil(SVGA3dSurfaceFormat format) {
         case SVGA3D_Z_DF16:
         case SVGA3D_Z_DF24:
         case SVGA3D_Z_D24S8_INT:
+        case SVGA3D_D24_UNORM_S8_UINT:
+        case SVGA3D_D32_FLOAT_S8X24_UINT:
             return true;
         default:
             return false;
@@ -941,9 +955,8 @@ const SurfaceMipLevel* VlknSurface::getMipInfo(uint32_t mipLevel) const {
     return nullptr;
 }
 
-/* Guest D24 stores depth in bits 31:8 and stencil in bits 7:0. Vulkan
- * buffer copies expose separate depth and stencil planes; copying the
- * guest word directly loses stencil and puts depth in the wrong bits. */
+/* Vulkan buffer copies use separate depth and stencil planes. The legacy
+ * D24 and DX D24 formats place stencil at opposite ends of the guest word. */
 Svga3VlknStatus VlknSurface::dmaPackedDepth(bool upload, uint32_t mipLevel,
                                           const SVGA3dBox *box, void *guestData,
                                           size_t guestStride, uint32_t face) {
@@ -954,7 +967,10 @@ Svga3VlknStatus VlknSurface::dmaPackedDepth(bool upload, uint32_t mipLevel,
     if (pixels > SIZE_MAX / (stencil ? 5 : 4)) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     const size_t depthBytes = pixels * 4;
     const size_t bytes = depthBytes + (stencil ? pixels : 0);
-    const size_t stride = guestStride ? guestStride : size_t(area.w) * 4;
+    const bool depth32Stencil = m_svgaFormat == SVGA3D_D32_FLOAT_S8X24_UINT;
+    const bool dxDepth24 = m_svgaFormat == SVGA3D_D24_UNORM_S8_UINT;
+    const size_t texelBytes = depth32Stencil ? 8 : 4;
+    const size_t stride = guestStride ? guestStride : size_t(area.w) * texelBytes;
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     auto st = m_backend->createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
@@ -969,8 +985,15 @@ Svga3VlknStatus VlknSurface::dmaPackedDepth(bool upload, uint32_t mipLevel,
     auto *guest = static_cast<uint8_t*>(guestData);
     if (upload) {
         for (size_t i = 0; i < pixels; ++i) {
+            const auto *texel = guest + (i / area.w) * stride + (i % area.w) * texelBytes;
             uint32_t packed;
-            memcpy(&packed, guest + (i / area.w) * stride + (i % area.w) * 4, 4);
+            memcpy(&packed, texel, 4);
+            if (depth32Stencil || dxDepth24) {
+                const uint32_t depth = depth32Stencil ? packed : (packed & 0xffffffu);
+                memcpy(plane + i * 4, &depth, 4);
+                plane[depthBytes + i] = texel[depth32Stencil ? 4 : 3];
+                continue;
+            }
             if (m_vkFormat == VK_FORMAT_D32_SFLOAT) {
                 const float depth = float(packed >> 8) / 16777215.0f;
                 memcpy(plane + i * 4, &depth, 4);
@@ -1024,14 +1047,23 @@ Svga3VlknStatus VlknSurface::dmaPackedDepth(bool upload, uint32_t mipLevel,
     st = m_backend->flushCommandBuffer();
     if (st == SVGA3_VLKN_SUCCESS && !upload) {
         for (size_t i = 0; i < pixels; ++i) {
+            auto *texel = guest + (i / area.w) * stride + (i % area.w) * texelBytes;
+            if (depth32Stencil) {
+                memcpy(texel, plane + i * 4, 4);
+                memset(texel + 4, 0, 4);
+                texel[4] = plane[depthBytes + i];
+                continue;
+            }
             uint32_t depth;
             if (m_vkFormat == VK_FORMAT_D32_SFLOAT) {
                 float value;
                 memcpy(&value, plane + i * 4, 4);
                 depth = uint32_t(std::lround(std::clamp(double(value), 0.0, 1.0) * 16777215.0));
             } else memcpy(&depth, plane + i * 4, 4);
-            const uint32_t packed = ((depth & 0xFFFFFF) << 8) | (stencil ? plane[depthBytes + i] : 0);
-            memcpy(guest + (i / area.w) * stride + (i % area.w) * 4, &packed, 4);
+            const uint32_t stencilByte = stencil ? plane[depthBytes + i] : 0;
+            const uint32_t packed = dxDepth24 ? (depth & 0xffffffu) | stencilByte << 24 :
+                ((depth & 0xffffffu) << 8) | stencilByte;
+            memcpy(texel, &packed, 4);
         }
     }
     if (st == SVGA3_VLKN_SUCCESS) {

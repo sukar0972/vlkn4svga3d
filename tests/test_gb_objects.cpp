@@ -780,6 +780,27 @@ int main() {
     CHECK(packet(d, 1094, Svga3GbMobId{16}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{17}) == SVGA3_VLKN_SUCCESS);
 
+    for (const auto format : {SVGA3D_D32_FLOAT_S8X24_UINT, SVGA3D_D24_UNORM_S8_UINT}) {
+        VkFormatProperties properties{};
+        d->backend->dispatch().vkGetPhysicalDeviceFormatProperties(
+            d->backend->physicalDevice(), svga3_format_to_vk(format), &properties);
+        if (!(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) ||
+            !(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) continue;
+        const Svga3GbDefineSurface depthFormat{31, SVGA3D_SURFACE_HINT_DEPTHSTENCIL, uint32_t(format),
+                                              1, 0, 0, {2, 2, 1}};
+        CHECK(packet(d, 1097, depthFormat) == SVGA3_VLKN_SUCCESS);
+        const bool floatDepth = format == SVGA3D_D32_FLOAT_S8X24_UINT;
+        const std::array<uint32_t, 8> input = floatDepth ?
+            std::array<uint32_t, 8>{0x3e800000u, 0x35, 0x3f000000u, 0x71, 0x3f400000u, 0x93, 0x3f800000u, 0x01} :
+            std::array<uint32_t, 8>{0x35200000u, 0x71400000u, 0x93600000u, 0x01ffffffu};
+        std::array<uint32_t, 8> output{};
+        const uint32_t pitch = floatDepth ? 16 : 8;
+        CHECK(svga3_vlkn_surface_dma_upload(d, 31, 0, nullptr, input.data(), pitch) == SVGA3_VLKN_SUCCESS);
+        CHECK(svga3_vlkn_surface_dma_download(d, 31, 0, nullptr, output.data(), pitch) == SVGA3_VLKN_SUCCESS);
+        CHECK(output == input);
+        CHECK(packet(d, 1098, Svga3GbSid{31}) == SVGA3_VLKN_SUCCESS);
+    }
+
     /* GB context + shader: SET_SHADER defines the MOB bytecode in the context
      * and picks up a rebind. ps_3_0: mov oC0, c0. */
     const uint32_t ps[] = {0xFFFF0300, 0x02000001, 0x800F0800, 0xA0E40000, 0x0000FFFF};
