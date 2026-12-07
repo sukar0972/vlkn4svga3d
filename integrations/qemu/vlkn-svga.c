@@ -577,6 +577,21 @@ bool vlkn_svga_owns_display(VlknSvga *s)
     return s && s->scanout_mem && s->scanout_width;
 }
 
+bool vlkn_svga_set_legacy_framebuffer(VlknSvga *s, uint32_t width, uint32_t height,
+                                     uint32_t pitch, uint32_t bpp)
+{
+    if (s->fence_fault) return false;
+    /* Framebuffer registration drains pending writes and discards old-mode
+     * damage before changing the geometry. The caller still owns the old console. */
+    const Svga3VlknStatus status = svga3_vlkn_device_set_framebuffer(s->device,
+        memory_region_get_ram_ptr(s->vram), pci_get_bar_addr(s->pci, 1),
+        memory_region_size(s->vram), width, height, pitch, bpp);
+    if (status == SVGA3_VLKN_ERROR_DEVICE_LOST)
+        fence_fault(s, "could not finish old framebuffer work");
+    if (status != SVGA3_VLKN_SUCCESS) return false;
+    return svga3_vlkn_device_set_vram(s->device, NULL, 0, 0) == SVGA3_VLKN_SUCCESS;
+}
+
 void vlkn_svga_deliver_presents(VlknSvga *s)
 {
     if (s && !s->fence_fault) svga3_vlkn_device_deliver_presents(s->device);
@@ -857,12 +872,8 @@ static int execute_packet(VlknSvga *s, uint8_t *fifo, const uint8_t *packet,
         if (!surface) {
             return -1;
         }
-        uint32_t width = surface_width(surface), height = surface_height(surface);
-        if (svga3_vlkn_device_set_framebuffer(s->device,
-                memory_region_get_ram_ptr(s->vram), pci_get_bar_addr(s->pci, 1),
-                memory_region_size(s->vram), width, height,
-                surface_stride(surface), surface_bits_per_pixel(surface)) != SVGA3_VLKN_SUCCESS ||
-            svga3_vlkn_device_set_vram(s->device, NULL, 0, 0) != SVGA3_VLKN_SUCCESS) {
+        if (!vlkn_svga_set_legacy_framebuffer(s, surface_width(surface), surface_height(surface),
+                                              surface_stride(surface), surface_bits_per_pixel(surface))) {
             return -1;
         }
     }

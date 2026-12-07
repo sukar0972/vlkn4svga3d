@@ -343,6 +343,29 @@ def main():
             machine.submit(wire)
             assert machine.wait_read(0xf0000018, dwords(82)) == dwords(82)
             assert machine.read(0xe0000000, 1024) == dwords(0xffabcdef) * 256
+            # Present in the old mode without a trailing renderer fence, then
+            # kick the size change with an empty FIFO. Change pitch again
+            # with a QEMU-handled fill as the only packet in the FIFO.
+            end = machine.submit(packet(1058, 1, 0, 0, 16, 16, 0, 0))
+            machine.reg(2, 8)
+            machine.reg(3, 8)
+            machine.sync()
+            assert machine.read(0xf000000c, 4) == dwords(end)
+            screenshot = directory / 'legacy-resize.ppm'
+            machine.command('screendump', {'filename': str(screenshot)})
+            assert screenshot.read_bytes().startswith(b'P6\n8 8\n255\n')
+            assert machine.read(0xf0000018, 4) == dwords(82)
+
+            machine.reg(2, 32)
+            machine.reg(3, 24)
+            end = machine.submit(dwords(2, 0xff563412, 0, 0, 32, 24), end)
+            assert machine.read(0xf000000c, 4) == dwords(end)
+            machine.command('screendump', {'filename': str(screenshot)})
+            header = b'P6\n32 24\n255\n'
+            assert screenshot.read_bytes() == header + bytes.fromhex('563412') * (32 * 24)
+            assert machine.read(0xf0000018, 4) == dwords(82)
+            print('Native QEMU legacy resize with empty and 2D-only FIFOs: PASS')
+
             # Wrap a fence across the ring boundary.
             end = machine.submit(dwords(30, 78), start=size - 4)
             assert machine.wait_read(0xf000000c, dwords(end)) == dwords(end)

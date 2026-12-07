@@ -26,6 +26,8 @@ void vlkn_svga_deliver_presents(VlknSvga *renderer);
 /* True while a guest-backed screen target is shown from a host buffer; the
  * device must not scan out VRAM then. */
 bool vlkn_svga_owns_display(VlknSvga *renderer);
+bool vlkn_svga_set_legacy_framebuffer(VlknSvga *renderer, uint32_t width, uint32_t height,
+                                     uint32_t pitch, uint32_t bpp);
 /* Wait for GPU presents into VRAM still in flight; call before the CPU writes
  * the scanout. */
 void vlkn_svga_finish_presents(VlknSvga *renderer);

@@ -211,7 +211,23 @@
      case SVGA_REG_DEPTH:
      case SVGA_REG_MEM_REGS:
      case SVGA_REG_NUM_DISPLAYS:
-@@ -1135,10 +1251,35 @@
+@@ -1126,6 +1242,15 @@
+         int stride = (s->new_depth * s->new_width) / 8;
+         pixman_format_code_t format =
+             qemu_default_pixman_format(s->new_depth, true);
++#ifdef CONFIG_VLKN_SVGA3D
++        if (s->vlkn) {
++            if (vlkn_svga_owns_display(s->vlkn) ||
++                !vlkn_svga_set_legacy_framebuffer(s->vlkn, s->new_width,
++                                                  s->new_height, stride, s->new_depth)) {
++                return;
++            }
++        }
++#endif
+         trace_vmware_setmode(s->new_width, s->new_height, s->new_depth);
+         surface = qemu_create_displaysurface_from(s->new_width, s->new_height,
+                                                   format, stride,
+@@ -1135,10 +1260,35 @@
      }
  }
  
@@ -247,7 +263,7 @@
      if (!s->enable || !s->config) {
          /* in standard vga mode */
          s->vga.hw_ops->gfx_update(&s->vga);
-@@ -1161,6 +1302,12 @@
+@@ -1161,6 +1311,12 @@
      struct pci_vmsvga_state_s *pci = VMWARE_SVGA(dev);
      struct vmsvga_state_s *s = &pci->chip;
  
@@ -260,7 +276,7 @@
      s->index = 0;
      s->enable = 0;
      s->config = 0;
-@@ -1256,6 +1403,11 @@
+@@ -1256,6 +1412,11 @@
      s->vga.con = graphic_console_init(dev, 0, &vmsvga_ops, s);
  
      s->fifo_size = SVGA_FIFO_SIZE;
@@ -272,7 +288,7 @@
      memory_region_init_ram(&s->fifo_ram, NULL, "vmsvga.fifo", s->fifo_size,
                             &error_fatal);
      s->fifo_ptr = memory_region_get_ram_ptr(&s->fifo_ram);
-@@ -1274,6 +1426,10 @@
+@@ -1274,6 +1435,10 @@
      case SVGA_IO_MUL * SVGA_INDEX_PORT: return vmsvga_index_read(s, addr);
      case SVGA_IO_MUL * SVGA_VALUE_PORT: return vmsvga_value_read(s, addr);
      case SVGA_IO_MUL * SVGA_BIOS_PORT: return vmsvga_bios_read(s, addr);
@@ -283,7 +299,7 @@
      default: return -1u;
      }
  }
-@@ -1293,6 +1449,11 @@
+@@ -1293,6 +1458,11 @@
      case SVGA_IO_MUL * SVGA_BIOS_PORT:
          vmsvga_bios_write(s, addr, data);
          break;
@@ -295,7 +311,7 @@
      }
  }
  
-@@ -1326,13 +1487,68 @@
+@@ -1326,13 +1496,68 @@
 +#ifdef CONFIG_VLKN_SVGA3D
 +    if (s->chip.vlkn_enabled && s->chip.vlkn_dx) {
 +        /* vmwgfx writes the index immediately before touching the value
@@ -364,7 +380,7 @@
      DEFINE_PROP_UINT32("vgamem_mb", struct pci_vmsvga_state_s,
                         chip.vga.vram_size_mb, 16),
      DEFINE_PROP_BOOL("global-vmstate", struct pci_vmsvga_state_s,
-@@ -1345,6 +1561,7 @@
+@@ -1345,6 +1570,7 @@
      PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
  
      k->realize = pci_vmsvga_realize;
