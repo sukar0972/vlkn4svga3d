@@ -220,7 +220,7 @@ struct ColorAttachments {
     std::array<VkImageView, 8> views{};
     std::array<VkFormat, 8> formats{};
     VkExtent2D extent{};
-    uint32_t count = 0, mask = 0, unsignedMask = 0, alphaMask = 0;
+    uint32_t count = 0, mask = 0, unsignedMask = 0, alphaMask = 0, opaqueMask = 0;
 };
 
 Svga3VlknStatus colorInput(::Svga3VlknDevice *dev, const DxContext &context, ColorAttachments &colors)
@@ -250,6 +250,17 @@ Svga3VlknStatus colorInput(::Svga3VlknDevice *dev, const DxContext &context, Col
         if (surface->svgaFormat() == SVGA3D_R10G10B10A2_UINT) colors.unsignedMask |= 1u << i;
         if (surface->svgaFormat() == SVGA3D_ALPHA8 || surface->svgaFormat() == SVGA3D_A8_UNORM)
             colors.alphaMask |= 1u << i;
+        switch (surface->svgaFormat()) {
+        case SVGA3D_X8R8G8B8:
+        case SVGA3D_X1R5G5B5:
+        case SVGA3D_B8G8R8X8_TYPELESS:
+        case SVGA3D_B8G8R8X8_UNORM:
+        case SVGA3D_B8G8R8X8_UNORM_SRGB:
+            colors.opaqueMask |= 1u << i;
+            break;
+        default:
+            break;
+        }
     }
     return SVGA3_VLKN_SUCCESS;
 }
@@ -333,6 +344,16 @@ VkBlendFactor alphaBlendFactorForRed(VkBlendFactor factor)
     case VK_BLEND_FACTOR_DST_ALPHA: return VK_BLEND_FACTOR_DST_COLOR;
     case VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA: return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
     case VK_BLEND_FACTOR_SRC_ALPHA_SATURATE: return VK_BLEND_FACTOR_ONE;
+    default: return factor;
+    }
+}
+
+VkBlendFactor opaqueDestinationBlendFactor(VkBlendFactor factor)
+{
+    switch (factor) {
+    case VK_BLEND_FACTOR_DST_ALPHA: return VK_BLEND_FACTOR_ONE;
+    case VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA:
+    case VK_BLEND_FACTOR_SRC_ALPHA_SATURATE: return VK_BLEND_FACTOR_ZERO;
     default: return factor;
     }
 }
@@ -935,6 +956,10 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
             blend.srcColorBlendFactor = alphaBlendFactorForRed(blend.srcAlphaBlendFactor);
             blend.dstColorBlendFactor = alphaBlendFactorForRed(blend.dstAlphaBlendFactor);
             blend.colorBlendOp = blend.alphaBlendOp;
+        }
+        if (colors.opaqueMask & (1u << i)) {
+            blend.srcColorBlendFactor = opaqueDestinationBlendFactor(blend.srcColorBlendFactor);
+            blend.dstColorBlendFactor = opaqueDestinationBlendFactor(blend.dstColorBlendFactor);
         }
         if (i && !backend.features().independentBlend && memcmp(&blend, &output.blends[0], sizeof(blend)))
             return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;

@@ -300,6 +300,25 @@ int main() {
     CHECK(alphaPixels[8 * 16 + 8] == 64);
     CHECK(packet(d, 1098, Svga3GbSid{38}) == SVGA3_VLKN_SUCCESS);
 
+    const Svga3GbDefineSurface xrgbTarget{38, SVGA3D_SURFACE_HINT_RENDERTARGET, SVGA3D_B8G8R8X8_UNORM,
+                                         1, 0, 0, {16, 16, 1}};
+    CHECK(packet(d, 1097, xrgbTarget) == SVGA3_VLKN_SUCCESS);
+    const uint32_t destinationAlphaBlend[28] = {1193, 104, 3, 0, 0x01010701, 0x0f010101, 0};
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, destinationAlphaBlend, sizeof(destinationAlphaBlend),
+                                          &badOffset) == SVGA3_VLKN_SUCCESS);
+    const uint32_t drawOpaque[] = {
+        1187, 28, 7, 38, SVGA3D_B8G8R8X8_UNORM, 3, 0, 0, 1,
+        1161, 8, SVGA3D_INVALID_ID, 7,
+        1176, 20, 7, 0, 0, 0, 0x3e800000,
+        1162, 24, 3, 0, 0, 0, 0, UINT32_MAX,
+        1152, 8, 3, 0, 1194, 4, 3, 1161, 8, SVGA3D_INVALID_ID, 5, 1188, 4, 7,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, drawOpaque, sizeof(drawOpaque), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 38, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK((host1[8 * 16 + 8] & 0x00FFFFFFu) == 0x0000FF00u);
+    CHECK(packet(d, 1098, Svga3GbSid{38}) == SVGA3_VLKN_SUCCESS);
+
     const uint32_t drawVariants[] = {
         1159, 12, 19, 89, sizeof(triangle),
         1153, 12, 3, 0, 0,
