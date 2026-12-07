@@ -282,17 +282,18 @@ Svga3VlknStatus VlknBackend::prepareDxDraw()
 }
 
 void VlknBackend::retireCachedPipeline(VkPipeline pipeline, VkPipelineLayout layout,
-                                       VkRenderPass renderPass, uint64_t serial)
+                                       VkRenderPass renderPass, uint64_t serial, VkDescriptorSetLayout pushLayout)
 {
     if (!pipeline) return;
     if (serial <= m_completedSubmissionSerial) {
         m_dispatch.vkDestroyPipeline(m_device, pipeline, nullptr);
         m_dispatch.vkDestroyPipelineLayout(m_device, layout, nullptr);
         m_dispatch.vkDestroyRenderPass(m_device, renderPass, nullptr);
+        if (pushLayout) m_dispatch.vkDestroyDescriptorSetLayout(m_device, pushLayout, nullptr);
         return;
     }
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_retiredObjects.push_back({VK_NULL_HANDLE, {}, serial, pipeline, layout, renderPass, {}});
+    m_retiredObjects.push_back({VK_NULL_HANDLE, {}, serial, pipeline, layout, renderPass, {}, pushLayout});
 }
 
 void VlknBackend::retireDxSampler(VkSampler sampler, uint64_t serial)
@@ -308,12 +309,13 @@ void VlknBackend::retireDxSampler(VkSampler sampler, uint64_t serial)
 }
 
 void VlknBackend::retireDrawPipeline(VkPipeline pipeline, VkPipelineLayout layout,
-                                     VkRenderPass renderPass, VkFramebuffer framebuffer, VkDescriptorSet set)
+                                     VkRenderPass renderPass, VkFramebuffer framebuffer, VkDescriptorSet set,
+                                     VkDescriptorSetLayout pushLayout)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     std::vector<VkDescriptorSet> sets;
     if (set) sets.push_back(set);
-    m_retiredObjects.push_back({framebuffer, std::move(sets), m_recordingSerial, pipeline, layout, renderPass});
+    m_retiredObjects.push_back({framebuffer, std::move(sets), m_recordingSerial, pipeline, layout, renderPass, {}, pushLayout});
     ++m_recordedDxDraws;
 }
 
@@ -338,6 +340,7 @@ void VlknBackend::cleanupRetiredObjects(bool forceAll) {
         if (!it->sets.empty() && m_dispatch.vkFreeDescriptorSets)
             m_dispatch.vkFreeDescriptorSets(m_device, m_descriptorPool, uint32_t(it->sets.size()), it->sets.data());
         if (it->sampler) m_dispatch.vkDestroySampler(m_device, it->sampler, nullptr);
+        if (it->pushLayout) m_dispatch.vkDestroyDescriptorSetLayout(m_device, it->pushLayout, nullptr);
         it = m_retiredObjects.erase(it);
     }
 }

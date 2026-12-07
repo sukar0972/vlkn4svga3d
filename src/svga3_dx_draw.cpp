@@ -795,7 +795,8 @@ void svga3_dx_release_draw_resources(::Svga3VlknDevice *dev, DxContext &context)
 {
     if (dev->backend) {
         for (const auto &entry : context.drawPipelines)
-            dev->backend->retireCachedPipeline(entry.pipeline, entry.layout, entry.renderPass, entry.serial);
+            dev->backend->retireCachedPipeline(entry.pipeline, entry.layout, entry.renderPass,
+                                               entry.serial, entry.pushLayout);
     }
     context.drawPipelines.clear();
     svga3_dx_release_samplers(dev, context);
@@ -984,10 +985,13 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
             constexpr size_t maxPipelines = 16;
             if (cache.size() == maxPipelines) {
                 const auto &evicted = cache.front();
-                backend.retireCachedPipeline(evicted.pipeline, evicted.layout, evicted.renderPass, evicted.serial);
+                backend.retireCachedPipeline(evicted.pipeline, evicted.layout, evicted.renderPass,
+                                             evicted.serial, evicted.pushLayout);
                 cache.erase(cache.begin());
             }
-            cache.push_back({std::move(key), objects.pipeline, objects.layout, objects.renderPass, 0});
+            const auto pushLayout = descriptors.push ? std::exchange(objects.descriptorLayout, VK_NULL_HANDLE) :
+                                                       VK_NULL_HANDLE;
+            cache.push_back({std::move(key), objects.pipeline, objects.layout, objects.renderPass, pushLayout, 0});
             objects.ownsPipeline = false;
         } else {
             std::rotate(cached, std::next(cached), cache.end());
@@ -995,10 +999,12 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
         cache.back().serial = backend.recordingSerial();
     }
     // Transient objects and cached pipelines are retired against submission serials.
+    const auto pushLayout = descriptors.push ? std::exchange(objects.descriptorLayout, VK_NULL_HANDLE) :
+                                               VK_NULL_HANDLE;
     backend.retireDrawPipeline(objects.ownsPipeline ? objects.pipeline : VK_NULL_HANDLE,
                                objects.ownsPipeline ? objects.layout : VK_NULL_HANDLE,
                                objects.ownsPipeline ? objects.renderPass : VK_NULL_HANDLE,
-                               objects.framebuffer, objects.descriptors);
+                               objects.framebuffer, objects.descriptors, pushLayout);
     for (auto *sampler : descriptors.samplers) {
         if (sampler) sampler->serial = backend.recordingSerial();
     }

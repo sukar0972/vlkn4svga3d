@@ -204,6 +204,7 @@ struct DxCachedPipeline {
     VkPipeline pipeline{};
     VkPipelineLayout layout{};
     VkRenderPass renderPass{};
+    VkDescriptorSetLayout pushLayout{};
     uint64_t serial = 0;
 };
 
