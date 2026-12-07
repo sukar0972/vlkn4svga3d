@@ -22,7 +22,7 @@ def packet(command, *values):
 
 
 class TestMachine:
-    def __init__(self, binary, directory, kernel=None, dx=False):
+    def __init__(self, binary, directory, kernel=None, dx=False, trace_damage=False):
         self.dx = dx
         self.log = open(directory / 'qemu.log', 'w')
         args = [
@@ -32,6 +32,8 @@ class TestMachine:
             '-qtest', f'unix:{directory}/qtest.sock,server=on,wait=off',
             '-qmp', f'unix:{directory}/qmp.sock,server=on,wait=off',
         ]
+        if trace_damage:
+            args += ['-trace', 'enable=vlkn_display_damage']
         if kernel:
             args.remove('-S')
             args += ['-kernel', os.path.abspath(kernel), '-debugcon', f'file:{directory}/guest.log',
@@ -167,6 +169,48 @@ class TestMachine:
                 self.proc.kill()
                 self.proc.wait()
         self.log.close()
+
+
+def test_legacy_resize_damage(binary, directory):
+    # DX permits the host import used by the asynchronous present. The
+    # console remains in legacy VRAM mode throughout this test.
+    machine = TestMachine(binary, directory, dx=True, trace_damage=True)
+    log = directory / 'qemu.log'
+    try:
+        machine.configure()
+        wire = packet(1040, 1, 1 << 6, 2, 1, 0, 0, 0, 0, 0, 16, 16, 1)
+        wire += packet(1045, 1)
+        wire += packet(1050, 1, 2, 1, 0, 0)
+        wire += packet(1057, 1, 1, 0xff2468ac, 0x3f800000, 0, 0, 0, 16, 16)
+        present = packet(1058, 1, 0, 0, 16, 16, 0, 0)
+        # Verify the trace captures a real full-size damage notification.
+        end = machine.submit(wire + present + dwords(30, 77))
+        assert machine.wait_read(0xf0000018, dwords(77)) == dwords(77)
+        machine.sync()
+        old_damage = 'vlkn_display_damage 0,0 16x16 on 16x16'
+        assert log.read_text().count(old_damage) == 1
+
+        # Put the present and the legacy resize in a single FIFO pass so
+        # damage is still queued when the console changes. The 2D readback
+        # waits for the GPU without registering a new renderer framebuffer.
+        define_screen = dwords(34, 44, 0, 3, 8, 8, 0, 0, 0xfffffffe, 0, 32, 0)
+        define_gmrfb = dwords(36, 0xfffffffe, 0, 32, 0x1820)
+        readback = dwords(38, 0, 0, 0, 0, 1, 1, 0)
+        end = machine.submit(present + define_screen + define_gmrfb + readback, end)
+        assert machine.read(0xf000000c, 4) == dwords(end)
+        assert machine.read(0xf0000018, 4) == dwords(77)
+        machine.sync()
+        screenshot = directory / 'legacy-damage.ppm'
+        machine.command('screendump', {'filename': str(screenshot)})
+        assert screenshot.read_bytes().startswith(b'P6\n8 8\n255\n')
+        trace = log.read_text()
+        assert 'vlkn_display_damage 0,0 16x16 on 8x8' not in trace, (
+            'old-mode present damage was delivered after the legacy resize'
+        )
+        assert trace.count('vlkn_display_damage ') == 1, 'unexpected extra renderer damage during resize'
+        print('Native QEMU legacy resize discards old-mode damage: PASS')
+    finally:
+        machine.close()
 
 
 def test_command_buffers(binary, directory):
@@ -440,6 +484,8 @@ def main():
         assert '[Vulkan Validation ERROR]' not in log and '[Vulkan Validation WARN]' not in log, str(path)
     result = json.loads((output / 'result.json').read_text())
     result['passed'] = True
+    with tempfile.TemporaryDirectory(prefix='vlkn-damage-') as temp:
+        test_legacy_resize_damage(os.path.abspath(args.qemu), pathlib.Path(temp))
     with tempfile.TemporaryDirectory(prefix='vlkn-cb-') as temp:
         test_command_buffers(os.path.abspath(args.qemu), pathlib.Path(temp))
     (output / 'result.json').write_text(json.dumps(result, indent=2) + '\n')

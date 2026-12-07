@@ -21,6 +21,7 @@
 #include <sys/ioctl.h>
 #endif
 #include "vlkn-svga.h"
+#include "trace.h"
 #undef PCI_VENDOR_ID_VMWARE
 #include <svga3_vlkn.h>
 #include <vmsvga/svga3d_caps.h>
@@ -174,6 +175,11 @@ static void display_update(void *opaque, int32_t x, int32_t y,
                            int32_t width, int32_t height)
 {
     VlknSvga *s = opaque;
+    if (trace_event_get_state_backends(TRACE_VLKN_DISPLAY_DAMAGE)) {
+        DisplaySurface *surface = qemu_console_surface(s->console);
+        if (surface)
+            trace_vlkn_display_damage(x, y, width, height, surface_width(surface), surface_height(surface));
+    }
     if (!vlkn_svga_owns_display(s)) {
         memory_region_set_dirty(s->vram, 0, memory_region_size(s->vram));
     }
