@@ -330,9 +330,10 @@ static uint32_t queryDxCapability(Svga3VlknDevice *dev, uint32_t index)
     if (index < 100 || index > 243) return 0;
     auto format = static_cast<SVGA3dSurfaceFormat>(index - 99);
     uint32_t flags = svga3_vlkn::svga3_dx_supports_vertex_format(backend, format) ? supported | vertex : 0;
-    const bool depthAlias = format == SVGA3D_R24_UNORM_X8 || format == SVGA3D_R32_FLOAT_X8X24;
-    if (format == SVGA3D_R24_UNORM_X8) format = SVGA3D_D24_UNORM_S8_UINT;
-    if (format == SVGA3D_R32_FLOAT_X8X24) format = SVGA3D_D32_FLOAT_S8X24_UINT;
+    const bool aliasDepth24 = format == SVGA3D_R24_UNORM_X8 || format == SVGA3D_X24_G8_UINT;
+    const bool aliasDepth32 = format == SVGA3D_R32_FLOAT_X8X24 || format == SVGA3D_X32_G8X24_UINT;
+    if (aliasDepth24) format = SVGA3D_D24_UNORM_S8_UINT;
+    if (aliasDepth32) format = SVGA3D_D32_FLOAT_S8X24_UINT;
     if (format == SVGA3D_BUFFER) return supported;
     const auto vkFormat = svga3_format_to_vk(format);
     if (vkFormat == VK_FORMAT_UNDEFINED ||
@@ -343,7 +344,7 @@ static uint32_t queryDxCapability(Svga3VlknDevice *dev, uint32_t index)
     if (!(available & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) return flags;
 
     flags |= supported | sample;
-    if (depthAlias) return flags;
+    if (aliasDepth24 || aliasDepth32) return flags;
     if (available & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) flags |= color;
     if (available & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) flags |= depth;
     if (available & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) flags |= blend;

@@ -67,7 +67,7 @@ public:
     void attachScanout(const FramebufferInfo &framebuffer);
     Svga3VlknStatus detachScanout();
     VkImageView sampledView(VkImageViewType type, uint32_t baseMip, uint32_t mipCount,
-                            uint32_t baseLayer, uint32_t layerCount, bool srgb);
+                            uint32_t baseLayer, uint32_t layerCount, bool srgb, bool stencil = false);
     VkImageLayout currentLayout() const {
         if (m_subresourceLayouts.empty()) return m_currentLayout;
         for (auto layout:m_subresourceLayouts) if (layout!=m_subresourceLayouts[0]) return VK_IMAGE_LAYOUT_UNDEFINED;

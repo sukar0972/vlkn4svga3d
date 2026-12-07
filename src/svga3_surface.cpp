@@ -1070,9 +1070,9 @@ VkImageView VlknSurface::sampledView(bool srgb) {
 }
 
 VkImageView VlknSurface::sampledView(VkImageViewType type, uint32_t baseMip, uint32_t mipCount,
-                                      uint32_t baseLayer, uint32_t layerCount, bool srgb)
+                                      uint32_t baseLayer, uint32_t layerCount, bool srgb, bool stencil)
 {
-    if (!m_image || !mipCount || uint64_t(baseMip) + mipCount > m_mipLevels ||
+    if (!m_image || (stencil && !(nativeAspectMask() & VK_IMAGE_ASPECT_STENCIL_BIT)) || !mipCount || uint64_t(baseMip) + mipCount > m_mipLevels ||
         !layerCount || uint64_t(baseLayer) + layerCount > m_arrayLayers)
         return VK_NULL_HANDLE;
 
@@ -1100,10 +1100,11 @@ VkImageView VlknSurface::sampledView(VkImageViewType type, uint32_t baseMip, uin
         return VK_NULL_HANDLE;
     }
 
-    if (type == defaultSampledViewType() && !baseMip && mipCount == m_viewMipLevels && !baseLayer && layerCount == m_arrayLayers)
+    if (!stencil && type == defaultSampledViewType() && !baseMip && mipCount == m_viewMipLevels && !baseLayer && layerCount == m_arrayLayers)
         return sampledView(srgb);
 
-    const std::array<uint32_t, 6> key{uint32_t(type), baseMip, mipCount, baseLayer, layerCount, srgb};
+    const uint32_t viewFlags = uint32_t(srgb) | (uint32_t(stencil) << 1);
+    const std::array<uint32_t, 6> key{uint32_t(type), baseMip, mipCount, baseLayer, layerCount, viewFlags};
     auto found = m_sampledViews.find(key);
     if (found != m_sampledViews.end()) return found->second;
     if (m_sampledViews.size() >= SVGA3_MAX_RT_VIEWS) return VK_NULL_HANDLE;
@@ -1113,7 +1114,8 @@ VkImageView VlknSurface::sampledView(VkImageViewType type, uint32_t baseMip, uin
     info.viewType = type;
     info.format = viewFormat(srgb);
     info.components = sampleComponents(m_svgaFormat);
-    const VkImageAspectFlags aspect = m_isDepthStencil ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+    const VkImageAspectFlags aspect = stencil ? VK_IMAGE_ASPECT_STENCIL_BIT :
+                                     m_isDepthStencil ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
     info.subresourceRange = {aspect, baseMip, mipCount, baseLayer, layerCount};
     VkImageView view = VK_NULL_HANDLE;
     if (m_backend->dispatch().vkCreateImageView(m_backend->device(), &info, nullptr, &view) != VK_SUCCESS)

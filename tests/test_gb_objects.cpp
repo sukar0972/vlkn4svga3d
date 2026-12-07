@@ -954,6 +954,35 @@ int main() {
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFFFF0000u);
     CHECK(packet(d, 1098, Svga3GbSid{34}) == SVGA3_VLKN_SUCCESS);
+    const uint32_t psStencilRead[] = {
+        0x40, 27, 0x03000065, 0x001020f2, 0,
+        0x04001858, 0x00107000, 0, 0x4444, 0x02000068, 1,
+        0x0a00002d, 0x001000f2, 0, 0x00004002, 0, 0, 0, 0, 0x00107e46, 0,
+        0x05000056, 0x001020f2, 0, 0x00100006, 0, 0x0100003e,
+    };
+    memcpy(page(ppnOf(60)) + 2800, psStencilRead, sizeof(psStencilRead));
+    for (const bool wideDepth : {false, true}) {
+        const auto format = wideDepth ? SVGA3D_D32_FLOAT_S8X24_UINT : SVGA3D_D24_UNORM_S8_UINT;
+        const auto alias = wideDepth ? SVGA3D_X32_G8X24_UINT : SVGA3D_X24_G8_UINT;
+        const Svga3GbDefineSurface sampledStencil{34, SVGA3D_SURFACE_HINT_DEPTHSTENCIL,
+                                                  format, 1, 0, 0, {2, 2, 1}};
+        CHECK(packet(d, 1097, sampledStencil) == SVGA3_VLKN_SUCCESS);
+        const uint32_t depth24StencilTexels[] = {0x01000000, 0, 0, 0};
+        const uint32_t depth32StencilTexels[] = {0, 1, 0, 0, 0, 0, 0, 0};
+        CHECK(svga3_vlkn_surface_dma_upload(d, 34, 0, nullptr,
+                  wideDepth ? depth32StencilTexels : depth24StencilTexels, wideDepth ? 16 : 8) ==
+              SVGA3_VLKN_SUCCESS);
+        const uint32_t readStencil[] = {
+            1201, 12, 11, 2, sizeof(psStencilRead), 1203, 16, 4, 11, 18, 2800, 1150, 8, 11, 2,
+            1185, 32, 3, 34, alias, 3, 0, 0, 1, 1, 1149, 12, 0, 2, 3,
+            1152, 8, 3, 0, 1186, 4, 3, 1202, 4, 11,
+        };
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, readStencil, sizeof(readStencil), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+        CHECK(host1[8 * 16 + 8] == 0xFFFFFFFFu);
+        CHECK(packet(d, 1098, Svga3GbSid{34}) == SVGA3_VLKN_SUCCESS);
+    }
     CHECK(packet(d, 1098, Svga3GbSid{29}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{29}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1098, Svga3GbSid{24}) == SVGA3_VLKN_SUCCESS);

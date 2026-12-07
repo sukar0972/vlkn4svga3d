@@ -429,12 +429,14 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, DxContext &context, co
             const auto &range = view->second;
             auto *surface = dev->surfaceMgr->getSurface(range.sid);
             if (!surface || !surface->image()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+            const bool stencil = range.format == SVGA3D_X24_G8_UINT || range.format == SVGA3D_X32_G8X24_UINT;
+            const bool unsignedView = stencil || surface->svgaFormat() == SVGA3D_R10G10B10A2_UINT;
             if (std::find(colors.surfaces.begin(), colors.surfaces.end(), surface) != colors.surfaces.end() ||
                 surface == depth || (shader.comparisonResources[binding.guestSlot] && !surface->isDepthStencil()) ||
-                shader.unsignedResources[binding.guestSlot] != (surface->svgaFormat() == SVGA3D_R10G10B10A2_UINT))
+                shader.unsignedResources[binding.guestSlot] != unsignedView)
                 return unsupportedDraw("shader resource binding");
             const VkImageView image = surface->sampledView(binding.viewType, range.firstMip, range.mipCount,
-                                                          range.firstLayer, range.layerCount, range.srgb);
+                                                          range.firstLayer, range.layerCount, range.srgb, stencil);
             if (!image) return unsupportedDraw("shader resource binding");
             descriptors.images.back() = {VK_NULL_HANDLE, image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             descriptors.imageSurfaces.emplace_back(surface, shader.stage);
@@ -450,8 +452,8 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, DxContext &context, co
                     auto &backend = *dev->backend;
                     backend.dispatch().vkGetPhysicalDeviceFormatProperties(backend.physicalDevice(),
                         surface->viewFormat(range.srgb), &properties);
-                    if (!(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
-                        return unsupportedFormat("linear filtering", surface->svgaFormat());
+                    if (unsignedView || !(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
+                        return unsupportedFormat("linear filtering", range.format);
                     break;
                 }
             }
