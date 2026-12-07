@@ -1091,7 +1091,8 @@ Svga3VlknStatus VlknSurface::dmaUpload(uint32_t mipLevel,
             Svga3VlknStatus st = reserved ? m_backend->createBuffer(
                 m_bufferSize,
                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-                VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                (m_svgaFormat == SVGA3D_BUFFER ? VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT : 0),
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                 &newBuffer, &newMemory) : SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
             if (st == SVGA3_VLKN_SUCCESS && m_bufferMapped &&

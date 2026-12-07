@@ -260,6 +260,14 @@ int main() {
           SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF00FFFFu);
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, draw, sizeof(draw), &badOffset) == SVGA3_VLKN_SUCCESS);
+    const float white[] = {1, 1, 1, 1};
+    CHECK(svga3_vlkn_surface_dma_upload(d, 23, 0, nullptr, white, sizeof(white)) == SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0xFF00FFFFu);
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, draw, sizeof(draw), &badOffset) == SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0xFFFFFFFFu);
     CHECK(packet(d, 1098, Svga3GbSid{23}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{23}) == SVGA3_VLKN_SUCCESS);
 
