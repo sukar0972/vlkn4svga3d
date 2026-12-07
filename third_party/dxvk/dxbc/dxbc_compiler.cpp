@@ -7888,7 +7888,14 @@ namespace dxvk {
           result.ctype  = entry->componentType;
           result.ccount = entry->componentMask.popCount();
         }
-        
+
+        // SVGA element layouts supply the actual storage type. Preserve raw
+        // register bits after Vulkan fetch so DXBC conversions see that type.
+        switch (m_moduleInfo.options.vertexInputComponents.at(regIdx)) {
+          case 1: result.ctype = DxbcScalarType::Uint32; break;
+          case 2: result.ctype = DxbcScalarType::Sint32; break;
+          case 3: result.ctype = DxbcScalarType::Float32; break;
+        }
         return result;
       }
 

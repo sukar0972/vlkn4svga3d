@@ -1082,7 +1082,6 @@ int main() {
             0x08a92d12, 3, 2, 0, 0, 0, 15, 3, 0, 1, 0, 15, 1, 0, 2, 8, 1, 1, 0,
             0, 1, 15, 3, 0, 1, 0, 15, 3, 0,
         };
-        memcpy(page(ppnOf(60)) + 1728, vsInstanceId, sizeof(vsInstanceId));
         const uint32_t instanceIdDraw[] = {
             1201, 12, 10, 1, sizeof(vsInstanceId), 1203, 16, 4, 10, 18, 1728,
             1150, 8, 10, 1, 1150, 8, 6, 2,
@@ -1092,10 +1091,15 @@ int main() {
             1154, 16, 3, 1, 0, 1,
             1157, 4, 1, 1192, 4, 2, 1150, 8, 5, 1, 1202, 4, 10,
         };
-        CHECK(svga3_vlkn_command_buffer_execute(d, 4, instanceIdDraw, sizeof(instanceIdDraw), &badOffset) ==
-              SVGA3_VLKN_SUCCESS);
-        CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
-        CHECK(host1[8 * 16 + 8] == 0xFF00FF00u);
+        for (uint32_t signatureType : {1u, 3u}) {
+            auto shader = std::vector<uint32_t>(std::begin(vsInstanceId), std::end(vsInstanceId));
+            shader[shader[1] + 4 + 5 + 3] = signatureType;
+            memcpy(page(ppnOf(60)) + 1728, shader.data(), sizeof(vsInstanceId));
+            CHECK(svga3_vlkn_command_buffer_execute(d, 4, instanceIdDraw, sizeof(instanceIdDraw), &badOffset) ==
+                  SVGA3_VLKN_SUCCESS);
+            CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+            CHECK(host1[8 * 16 + 8] == 0xFF00FF00u);
+        }
     }
     CHECK(packet(d, 1098, Svga3GbSid{27}) == SVGA3_VLKN_SUCCESS);
 

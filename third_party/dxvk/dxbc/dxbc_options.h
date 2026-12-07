@@ -1,6 +1,7 @@
 // Adapted from DXVK to use standalone compiler options.
 #pragma once
 
+#include <array>
 #include <vulkan/vulkan.h>
 #include "../util/util_flags.h"
 
@@ -18,6 +19,7 @@ namespace dxvk {
   struct DxbcOptions {
     uint32_t loopBudget = 0;
     uint32_t alphaAsRed = 0;
+    std::array<uint8_t, 32> vertexInputComponents{};
 
     // Clamp oDepth in fragment shaders if the depth
     // clip device feature is not supported

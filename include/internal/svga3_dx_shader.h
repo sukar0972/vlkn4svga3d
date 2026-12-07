@@ -45,9 +45,15 @@ struct DxShaderCode {
     std::vector<char> uniforms;
 };
 
+struct DxShaderVariant {
+    const DxStreamOutput *streamOutput = nullptr;
+    uint32_t alphaAsRed = 0;
+    const std::array<DxComponentType, 32> *vertexTypes = nullptr;
+};
+
 // The SVGA shader body is tokenized DXBC, followed by optional signatures.
 Svga3VlknStatus compileDxShader(const uint32_t *words, size_t count, uint32_t type, DxShaderCode &out,
-                                 const DxStreamOutput *streamOutput = nullptr, uint32_t alphaAsRed = 0);
+                                 const DxShaderVariant &variant = {});
 
 }
 #endif

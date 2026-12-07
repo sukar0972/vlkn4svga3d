@@ -114,6 +114,8 @@ struct InputState {
     std::vector<VkVertexInputBindingDescription> bindings;
     std::vector<VkVertexInputAttributeDescription> attributes;
     std::array<VlknSurface *, 32> surfaces{};
+    std::array<DxComponentType, 32> types{};
+    bool hasTypeOverrides = false;
 };
 
 Svga3VlknStatus vertexInput(::Svga3VlknDevice *dev, const DxContext &context, const DxShaderCode &shader,
@@ -134,7 +136,11 @@ Svga3VlknStatus vertexInput(::Svga3VlknDevice *dev, const DxContext &context, co
             return SVGA3_VLKN_ERROR_INVALID_PARAM;
 
         const auto [format, bytes, type] = vertexFormat(element.format);
-        if (format == VK_FORMAT_UNDEFINED || type != shader.inputTypes[element.location]) return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
+        if (format == VK_FORMAT_UNDEFINED) return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
+        if (type != shader.inputTypes[element.location]) {
+            input.types[element.location] = type;
+            input.hasTypeOverrides = true;
+        }
         auto &backend = *dev->backend;
         VkFormatProperties properties{};
         backend.dispatch().vkGetPhysicalDeviceFormatProperties(backend.physicalDevice(), format, &properties);
@@ -630,7 +636,10 @@ Svga3VlknStatus prepareCapture(::Svga3VlknDevice *dev, const DxContext &context,
         capture.sizes[i] = capture.bytesWritten[i];
         if (!capture.sizes[i]) capture.offsets[i] = 0;
     }
-    return compileDxShader(producer.words.data(), producer.words.size(), producer.type, shader, &output->second);
+    DxShaderVariant variant;
+    variant.streamOutput = &output->second;
+    if (!geometry && input.hasTypeOverrides) variant.vertexTypes = &input.types;
+    return compileDxShader(producer.words.data(), producer.words.size(), producer.type, shader, variant);
 }
 
 std::vector<uint64_t> pipelineKey(const DxContext &context, bool ps, bool gs,
@@ -1015,17 +1024,28 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     status = createDescriptors(objects, context, descriptors);
     if (status != SVGA3_VLKN_SUCCESS) return status;
     if (objects.ownsPipeline) {
-        const auto &vertex = feedback && !gs ? captureShader : *vs;
+        DxShaderCode typedVertex;
+        const auto *vertex = feedback && !gs ? &captureShader : vs;
         const auto *geometry = feedback && gs ? &captureShader : gs;
+        if (vertex == vs && input.hasTypeOverrides) {
+            const auto &source = context.shaders.at(context.activeShaders[0]).words;
+            DxShaderVariant variant;
+            variant.vertexTypes = &input.types;
+            status = compileDxShader(source.data(), source.size(), 1, typedVertex, variant);
+            if (status != SVGA3_VLKN_SUCCESS) return status;
+            vertex = &typedVertex;
+        }
         DxShaderCode alphaShader;
         const auto *pixel = ps;
         if (ps && (colors.alphaMask & ps->outputMask)) {
             const auto &source = context.shaders.at(context.activeShaders[1]).words;
-            status = compileDxShader(source.data(), source.size(), 2, alphaShader, nullptr, colors.alphaMask);
+            DxShaderVariant variant;
+            variant.alphaAsRed = colors.alphaMask;
+            status = compileDxShader(source.data(), source.size(), 2, alphaShader, variant);
             if (status != SVGA3_VLKN_SUCCESS) return status;
             pixel = &alphaShader;
         }
-        status = createPipeline(objects, vertex, pixel, geometry, colors, topology, restart, input, depth, output);
+        status = createPipeline(objects, *vertex, pixel, geometry, colors, topology, restart, input, depth, output);
         if (status != SVGA3_VLKN_SUCCESS) return status;
     }
     status = createFramebuffer(objects, colors, depth);
