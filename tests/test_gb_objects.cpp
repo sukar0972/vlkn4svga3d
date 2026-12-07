@@ -635,6 +635,23 @@ int main() {
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFFFFFFFFu);
     CHECK(packet(d, 1098, Svga3GbSid{34}) == SVGA3_VLKN_SUCCESS);
+    constexpr uint64_t bindDepthStencil = 1u << 25;
+    const Svga3GbDefineSurfaceV3 typelessDepth{34, bindDepthStencil, SVGA3D_R16_TYPELESS,
+                                               1, 0, 0, 0, 0, {2, 2, 1}, 1};
+    CHECK(packet(d, SVGA_3D_CMD_DEFINE_GB_SURFACE_V3, typelessDepth) == SVGA3_VLKN_SUCCESS);
+    const uint16_t depth16Texels[] = {0, 0, 0, UINT16_MAX};
+    CHECK(svga3_vlkn_surface_dma_upload(d, 34, 0, nullptr, depth16Texels, 4) == SVGA3_VLKN_SUCCESS);
+    const uint32_t sampleDepth16[] = {
+        1150, 8, 4, 2,
+        1185, 32, 3, 34, SVGA3D_R16_UNORM, 3, 0, 0, 1, 1, 1149, 12, 0, 2, 3,
+        1199, 44, 2, 0, 0x00030303, 0, 0, 0, 0, 0, 0, 0, 0, 1151, 12, 0, 2, 2,
+        1152, 8, 3, 0, 1200, 4, 2, 1186, 4, 3,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, sampleDepth16, sizeof(sampleDepth16), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0xFFFF0000u);
+    CHECK(packet(d, 1098, Svga3GbSid{34}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1098, Svga3GbSid{29}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{29}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1098, Svga3GbSid{24}) == SVGA3_VLKN_SUCCESS);
