@@ -61,6 +61,7 @@ public:
     VkImageView imageView() const { return m_imageView; }
     VkImageView getRenderTargetView(uint32_t mip, uint32_t face, bool srgb = false);
     VkFormat viewFormat(bool srgb) const;
+    bool copyCompatibleFormat(const VlknSurface &destination) const;
     VkImageView sampledView(bool srgb);
     bool isScanoutImage() const { return m_scanoutBackup.image != VK_NULL_HANDLE; }
     void attachScanout(const FramebufferInfo &framebuffer);
@@ -299,7 +300,7 @@ public:
                          uint32_t srcFace = 0,
                          uint32_t dstMip = 0,
                          uint32_t dstFace = 0,
-                         bool deferCompletion = false);
+                         bool dxImageCopy = false);
 
     Svga3VlknStatus stretchBlt(uint32_t srcSid,
                                uint32_t dstSid,

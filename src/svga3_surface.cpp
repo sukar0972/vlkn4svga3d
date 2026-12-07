@@ -1034,6 +1034,14 @@ VkFormat VlknSurface::viewFormat(bool srgb) const {
     }
 }
 
+bool VlknSurface::copyCompatibleFormat(const VlknSurface &destination) const
+{
+    return nativeAspectMask() == destination.nativeAspectMask() &&
+           (m_vkFormat == destination.m_vkFormat ||
+            viewFormat(true) == destination.m_vkFormat ||
+            destination.viewFormat(true) == m_vkFormat);
+}
+
 VkImageViewType VlknSurface::defaultSampledViewType() const
 {
     if (m_isCubeMap) return VK_IMAGE_VIEW_TYPE_CUBE;
@@ -2179,7 +2187,7 @@ Svga3VlknStatus VlknSurfaceManager::copy(uint32_t srcSid,
                                         uint32_t srcFace,
                                         uint32_t dstMip,
                                         uint32_t dstFace,
-                                        bool deferCompletion)
+                                        bool dxImageCopy)
 {
     VlknSurface *src = getSurface(srcSid);
     VlknSurface *dst = getSurface(dstSid);
@@ -2201,8 +2209,13 @@ Svga3VlknStatus VlknSurfaceManager::copy(uint32_t srcSid,
     }
 
     if (numBoxes && !boxes) return SVGA3_VLKN_ERROR_INVALID_PARAM;
-    if (src->image() && dst->image() && src->vkFormat() != dst->vkFormat())
-        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    if (src->image() && dst->image()) {
+        if (dxImageCopy && (src->is1DImage() != dst->is1DImage() ||
+                            src->isVolumeImage() != dst->isVolumeImage()))
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        if (src->vkFormat() != dst->vkFormat() && (!dxImageCopy || !src->copyCompatibleFormat(*dst)))
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    }
     const bool srcCompressed = src->image() && svga3_format_is_compressed(src->svgaFormat());
     const bool dstCompressed = dst->image() && svga3_format_is_compressed(dst->svgaFormat());
     bool hasImageOverlap = false;
@@ -2402,7 +2415,7 @@ Svga3VlknStatus VlknSurfaceManager::copy(uint32_t srcSid,
     }
 
     /* The destination's contents changed: invalidate its readback cache. */
-    if ((m_batchImageTransfers || deferCompletion) && numBoxes == 1 && src != dst && src->image() && dst->image() &&
+    if ((m_batchImageTransfers || dxImageCopy) && numBoxes == 1 && src != dst && src->image() && dst->image() &&
         !(src->buffer() && dst->buffer()))
         return SVGA3_VLKN_SUCCESS;
     return m_backend->flushCommandBuffer();

@@ -155,6 +155,22 @@ int main() {
     CHECK((shifted == std::array<uint32_t, 4>{stripes[0], stripes[0], stripes[1], stripes[2]}));
     CHECK(packet(d, 1098, Svga3GbSid{38}) == SVGA3_VLKN_SUCCESS);
 
+    const Svga3GbDefineSurface linearColor{38, 0, SVGA3D_R8G8B8A8_UNORM, 1, 0, 0, {2, 1, 1}};
+    const Svga3GbDefineSurface srgbColor{39, 0, SVGA3D_R8G8B8A8_UNORM_SRGB, 1, 0, 0, {2, 1, 1}};
+    CHECK(packet(d, 1097, linearColor) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1097, srgbColor) == SVGA3_VLKN_SUCCESS);
+    const uint32_t rawColor[] = {0xff221180, 0xff123456};
+    CHECK(svga3_vlkn_surface_dma_upload(d, 38, 0, nullptr, rawColor, sizeof(rawColor)) == SVGA3_VLKN_SUCCESS);
+    const uint32_t copyColorTwin[] = {1179, 8, 39, 38};
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, copyColorTwin, sizeof(copyColorTwin), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    uint32_t copiedColor[2]{};
+    CHECK(svga3_vlkn_surface_dma_download(d, 39, 0, nullptr, copiedColor, sizeof(copiedColor)) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(memcmp(copiedColor, rawColor, sizeof(rawColor)) == 0);
+    CHECK(packet(d, 1098, Svga3GbSid{39}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1098, Svga3GbSid{38}) == SVGA3_VLKN_SUCCESS);
+
     VkFormatProperties normalizedColor{};
     d->backend->dispatch().vkGetPhysicalDeviceFormatProperties(d->backend->physicalDevice(),
         VK_FORMAT_R16G16B16A16_UNORM, &normalizedColor);

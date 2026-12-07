@@ -62,14 +62,14 @@ static Svga3VlknStatus copyResource(::Svga3VlknDevice *dev, uint32_t dstSid, uin
     const auto *dst = dev->surfaceMgr->getSurface(dstSid);
     if (!src || !dst) return SVGA3_VLKN_ERROR_NOT_FOUND;
     if (src == dst) return SVGA3_VLKN_SUCCESS;
-    if (src->svgaFormat() != dst->svgaFormat() || src->mipLevels() != dst->mipLevels() ||
-        src->arrayLayers() != dst->arrayLayers() || src->width() != dst->width() ||
+    if (src->mipLevels() != dst->mipLevels() || src->arrayLayers() != dst->arrayLayers() || src->width() != dst->width() ||
         src->height() != dst->height() || src->depth() != dst->depth())
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
 
-    if (src->svgaFormat() == SVGA3D_BUFFER)
+    if (src->svgaFormat() == SVGA3D_BUFFER && dst->svgaFormat() == SVGA3D_BUFFER)
         return copyBuffer(dev, {dstSid, srcSid, 0, 0, src->width()});
-    if (!src->image() || !dst->image() || src->isVolumeImage() != dst->isVolumeImage())
+    if (!src->image() || !dst->image() || !src->copyCompatibleFormat(*dst) ||
+        src->isVolumeImage() != dst->isVolumeImage())
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
     for (uint32_t mip = 0; mip < src->mipLevels(); ++mip) {
         const auto *s = src->getMipInfo(mip);
