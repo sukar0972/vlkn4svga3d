@@ -360,6 +360,22 @@ int main() {
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF0000FFu);
     CHECK(packet(d, 1098, Svga3GbSid{30}) == SVGA3_VLKN_SUCCESS);
+    const Svga3GbDefineSurface sampledDepth{34, SVGA3D_SURFACE_HINT_DEPTHSTENCIL,
+                                             SVGA3D_D32_FLOAT, 1, 0, 0, {2, 2, 1}};
+    CHECK(packet(d, 1097, sampledDepth) == SVGA3_VLKN_SUCCESS);
+    const float depthTexels[] = {0, 0, 0, 1};
+    CHECK(svga3_vlkn_surface_dma_upload(d, 34, 0, nullptr, depthTexels, 8) == SVGA3_VLKN_SUCCESS);
+    const uint32_t sampleDepth[] = {
+        1150, 8, 4, 2,
+        1185, 32, 3, 34, SVGA3D_R32_FLOAT, 3, 0, 0, 1, 1, 1149, 12, 0, 2, 3,
+        1199, 44, 2, 0, 0x00030303, 0, 0, 0, 0, 0, 0, 0, 0, 1151, 12, 0, 2, 2,
+        1152, 8, 3, 0, 1200, 4, 2, 1186, 4, 3,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, sampleDepth, sizeof(sampleDepth), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0xFFFF0000u);
+    CHECK(packet(d, 1098, Svga3GbSid{34}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1098, Svga3GbSid{29}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{29}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1098, Svga3GbSid{24}) == SVGA3_VLKN_SUCCESS);

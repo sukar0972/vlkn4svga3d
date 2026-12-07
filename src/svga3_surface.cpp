@@ -60,6 +60,7 @@ size_t svga3_format_bytes_per_pixel(SVGA3dSurfaceFormat format) {
         case SVGA3D_B8G8R8X8_UNORM:
         case SVGA3D_D24_UNORM_S8_UINT:
         case SVGA3D_D32_FLOAT:
+        case SVGA3D_R32_FLOAT:
         case SVGA3D_R10G10B10A2_UINT:
         case SVGA3D_R11G11B10_FLOAT:
         case SVGA3D_Z_D32:

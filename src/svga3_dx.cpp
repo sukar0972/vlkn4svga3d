@@ -426,7 +426,12 @@ static Svga3VlknStatus shaderResourceCommand(::Svga3VlknDevice *dev, DxContext &
             return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
         const auto *surface = dev->surfaceMgr->getSurface(define.sid);
         if (!surface) return SVGA3_VLKN_ERROR_NOT_FOUND;
-        if (id == SVGA3D_INVALID_ID || !surface->image() || define.format != surface->svgaFormat() ||
+        const auto format = surface->svgaFormat();
+        const bool compatible = define.format == format ||
+            (format == SVGA3D_D32_FLOAT && define.format == SVGA3D_R32_FLOAT) ||
+            (format == SVGA3D_D32_FLOAT_S8X24_UINT && define.format == SVGA3D_R32_FLOAT_X8X24) ||
+            (format == SVGA3D_D24_UNORM_S8_UINT && define.format == SVGA3D_R24_UNORM_X8);
+        if (id == SVGA3D_INVALID_ID || !surface->image() || !compatible ||
             !define.mipCount || uint64_t(define.firstMip) + define.mipCount > surface->mipLevels() ||
             !define.layerCount || uint64_t(define.firstLayer) + define.layerCount > surface->arrayLayers())
             return SVGA3_VLKN_ERROR_INVALID_PARAM;
