@@ -24,6 +24,7 @@ static VkComponentMapping sampleComponents(SVGA3dSurfaceFormat format) {
             return {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_ONE};
         case SVGA3D_LUMINANCE8_ALPHA8:
             return {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G};
+        case SVGA3D_A8_UNORM:
         case SVGA3D_ALPHA8:
             return {VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_R};
         default: return identity;
@@ -34,6 +35,7 @@ size_t svga3_format_bytes_per_pixel(SVGA3dSurfaceFormat format) {
     switch (format) {
         case SVGA3D_BUFFER:
         case SVGA3D_LUMINANCE8:
+        case SVGA3D_A8_UNORM:
         case SVGA3D_ALPHA8:
         case SVGA3D_R8_UNORM:
             return 1;
@@ -58,6 +60,7 @@ size_t svga3_format_bytes_per_pixel(SVGA3dSurfaceFormat format) {
         case SVGA3D_A8R8G8B8:
         case SVGA3D_B8G8R8A8_UNORM:
         case SVGA3D_B8G8R8X8_UNORM:
+        case SVGA3D_R24G8_TYPELESS:
         case SVGA3D_D24_UNORM_S8_UINT:
         case SVGA3D_D32_FLOAT:
         case SVGA3D_R32_FLOAT:
@@ -111,6 +114,7 @@ bool svga3_format_has_stencil(SVGA3dSurfaceFormat format) {
     switch (format) {
         case SVGA3D_Z_D24S8:
         case SVGA3D_Z_D24S8_INT:
+        case SVGA3D_R24G8_TYPELESS:
         case SVGA3D_D24_UNORM_S8_UINT:
         case SVGA3D_D32_FLOAT_S8X24_UINT:
             return true;
@@ -130,6 +134,7 @@ bool svga3_format_is_depth_stencil(SVGA3dSurfaceFormat format) {
         case SVGA3D_Z_DF16:
         case SVGA3D_Z_DF24:
         case SVGA3D_Z_D24S8_INT:
+        case SVGA3D_R24G8_TYPELESS:
         case SVGA3D_D24_UNORM_S8_UINT:
         case SVGA3D_D32_FLOAT_S8X24_UINT:
             return true;
@@ -969,7 +974,7 @@ Svga3VlknStatus VlknSurface::dmaPackedDepth(bool upload, uint32_t mipLevel,
     const size_t depthBytes = pixels * 4;
     const size_t bytes = depthBytes + (stencil ? pixels : 0);
     const bool depth32Stencil = m_svgaFormat == SVGA3D_D32_FLOAT_S8X24_UINT;
-    const bool dxDepth24 = m_svgaFormat == SVGA3D_D24_UNORM_S8_UINT;
+    const bool dxDepth24 = m_svgaFormat == SVGA3D_R24G8_TYPELESS || m_svgaFormat == SVGA3D_D24_UNORM_S8_UINT;
     const size_t texelBytes = depth32Stencil ? 8 : 4;
     const size_t stride = guestStride ? guestStride : size_t(area.w) * texelBytes;
     VkBuffer buffer = VK_NULL_HANDLE;

@@ -835,7 +835,7 @@ int main() {
     CHECK(packet(d, 1094, Svga3GbMobId{16}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{17}) == SVGA3_VLKN_SUCCESS);
 
-    for (const auto format : {SVGA3D_D32_FLOAT_S8X24_UINT, SVGA3D_D24_UNORM_S8_UINT}) {
+    for (const auto format : {SVGA3D_D32_FLOAT_S8X24_UINT, SVGA3D_D24_UNORM_S8_UINT, SVGA3D_R24G8_TYPELESS}) {
         VkFormatProperties properties{};
         d->backend->dispatch().vkGetPhysicalDeviceFormatProperties(
             d->backend->physicalDevice(), svga3_format_to_vk(format), &properties);

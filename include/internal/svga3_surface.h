@@ -170,7 +170,8 @@ public:
 private:
     bool isPackedDepth() const {
         return m_svgaFormat == SVGA3D_Z_D24S8 || m_svgaFormat == SVGA3D_Z_D24S8_INT || m_svgaFormat == SVGA3D_Z_D24X8 || m_svgaFormat == SVGA3D_Z_DF24 ||
-               m_svgaFormat == SVGA3D_D24_UNORM_S8_UINT || m_svgaFormat == SVGA3D_D32_FLOAT_S8X24_UINT;
+               m_svgaFormat == SVGA3D_R24G8_TYPELESS || m_svgaFormat == SVGA3D_D24_UNORM_S8_UINT ||
+               m_svgaFormat == SVGA3D_D32_FLOAT_S8X24_UINT;
     }
     Svga3VlknStatus dmaPackedDepth(bool upload, uint32_t mipLevel, const SVGA3dBox *box,
                                   void *guestData, size_t guestStride, uint32_t face);

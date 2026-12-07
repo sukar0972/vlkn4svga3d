@@ -306,7 +306,7 @@ static Svga3VlknStatus renderTargetCommand(::Svga3VlknDevice *dev, DxContext &co
         for (float value : color.float32) {
             if (!std::isfinite(value)) return SVGA3_VLKN_ERROR_INVALID_PARAM;
         }
-        if (surface->svgaFormat() == SVGA3D_ALPHA8) color.float32[0] = color.float32[3];
+        if (surface->svgaFormat() == SVGA3D_ALPHA8 || surface->svgaFormat() == SVGA3D_A8_UNORM) color.float32[0] = color.float32[3];
         if (surface->svgaFormat() == SVGA3D_R10G10B10A2_UINT) {
             for (size_t i = 0; i < 4; ++i) {
                 const float value = std::clamp(color.float32[i], 0.0f, i == 3 ? 3.0f : 1023.0f);
@@ -343,9 +343,11 @@ static Svga3VlknStatus depthViewCommand(::Svga3VlknDevice *dev, DxContext &conte
         const auto *surface = dev->surfaceMgr->getSurface(define.sid);
         if (!surface) return SVGA3_VLKN_ERROR_NOT_FOUND;
         constexpr uint32_t texture2D = 3;
+        const bool compatible = define.format == surface->svgaFormat() ||
+            (surface->svgaFormat() == SVGA3D_R24G8_TYPELESS && define.format == SVGA3D_D24_UNORM_S8_UINT);
         if (define.id == SVGA3D_INVALID_ID || define.dimension != texture2D ||
             !surface->image() || !surface->isDepthStencil() || surface->isVolumeImage() ||
-            define.format != surface->svgaFormat() || define.mip >= surface->mipLevels() ||
+            !compatible || define.mip >= surface->mipLevels() ||
             !define.layerCount || uint64_t(define.firstLayer) + define.layerCount > surface->arrayLayers() ||
             (define.flags & ~3u))
             return SVGA3_VLKN_ERROR_INVALID_PARAM;
@@ -430,7 +432,8 @@ static Svga3VlknStatus shaderResourceCommand(::Svga3VlknDevice *dev, DxContext &
         const bool compatible = define.format == format ||
             (format == SVGA3D_D32_FLOAT && define.format == SVGA3D_R32_FLOAT) ||
             (format == SVGA3D_D32_FLOAT_S8X24_UINT && define.format == SVGA3D_R32_FLOAT_X8X24) ||
-            (format == SVGA3D_D24_UNORM_S8_UINT && define.format == SVGA3D_R24_UNORM_X8);
+            ((format == SVGA3D_D24_UNORM_S8_UINT || format == SVGA3D_R24G8_TYPELESS) &&
+             define.format == SVGA3D_R24_UNORM_X8);
         if (id == SVGA3D_INVALID_ID || !surface->image() || !compatible ||
             !define.mipCount || uint64_t(define.firstMip) + define.mipCount > surface->mipLevels() ||
             !define.layerCount || uint64_t(define.firstLayer) + define.layerCount > surface->arrayLayers())

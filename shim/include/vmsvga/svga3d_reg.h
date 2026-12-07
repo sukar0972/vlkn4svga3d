@@ -165,6 +165,7 @@ typedef enum SVGA3dSurfaceFormat {
    SVGA3D_R11G11B10_FLOAT              = 66,
    SVGA3D_R8G8B8A8_UNORM               = 68, /// @todo use headers from newer Mesa
    SVGA3D_D32_FLOAT                    = 76,
+   SVGA3D_R24G8_TYPELESS                = 79,
    SVGA3D_D24_UNORM_S8_UINT             = 80,
    SVGA3D_R24_UNORM_X8                 = 81,
    SVGA3D_R8G8_UNORM                   = 84,
@@ -183,6 +184,7 @@ typedef enum SVGA3dSurfaceFormat {
    SVGA3D_R8G8B8A8_SNORM               = 127, /// @todo use headers from newer Mesa
    SVGA3D_R16G16_UNORM                 = 129, /// @todo use headers from newer Mesa
    SVGA3D_R32_FLOAT                    = 131,
+   SVGA3D_A8_UNORM                     = 135,
    SVGA3D_B8G8R8A8_UNORM               = 141,
    SVGA3D_B8G8R8X8_UNORM               = 142,
 
