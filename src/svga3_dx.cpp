@@ -51,6 +51,32 @@ static Svga3VlknStatus copyRegion(::Svga3VlknDevice *dev, const SVGA3dCmdDXPredC
                                  copy.dstSubresource % dstLevels, copy.dstSubresource / dstLevels);
 }
 
+static Svga3VlknStatus transferSubresource(::Svga3VlknDevice *dev, uint32_t cmd,
+                                           const uint8_t *data, size_t size)
+{
+    struct Subresource {
+        uint32_t sid, index;
+        Svga3GbBox box;
+    } wire{};
+    const bool update = cmd == SVGA_3D_CMD_DX_UPDATE_SUBRESOURCE;
+    const size_t expected = update ? sizeof(wire) : 2 * sizeof(uint32_t);
+    if (size != expected) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+    memcpy(&wire, data, size);
+    const auto surface = dev->gbSurfaces.find(wire.sid);
+    if (surface == dev->gbSurfaces.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+    const auto &properties = surface->second;
+    const uint32_t face = wire.index / properties.mipLevels;
+    const uint32_t mip = wire.index % properties.mipLevels;
+    if (face >= properties.faces) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+
+    const Svga3GbImageBox region{{wire.sid, face, mip}, wire.box};
+    if (cmd == SVGA_3D_CMD_DX_INVALIDATE_SUBRESOURCE) return SVGA3_VLKN_SUCCESS;
+    size_t read = 0;
+    return svga3_gb_dispatch(dev, update ? SVGA_3D_CMD_UPDATE_GB_IMAGE : SVGA_3D_CMD_READBACK_GB_IMAGE,
+                            reinterpret_cast<const uint8_t *>(&region),
+                            update ? sizeof(region) : sizeof(region.image), &read);
+}
+
 static bool validViewport(const DxViewport &viewport)
 {
     return std::isfinite(viewport.x) && std::isfinite(viewport.y) &&
@@ -614,6 +640,11 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
         // DX contexts currently execute with the default, unpredicated state.
         const auto status = copyRegion(dev, copy);
         if (status == SVGA3_VLKN_SUCCESS) *bytesRead = sizeof(copy);
+        return status;
+    }
+    if (cmd >= SVGA_3D_CMD_DX_UPDATE_SUBRESOURCE && cmd <= SVGA_3D_CMD_DX_INVALIDATE_SUBRESOURCE) {
+        const auto status = transferSubresource(dev, cmd, payload, payloadSize);
+        if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
         return status;
     }
     if (cmd == SVGA_3D_CMD_DX_SET_TOPOLOGY) {

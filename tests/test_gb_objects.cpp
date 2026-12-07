@@ -94,6 +94,19 @@ int main() {
     CHECK(svga3_vlkn_surface_dma_download(d, 10, 1, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1 == mip1);
 
+    const uint32_t dxSubresource[] = {10, 1};
+    memset(page(ppnOf(51)), 0, 1024);
+    CHECK(packet(d, 1183, dxSubresource) == SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_device_wait_idle(d) == SVGA3_VLKN_SUCCESS);
+    CHECK(memcmp(page(ppnOf(51)), mip1.data(), 1024) == 0);
+    const uint32_t blue = 0xFF0000FFu;
+    memcpy(page(ppnOf(51)) + (2 * 16 + 3) * 4, &blue, 4);
+    const uint32_t dxUpdate[] = {10, 1, 3, 2, 0, 1, 1, 1};
+    CHECK(packet(d, 1182, dxUpdate) == SVGA3_VLKN_SUCCESS);
+    mip1[2 * 16 + 3] = blue;
+    const uint32_t invalidSubresource[] = {10, 2};
+    CHECK(packet(d, 1184, invalidSubresource) == SVGA3_VLKN_ERROR_INVALID_PARAM);
+
     /* DX region copy selects the source subresource rather than mip zero. */
     const Svga3GbDefineSurface copyTarget{18, SVGA3D_SURFACE_HINT_RENDERTARGET, SVGA3D_A8R8G8B8, 1, 0, 0, {16, 16, 1}};
     CHECK(packet(d, 1097, copyTarget) == SVGA3_VLKN_SUCCESS);
