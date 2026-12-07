@@ -214,8 +214,66 @@ static int checkStickyLossModes() {
     std::puts("Device loss during begin/end/queue wait/device wait stays lost without resets or resubmits: PASS");
     return 0;
 }
+static uint64_t observedTimeout;
+static unsigned unexpectedIdleCalls;
+static VkResult VKAPI_CALL timeoutQueueWait(VkDevice, uint32_t, const VkFence *,
+                                            VkBool32, uint64_t timeout) {
+    observedTimeout = timeout;
+    return VK_TIMEOUT;
+}
+
+static VkResult VKAPI_CALL unexpectedIdle(VkDevice) {
+    ++unexpectedIdleCalls;
+    return VK_ERROR_DEVICE_LOST;
+}
+
+static int checkBoundedWaits() {
+    enum class WaitSite { Idle, Export, SlotReuse };
+    for (const auto site : {WaitSite::Idle, WaitSite::Export, WaitSite::SlotReuse}) {
+        Svga3VlknConfig cfg{};
+        cfg.forceMockBackend = true;
+        auto *dev = svga3_vlkn_device_create(&cfg);
+        CHECK(dev);
+        auto &backend = *dev->backend;
+        svga3_vlkn_device_enable_bounded_waits(dev);
+        int idleFd = 42;
+        CHECK(svga3_vlkn_device_export_completion_fd(dev, &idleFd) == SVGA3_VLKN_SUCCESS);
+        CHECK(idleFd == -1);
+        CHECK(backend.getActiveCommandBuffer());
+        const uint64_t completedBeforeWait = backend.completedSubmissionSerial();
+        observedTimeout = 0;
+        unexpectedIdleCalls = 0;
+        backend.dispatch().vkWaitForFences = timeoutQueueWait;
+        backend.dispatch().vkDeviceWaitIdle = unexpectedIdle;
+        switch (site) {
+        case WaitSite::Idle:
+            CHECK(svga3_vlkn_device_wait_idle(dev) == SVGA3_VLKN_ERROR_DEVICE_LOST);
+            break;
+        case WaitSite::Export: {
+            int fd = 42;
+            CHECK(svga3_vlkn_device_export_completion_fd(dev, &fd) == SVGA3_VLKN_ERROR_DEVICE_LOST);
+            CHECK(fd == -1);
+            break;
+        }
+        case WaitSite::SlotReuse:
+            for (unsigned i = 0; i < 128 && backend.getActiveCommandBuffer(); ++i)
+                CHECK(backend.submitCommandBuffer() == SVGA3_VLKN_SUCCESS);
+            break;
+        }
+        CHECK(observedTimeout > 0 && observedTimeout <= 2'000'000'000);
+        CHECK(unexpectedIdleCalls == 0);
+        CHECK(backend.completedSubmissionSerial() == completedBeforeWait);
+        CHECK(!backend.getActiveCommandBuffer());
+        CHECK(svga3_vlkn_device_reset(dev) == SVGA3_VLKN_ERROR_DEVICE_LOST);
+        svga3_vlkn_device_destroy(dev);
+    }
+    std::puts("Bounded idle, export and slot waits retain pending submissions on timeout: PASS");
+    return 0;
+}
+
 int main() {
     CHECK(checkStickyLossModes()==0);
+    CHECK(checkBoundedWaits()==0);
     CHECK(checkDeferredImages()==0);
     CHECK(checkSurfaceInvalidationDefersDestruction()==0);
     Svga3VlknConfig cfg{}; cfg.forceMockBackend = true;

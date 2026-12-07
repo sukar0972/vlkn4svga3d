@@ -109,6 +109,8 @@ Svga3VlknStatus  svga3_vlkn_device_wait_idle(Svga3VlknDevice *dev);
  * eligible image transfers stay queued; the host must not report a fence as
  * passed until svga3_vlkn_device_export_completion_fd says the work behind it
  * has finished. Disabled by default: every fence drains the GPU. */
+/* Bound synchronous Vulkan fence waits. A timeout disables rendering on this device. */
+void svga3_vlkn_device_enable_bounded_waits(Svga3VlknDevice *dev);
 Svga3VlknStatus svga3_vlkn_device_set_async_fences(Svga3VlknDevice *dev, bool enabled);
 /* Submits recorded work and stores in *fd a sync_file that becomes readable
  * once everything submitted so far has completed, or -1 when it already has.

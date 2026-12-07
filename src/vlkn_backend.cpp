@@ -224,7 +224,30 @@ Svga3VlknStatus VlknBackend::waitIdle() {
     if (!m_dispatch.vkDeviceWaitIdle) return SVGA3_VLKN_ERROR_DEVICE_LOST;
     Svga3VlknStatus status = submitCommandBuffer();
     if (status != SVGA3_VLKN_SUCCESS) return status;
-    VkResult result = m_dispatch.vkDeviceWaitIdle(m_device);
+    VkResult result;
+    if (m_boundedWaits) {
+        // The marker covers command buffers and any pending empty export
+        // submissions. vkDeviceWaitIdle has no deadline.
+        VkFence marker = VK_NULL_HANDLE;
+        VkFenceCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        result = m_dispatch.vkCreateFence(m_device, &info, nullptr, &marker);
+        if (result == VK_SUCCESS) {
+            result = m_dispatch.vkQueueSubmit(m_queue, 0, nullptr, marker);
+            if (result == VK_SUCCESS) {
+                result = waitForSubmission(marker);
+                // Keep a potentially in-flight marker alive on failure.
+                if (result == VK_SUCCESS)
+                    m_dispatch.vkDestroyFence(m_device, marker, nullptr);
+                else
+                    observeDeviceResult(VK_ERROR_DEVICE_LOST);
+            } else {
+                m_dispatch.vkDestroyFence(m_device, marker, nullptr);
+            }
+        }
+    } else {
+        result = m_dispatch.vkDeviceWaitIdle(m_device);
+    }
     observeDeviceResult(result);
     if (result != VK_SUCCESS) return SVGA3_VLKN_ERROR_DEVICE_LOST;
     for (auto &slot : m_submissions) slot.pending = false;
@@ -428,12 +451,26 @@ Svga3VlknStatus VlknBackend::prepareSubmissionSlot() {
 Svga3VlknStatus VlknBackend::drainSubmissions() {
     if (m_deviceLost) return SVGA3_VLKN_ERROR_DEVICE_LOST;
     const auto start = std::chrono::steady_clock::now();
-    for (auto &slot : m_submissions) {
-        if (!slot.pending) continue;
-        VkResult result = waitForSubmission(slot.fence);
-        observeDeviceResult(result);
-        if (result != VK_SUCCESS) return SVGA3_VLKN_ERROR_DEVICE_LOST;
-        slot.pending = false;
+    if (m_boundedWaits) {
+        // Queue order makes the newest pending fence sufficient for the drain.
+        const SubmissionSlot *latest = nullptr;
+        for (const auto &slot : m_submissions) {
+            if (slot.pending && (!latest || slot.serial > latest->serial)) latest = &slot;
+        }
+        if (latest) {
+            const VkResult result = waitForSubmission(latest->fence);
+            observeDeviceResult(result);
+            if (result != VK_SUCCESS) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+            for (auto &slot : m_submissions) slot.pending = false;
+        }
+    } else {
+        for (auto &slot : m_submissions) {
+            if (!slot.pending) continue;
+            VkResult result = waitForSubmission(slot.fence);
+            observeDeviceResult(result);
+            if (result != VK_SUCCESS) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+            slot.pending = false;
+        }
     }
     if (m_measurePerformance)
         m_performanceCounters.queueWaitNanoseconds += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
@@ -1505,7 +1542,8 @@ VkCommandBuffer VlknBackend::getActiveCommandBuffer() {
             uint64_t slotResults[16] = {};
             VkResult qRes = m_dispatch.vkGetQueryPoolResults(
                 m_device, m_activeQueryPool, 0, 16, sizeof(slotResults), slotResults,
-                sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+                sizeof(uint64_t), VK_QUERY_RESULT_64_BIT |
+                (m_boundedWaits ? 0 : VK_QUERY_RESULT_WAIT_BIT));
             observeDeviceResult(qRes);
             if (qRes != VK_SUCCESS) { m_activeQueryFailed = true; return VK_NULL_HANDLE; }
             for (uint64_t v : slotResults) m_activeQueryAccumulated += v;
@@ -1685,13 +1723,23 @@ bool VlknBackend::enableSubmissionFenceWait(uint32_t spinMicroseconds) {
 }
 
 VkResult VlknBackend::waitForSubmission(VkFence fence) {
-    if (!m_waitSubmissionFence)
-        return m_dispatch.vkWaitForFences(m_device, 1, &fence, VK_TRUE, UINT64_MAX);
     VkResult result = VK_NOT_READY;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(m_fenceSpinMicroseconds);
     while (m_fenceSpinMicroseconds && result == VK_NOT_READY && std::chrono::steady_clock::now() < deadline)
         result = m_submissionFenceStatus(m_device, fence);
-    return result == VK_NOT_READY ? m_waitSubmissionFence(m_device, 1, &fence, VK_TRUE, UINT64_MAX) : result;
+    if (result == VK_NOT_READY) {
+        const auto wait = m_waitSubmissionFence ? m_waitSubmissionFence : m_dispatch.vkWaitForFences;
+        constexpr uint64_t timeoutNs = 2'000'000'000;
+        result = wait(m_device, 1, &fence, VK_TRUE, m_boundedWaits ? timeoutNs : UINT64_MAX);
+    }
+    if (m_boundedWaits && result != VK_SUCCESS) {
+        // Completion is unknown. Preserve serials and resources and stop
+        // issuing work rather than recycling a possibly in-flight slot.
+        if (result == VK_TIMEOUT)
+            log_msg("[libqemu_svga3d] Vulkan fence wait timed out\n");
+        observeDeviceResult(VK_ERROR_DEVICE_LOST);
+    }
+    return result;
 }
 
 Svga3VlknStatus VlknBackend::exportCompletionFd(int *fd, bool combineSubmission) {
@@ -1743,7 +1791,7 @@ Svga3VlknStatus VlknBackend::exportCompletionFd(int *fd, bool combineSubmission)
     // it so later exports start from an unsignalled fence.
     *fd = -1;
     observeDeviceResult(result);
-    result = m_dispatch.vkWaitForFences(m_device, 1, &m_completionFence, VK_TRUE, UINT64_MAX);
+    result = waitForSubmission(m_completionFence);
     observeDeviceResult(result);
     if (result != VK_SUCCESS) return SVGA3_VLKN_ERROR_DEVICE_LOST;
     result = m_dispatch.vkResetFences(m_device, 1, &m_completionFence);

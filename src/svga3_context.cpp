@@ -3609,7 +3609,8 @@ Svga3VlknStatus VlknContext::waitForQuery(SVGA3dQueryType type, uint32_t *outRes
                 slots * sizeof(uint64_t),
                 slotResults,
                 sizeof(uint64_t),
-                VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT
+                VK_QUERY_RESULT_64_BIT |
+                    (m_backend->usesBoundedWaits() ? 0 : VK_QUERY_RESULT_WAIT_BIT)
             );
             if (res == VK_SUCCESS) {
                 for (uint32_t i = 0; i < slots; ++i) {

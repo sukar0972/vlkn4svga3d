@@ -279,6 +279,13 @@ Svga3VlknStatus svga3_vlkn_device_submit(Svga3VlknDevice *dev) {
     return dev->backend->submitCommandBuffer();
 }
 
+void svga3_vlkn_device_enable_bounded_waits(Svga3VlknDevice *dev)
+{
+    if (!dev || !dev->backend) return;
+    std::lock_guard<std::mutex> lock(dev->mutex);
+    dev->backend->enableBoundedWaits();
+}
+
 Svga3VlknStatus svga3_vlkn_device_set_async_fences(Svga3VlknDevice *dev, bool enabled) {
     if (!dev || !dev->backend || !dev->surfaceMgr) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);

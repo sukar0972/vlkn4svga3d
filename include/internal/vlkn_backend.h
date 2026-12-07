@@ -56,6 +56,8 @@ public:
     void shutdown();
     const char *initializationError() const { return m_initializationError; }
     Svga3VlknStatus waitIdle();
+    void enableBoundedWaits() { m_boundedWaits = true; }
+    bool usesBoundedWaits() const { return m_boundedWaits; }
     /* Submits recorded work, then stores in *fd a sync_file that signals once
      * everything submitted so far has completed, or -1 when that is already
      * true. The caller owns fd. Without SYNC_FD fence export this drains and
@@ -267,6 +269,7 @@ public:
 
 private:
     bool m_deviceLost = false;
+    bool m_boundedWaits = false;
     void observeDeviceResult(VkResult result);
     const char *m_initializationError = "Vulkan initialization failed";
     bool m_measurePerformance = false;

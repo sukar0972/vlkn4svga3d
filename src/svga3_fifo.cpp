@@ -926,7 +926,8 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                 // Async hosts learn completion via export_completion_fd.
                 Svga3VlknStatus fst = dev->asyncFences ? dev->backend->submitCommandBuffer()
                                                        : dev->backend->flushCommandBuffer();
-                if (fst != SVGA3_VLKN_SUCCESS && !dev->backend->isDeviceLost()) return fst;
+                if (fst != SVGA3_VLKN_SUCCESS &&
+                    (dev->backend->usesBoundedWaits() || !dev->backend->isDeviceLost())) return fst;
             }
             *bytesRead = sizeof(uint32_t);
             return SVGA3_VLKN_SUCCESS;
@@ -1011,6 +1012,8 @@ static Svga3VlknStatus executeCommands(Svga3VlknDevice *dev, const void *command
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
     if (strict && !dev->guestBacked) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+    if (dev->backend->usesBoundedWaits() && dev->backend->isDeviceLost())
+        return SVGA3_VLKN_ERROR_DEVICE_LOST;
     if (dxContext != SVGA3D_INVALID_ID && !dev->dxContexts.count(dxContext))
         return SVGA3_VLKN_ERROR_NOT_FOUND;
     const uint8_t *ptr = reinterpret_cast<const uint8_t*>(commandBuffer);
