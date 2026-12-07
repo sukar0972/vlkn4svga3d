@@ -644,6 +644,8 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
     feedbackFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT;
     VkPhysicalDeviceProvokingVertexFeaturesEXT provokingFeatures{};
     provokingFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT;
+    VkPhysicalDeviceLineRasterizationFeaturesEXT lineFeatures{};
+    lineFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT;
     const char *feedbackExtension = VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME;
     const char *borderExtension = VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME;
     bool syncFdFences = false;
@@ -689,6 +691,12 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
                         VkPhysicalDeviceFeatures2 features{};
                         features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
                         features.pNext = &provokingFeatures;
+                        getFeatures(m_physicalDevice, &features);
+                    }
+                    if (getFeatures && strcmp(extension.extensionName, VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME) == 0) {
+                        VkPhysicalDeviceFeatures2 features{};
+                        features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+                        features.pNext = &lineFeatures;
                         getFeatures(m_physicalDevice, &features);
                     }
                     if (getFeatures && strcmp(extension.extensionName, feedbackExtension) == 0) {
@@ -774,6 +782,16 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
         deviceCreateInfo.pNext = &provokingFeatures;
         deviceExtensions.push_back(VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME);
         m_provokingVertexLast = true;
+    }
+    if (lineFeatures.bresenhamLines) {
+        VkPhysicalDeviceLineRasterizationFeaturesEXT enabledLines{};
+        enabledLines.sType = lineFeatures.sType;
+        enabledLines.bresenhamLines = VK_TRUE;
+        lineFeatures = enabledLines;
+        lineFeatures.pNext = const_cast<void *>(deviceCreateInfo.pNext);
+        deviceCreateInfo.pNext = &lineFeatures;
+        deviceExtensions.push_back(VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME);
+        m_bresenhamLines = true;
     }
     if (drawParameters.shaderDrawParameters) {
         drawParameters.pNext = const_cast<void *>(deviceCreateInfo.pNext);

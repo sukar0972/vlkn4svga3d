@@ -323,6 +323,7 @@ struct OutputState {
     bool alphaToCoverage = false;
     bool useScissor = true;
     bool provokingVertexLast = false;
+    bool bresenhamLines = false;
 };
 
 Svga3VlknStatus outputState(const VlknBackend &backend, const DxContext &context, OutputState &output)
@@ -670,7 +671,7 @@ std::vector<uint64_t> pipelineKey(const DxContext &context, bool ps, bool gs,
         colors.mask, colors.count, colors.alphaMask, depth.surface ? uint32_t(depth.surface->vkFormat()) : 0,
         topology, restart, output.samples, output.alphaToCoverage, raster.rasterizerDiscardEnable,
         raster.depthClampEnable, raster.polygonMode, raster.cullMode, raster.frontFace,
-        raster.depthBiasEnable, lineWidth, output.provokingVertexLast,
+        raster.depthBiasEnable, lineWidth, output.provokingVertexLast, output.bresenhamLines,
         zs.depthTestEnable, zs.depthWriteEnable, zs.depthCompareOp, zs.stencilTestEnable,
         zs.front.failOp, zs.front.passOp, zs.front.depthFailOp, zs.front.compareOp,
         zs.back.failOp, zs.back.passOp, zs.back.depthFailOp, zs.back.compareOp,
@@ -835,6 +836,13 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
     provoking.provokingVertexMode = VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;
     auto raster = output.raster;
     if (output.provokingVertexLast) raster.pNext = &provoking;
+    VkPipelineRasterizationLineStateCreateInfoEXT lines{};
+    if (output.bresenhamLines) {
+        lines.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO_EXT;
+        lines.pNext = raster.pNext;
+        lines.lineRasterizationMode = VK_LINE_RASTERIZATION_MODE_BRESENHAM_EXT;
+        raster.pNext = &lines;
+    }
     pipeline.pRasterizationState = &raster;
     pipeline.pMultisampleState = &multisample;
     pipeline.pColorBlendState = &blend;
@@ -969,6 +977,12 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
         status = outputState(backend, context, output);
         if (status != SVGA3_VLKN_SUCCESS) return status;
     }
+    const bool rasterizesLines = gs
+        ? context.shaders.at(context.activeShaders[2]).geometry.verticesPerPrimitive == 2
+        : topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST || topology == VK_PRIMITIVE_TOPOLOGY_LINE_STRIP;
+    output.bresenhamLines = rasterize && backend.bresenhamLines() &&
+        (rasterizesLines || output.raster.polygonMode == VK_POLYGON_MODE_LINE) &&
+        output.raster.lineWidth == 1.0f && !output.alphaToCoverage;
     for (uint32_t i = 0; i < colors.count; ++i) {
         auto &blend = output.blends[i];
         if (!ps || !(ps->outputMask & (1u << i))) {

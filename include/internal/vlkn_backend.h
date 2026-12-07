@@ -208,6 +208,7 @@ public:
     const VkPhysicalDeviceFeatures& features() const { return m_features; }
     bool shaderDrawParameters() const { return m_shaderDrawParameters; }
     bool provokingVertexLast() const { return m_provokingVertexLast; }
+    bool bresenhamLines() const { return m_bresenhamLines; }
     bool customBorderColors() const { return m_customBorderColors; }
     bool imageFormatList() const { return m_imageFormatList; }
     const VkPhysicalDeviceMemoryProperties& memoryProperties() const { return m_memProps; }
@@ -288,6 +289,7 @@ private:
     VkPhysicalDeviceFeatures m_features;
     bool m_shaderDrawParameters = false;
     bool m_provokingVertexLast = false;
+    bool m_bresenhamLines = false;
     bool m_customBorderColors = false;
     bool m_imageFormatList = false;
     VkDeviceSize m_hostImportAlignment = 0;

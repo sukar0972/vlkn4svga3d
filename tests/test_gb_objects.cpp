@@ -433,6 +433,17 @@ int main() {
     };
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, restoreRanges, sizeof(restoreRanges), &badOffset) ==
           SVGA3_VLKN_SUCCESS);
+    if (d->backend->features().fillModeNonSolid) {
+        const uint32_t drawWireframe[] = {
+            1197, 32, 4, 0x00000102, 0, 0, 0, 1, 0x3f800000, 0,
+            1164, 4, 4, 1176, 20, 5, 0x3f800000, 0, 0, 0x3f800000,
+            1152, 8, 3, 0, 1164, 4, SVGA3D_INVALID_ID, 1198, 4, 4,
+        };
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, drawWireframe, sizeof(drawWireframe), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+        CHECK(host1[8 * 16 + 8] == 0xFFFF0000u);
+    }
     const uint32_t psUnlinkedInput[] = {
         0x40, 14, 0x03001062, 0x001010f2, 7,
         0x03000065, 0x001020f2, 0,
