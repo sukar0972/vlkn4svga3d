@@ -458,8 +458,23 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
     uint32_t inputs = 0, outputs = 0;
     std::array<uint32_t, 16> constants{};
     std::array<bool, 128> resources{};
-    uint32_t samplers = 0;
+    uint32_t samplers = 0, temps = 0;
     bool position = false;
+    auto sourceWords = [&](const uint32_t *src, size_t available) -> size_t {
+        if (!available) return 0;
+        switch (src[0]) {
+        case 0x00100e46: // temporary register with four-component swizzle
+            return available >= 2 && src[1] < temps ? 2 : 0;
+        case 0x00101e46: // shader input
+            return available >= 2 && src[1] < 32 && (inputs & (1u << src[1])) ? 2 : 0;
+        case 0x00208e46: // constant buffer with immediate vector index
+            return available >= 3 && src[1] < constants.size() && src[2] < constants[src[1]] ? 3 : 0;
+        case 0x00004002: // literal vector
+            return available >= 5 ? 5 : 0;
+        default:
+            return 0;
+        }
+    };
     for (size_t i = 2; i < code[1];) {
         const uint32_t token = code[i];
         const size_t length = token >> 24;
@@ -492,15 +507,23 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
         } else if (op == 101 && length == 3 && ins[1] == 0x001020f2 &&
                    ins[2] < (type == 1 ? 32u : 1u)) {
             outputs |= 1u << ins[2];
-        } else if (op == 54 && length >= 5 && ins[1] == 0x001020f2 &&
-                   ins[2] < 32 && (outputs & (1u << ins[2]))) {
-            if (length == 5 && ins[3] == 0x00101e46) {
-                if (ins[4] >= 32 || !(inputs & (1u << ins[4]))) return false;
-            } else if (length == 6 && ins[3] == 0x00208e46) {
-                if (ins[4] >= constants.size() || ins[5] >= constants[ins[4]]) return false;
-            } else if (length != 8 || ins[3] != 0x00004002) {
-                return false;
+        } else if (op == 104 && length == 2 && !temps && ins[1] && ins[1] <= 64) {
+            temps = ins[1];
+        } else if (op == 106 && length == 1) {
+            // Global declaration with no optional features enabled.
+        } else if (op == 54 || op == 0 || op == 14 || op == 50 || op == 51 || op == 52 || op == 56) {
+            if (length < 5) return false;
+            const bool dest = (ins[1] == 0x001000f2 && ins[2] < temps) ||
+                              (ins[1] == 0x001020f2 && ins[2] < 32 && (outputs & (1u << ins[2])));
+            if (!dest) return false;
+            const size_t operands = op == 54 ? 1 : op == 50 ? 3 : 2;
+            size_t offset = 3;
+            for (size_t arg = 0; arg < operands; ++arg) {
+                const size_t consumed = sourceWords(ins + offset, length - offset);
+                if (!consumed) return false;
+                offset += consumed;
             }
+            if (offset != length) return false;
         } else if (op == 62 && length == 1 && i + 1 == code[1]) {
             return type == 1 ? position : outputs != 0;
         } else {

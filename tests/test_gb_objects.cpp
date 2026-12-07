@@ -320,6 +320,25 @@ int main() {
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFFFF00FFu);
 
+    const uint32_t psArithmetic[] = {
+        0x40, 26, 0x03001062, 0x001010f2, 1, 0x03000065, 0x001020f2, 0, 0x02000068, 1,
+        0x0a000038, 0x001000f2, 0, 0x00004002, 0, 0, 0x3f800000, 0x3f800000,
+        0x00101e46, 1,
+        0x05000036, 0x001020f2, 0, 0x00100e46, 0, 0x0100003e,
+        0x08a92d12, 1, 1, 0, 1, 0, 15, 3, 0, 0, 0, 15, 3, 0,
+    };
+    memcpy(page(ppnOf(60)) + 1536, psArithmetic, sizeof(psArithmetic));
+    const uint32_t arithmeticDraw[] = {
+        1201, 12, 7, 2, sizeof(psArithmetic),
+        1203, 16, 4, 7, 18, 1536,
+        1150, 8, 7, 2,
+        1152, 8, 3, 0,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, arithmeticDraw, sizeof(arithmeticDraw), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0xFF0000FFu);
+
     CHECK(packet(d, 1098, Svga3GbSid{19}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{18}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{19}) == SVGA3_VLKN_SUCCESS);
