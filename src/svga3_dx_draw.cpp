@@ -204,6 +204,23 @@ Svga3VlknStatus indexInput(::Svga3VlknDevice *dev, const DxContext &context, con
     return SVGA3_VLKN_SUCCESS;
 }
 
+void prepareAttachment(VlknBackend &backend, VkCommandBuffer cb, VlknSurface &surface,
+                       VkImageLayout layout, VkPipelineStageFlags stages, VkAccessFlags access)
+{
+    if (surface.currentLayout() != layout) {
+        surface.transitionLayout(cb, layout);
+        return;
+    }
+    VkImageMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    barrier.srcAccessMask = barrier.dstAccessMask = access;
+    barrier.oldLayout = barrier.newLayout = layout;
+    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = surface.image();
+    barrier.subresourceRange = {surface.nativeAspectMask(), 0, surface.mipLevels(), 0, surface.arrayLayers()};
+    backend.dispatch().vkCmdPipelineBarrier(cb, stages, stages, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+}
+
 struct ColorAttachments {
     std::array<VlknSurface *, 8> surfaces{};
     std::array<VkImageView, 8> views{};
@@ -318,7 +335,7 @@ struct DescriptorState {
     std::vector<DxSampler *> samplers;
     std::vector<VkBufferMemoryBarrier> barriers;
     std::vector<VlknSurface *> bufferSurfaces;
-    std::vector<VlknSurface *> imageSurfaces;
+    std::vector<std::pair<VlknSurface *, VkShaderStageFlagBits>> imageSurfaces;
 };
 
 Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, DxContext &context, const DxShaderCode &shader,
@@ -368,7 +385,7 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, DxContext &context, co
                                                           range.firstLayer, range.layerCount, range.srgb);
             if (!image) return unsupportedDraw("shader resource binding");
             descriptors.images.back() = {VK_NULL_HANDLE, image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-            descriptors.imageSurfaces.push_back(surface);
+            descriptors.imageSurfaces.emplace_back(surface, shader.stage);
             uint16_t sampledBy = shader.resourceSamplers[binding.guestSlot];
             for (; sampledBy; sampledBy &= sampledBy - 1) {
                 const auto slot = __builtin_ctz(sampledBy);
@@ -946,12 +963,19 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     begin.renderPass = std::exchange(objects.renderPass, VK_NULL_HANDLE);
     begin.framebuffer = std::exchange(objects.framebuffer, VK_NULL_HANDLE);
     for (auto *surface : colors.surfaces) {
-        if (surface) surface->transitionLayout(cb, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        if (surface) prepareAttachment(backend, cb, *surface, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
     }
-    if (depth.surface) depth.surface->transitionLayout(cb, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    if (depth.surface) prepareAttachment(backend, cb, *depth.surface, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
     const auto &vk = backend.dispatch();
-    for (auto *image : descriptors.imageSurfaces)
-        image->transitionLayout(cb, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    for (auto [image, stage] : descriptors.imageSurfaces) {
+        // Surface uploads make the sampled layout visible to the fragment stage.
+        if (stage != VK_SHADER_STAGE_FRAGMENT_BIT || image->currentLayout() != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+            image->transitionLayout(cb, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
     if (!descriptors.barriers.empty()) {
         vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
             VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |

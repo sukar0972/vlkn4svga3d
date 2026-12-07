@@ -51,7 +51,7 @@ static Svga3VlknStatus copyRegion(::Svga3VlknDevice *dev, const SVGA3dCmdDXPredC
     const uint32_t dstLevels = dst->mipLevels();
     return dev->surfaceMgr->copy(copy.srcSid, copy.dstSid, &box, 1,
                                  copy.srcSubresource % srcLevels, copy.srcSubresource / srcLevels,
-                                 copy.dstSubresource % dstLevels, copy.dstSubresource / dstLevels);
+                                 copy.dstSubresource % dstLevels, copy.dstSubresource / dstLevels, true);
 }
 
 static Svga3VlknStatus copyResource(::Svga3VlknDevice *dev, uint32_t dstSid, uint32_t srcSid)
@@ -79,7 +79,7 @@ static Svga3VlknStatus copyResource(::Svga3VlknDevice *dev, uint32_t dstSid, uin
         const auto *shape = src->getMipInfo(mip);
         const SVGA3dCopyBox box{0, 0, 0, shape->width, shape->height, shape->depth, 0, 0, 0};
         for (uint32_t face = 0; face < src->arrayLayers(); ++face) {
-            const auto status = dev->surfaceMgr->copy(srcSid, dstSid, &box, 1, mip, face, mip, face);
+            const auto status = dev->surfaceMgr->copy(srcSid, dstSid, &box, 1, mip, face, mip, face, true);
             if (status != SVGA3_VLKN_SUCCESS) return status;
         }
     }
@@ -509,7 +509,7 @@ static Svga3VlknStatus shaderResourceCommand(::Svga3VlknDevice *dev, DxContext &
         const auto &image = view->second;
         return dev->surfaceMgr->generateMipmaps(image.sid, SVGA3D_TEX_FILTER_LINEAR,
                                                 image.firstMip, image.mipCount,
-                                                image.firstLayer, image.layerCount);
+                                                image.firstLayer, image.layerCount, true);
     }
     default:
         return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;

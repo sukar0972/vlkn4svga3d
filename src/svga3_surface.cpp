@@ -2633,7 +2633,7 @@ Svga3VlknStatus VlknSurfaceManager::finishPresents(GuestMemoryManager *guestMem,
 
 Svga3VlknStatus VlknSurfaceManager::generateMipmaps(uint32_t sid, SVGA3dTextureFilter filter,
                                                      uint32_t firstMip, uint32_t mipCount,
-                                                     uint32_t firstLayer, uint32_t layerCount)
+                                                     uint32_t firstLayer, uint32_t layerCount, bool deferCompletion)
 {
     VlknSurface *surf = getSurface(sid);
     if (!surf) return SVGA3_VLKN_ERROR_NOT_FOUND;
@@ -2693,7 +2693,7 @@ Svga3VlknStatus VlknSurfaceManager::generateMipmaps(uint32_t sid, SVGA3dTextureF
     surf->transitionLayout(cb, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     surf->ensureViewMipLevels(surf->mipLevels());
 
-    return m_backend->flushCommandBuffer();
+    return deferCompletion ? SVGA3_VLKN_SUCCESS : m_backend->flushCommandBuffer();
 }
 
 namespace {

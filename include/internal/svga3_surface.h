@@ -289,7 +289,8 @@ public:
 
     Svga3VlknStatus generateMipmaps(uint32_t sid, SVGA3dTextureFilter filter,
                                     uint32_t firstMip = 0, uint32_t mipCount = VK_REMAINING_MIP_LEVELS,
-                                    uint32_t firstLayer = 0, uint32_t layerCount = VK_REMAINING_ARRAY_LAYERS);
+                                    uint32_t firstLayer = 0, uint32_t layerCount = VK_REMAINING_ARRAY_LAYERS,
+                                    bool deferCompletion = false);
 
     Svga3VlknStatus blitSurfaceToScreen(const SVGA3dSurfaceImageId &srcImage,
                                         const SVGASignedRect &srcRect,

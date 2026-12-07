@@ -122,6 +122,23 @@ int main() {
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1 == mip1);
 
+    std::fill(mip0.begin(), mip0.end(), 0xff224488);
+    CHECK(svga3_vlkn_surface_dma_upload(d, 10, 0, nullptr, mip0.data(), 32 * 4) == SVGA3_VLKN_SUCCESS);
+    const uint32_t generateAndCopyMip[] = {
+        1185, 32, 3, 10, SVGA3D_A8R8G8B8, 3, 0, 0, 2, 1,
+        1181, 4, 3,
+        1178, 52, 18, 0, 10, 1, 0, 0, 0, 16, 16, 1, 0, 0, 0,
+        1186, 4, 3,
+    };
+    d->backend->enablePerformanceCounters(true);
+    d->backend->resetPerformanceCounters();
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, generateAndCopyMip, sizeof(generateAndCopyMip), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(d->backend->performanceCounters()->queueSubmissions == 0);
+    d->backend->enablePerformanceCounters(false);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(std::all_of(host1.begin(), host1.end(), [](uint32_t pixel) { return pixel == 0xff224488; }));
+
     const uint32_t colorCommands[] = {
         1187, 28, 5, 18, SVGA3D_A8R8G8B8, 3, 0, 0, 1,
         1161, 8, SVGA3D_INVALID_ID, 5,
