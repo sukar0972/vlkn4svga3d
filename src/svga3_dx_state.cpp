@@ -148,7 +148,9 @@ Svga3VlknStatus defineSampler(const VlknBackend &backend, DxContext &context, co
     }
     constexpr uint32_t maxCotableIds = UINT16_MAX - 2;
     if (wire.id >= maxCotableIds) return SVGA3_VLKN_ERROR_INVALID_PARAM;
-    return context.samplers.emplace(wire.id, DxSampler{sampler, wire.border}).second ?
+    DxSampler state{sampler, wire.border};
+    memcpy(state.cotableEntry.data(), payload + sizeof(wire.id), state.cotableEntry.size());
+    return context.samplers.emplace(wire.id, std::move(state)).second ?
         SVGA3_VLKN_SUCCESS : SVGA3_VLKN_ERROR_ALREADY_EXISTS;
 }
 
@@ -195,6 +197,45 @@ void svga3_dx_release_samplers(::Svga3VlknDevice *dev, DxContext &context)
     }
     context.residentSamplers.clear();
     context.samplers.clear();
+}
+
+Svga3VlknStatus svga3_dx_sampler_cotable_transfer(::Svga3VlknDevice *dev, DxContext &context,
+                                                   uint32_t mob, uint32_t bytes, bool readback)
+{
+    using Entry = std::array<uint8_t, 64>;
+    if (bytes % sizeof(Entry) || bytes / sizeof(Entry) > UINT16_MAX + 1u)
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    std::vector<Entry> entries(bytes / sizeof(Entry));
+    const auto ptr = GuestMemoryManager::mobPtr(mob, 0);
+    if (readback) {
+        for (const auto &[id, sampler] : context.samplers) {
+            if (id >= entries.size()) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+            memcpy(entries[id].data(), sampler.cotableEntry.data(), sampler.cotableEntry.size());
+        }
+        return dev->guestMem->writeGuest(ptr, entries.data(), bytes);
+    }
+    const auto read = dev->guestMem->readGuest(ptr, entries.data(), bytes);
+    if (read != SVGA3_VLKN_SUCCESS) return read;
+    DxContext restored;
+    for (uint32_t id = 0; id < entries.size(); ++id) {
+        constexpr size_t samplerBytes = std::tuple_size_v<decltype(DxSampler::cotableEntry)>;
+        const auto &entry = entries[id];
+        if (std::all_of(entry.begin(), entry.begin() + samplerBytes, [](uint8_t b) { return b == 0; }))
+            continue;
+        std::array<uint8_t, sizeof(id) + samplerBytes> payload{};
+        memcpy(payload.data(), &id, sizeof(id));
+        memcpy(payload.data() + sizeof(id), entry.data(), samplerBytes);
+        const auto status = defineSampler(*dev->backend, restored, payload.data(), payload.size());
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
+    svga3_dx_release_samplers(dev, context);
+    context.samplers.swap(restored.samplers);
+    for (auto &stage : context.activeSamplers) {
+        for (auto &id : stage) {
+            if (!context.samplers.count(id)) id = SVGA3D_INVALID_ID;
+        }
+    }
+    return SVGA3_VLKN_SUCCESS;
 }
 
 Svga3VlknStatus svga3_dx_render_state(::Svga3VlknDevice *dev, DxContext &context, uint32_t cmd,

@@ -230,6 +230,13 @@ int main() {
     const uint32_t bindShaderTable[] = {1207, 16, 4, 18, 10, 0};
     CHECK(svga3_vlkn_command_buffer_execute(d, SVGA3D_INVALID_ID, bindShaderTable,
           sizeof(bindShaderTable), &badOffset) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1135, Svga3GbDefineMob64{40, SVGA3D_MOBFMT_PT64_0, ppnOf(120), 4096}) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1135, Svga3GbDefineMob64{41, SVGA3D_MOBFMT_RANGE, ppnOf(121), 8192}) ==
+          SVGA3_VLKN_SUCCESS);
+    const uint32_t bindElementTable[] = {1207, 16, 4, 40, 3, 0};
+    CHECK(svga3_vlkn_command_buffer_execute(d, SVGA3D_INVALID_ID, bindElementTable,
+                                          sizeof(bindElementTable), &badOffset) == SVGA3_VLKN_SUCCESS);
     const uint32_t setupDraw[] = {
         1201, 12, 1, 1, sizeof(vs), 1201, 12, 2, 2, sizeof(psGreen),
         1203, 16, 4, 1, 18, 0, 1203, 16, 4, 2, 18, 256,
@@ -240,6 +247,26 @@ int main() {
     };
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, setupDraw, sizeof(setupDraw), &badOffset) ==
           SVGA3_VLKN_SUCCESS);
+    const uint32_t readbackElementTable[] = {1208, 8, 4, 3};
+    CHECK(svga3_vlkn_command_buffer_execute(d, SVGA3D_INVALID_ID, readbackElementTable,
+                                          sizeof(readbackElementTable), &badOffset) == SVGA3_VLKN_SUCCESS);
+    auto *elementTable = page(ppnOf(120));
+    uint32_t layoutHeader[2]{};
+    memcpy(layoutHeader, elementTable + 1024, sizeof(layoutHeader));
+    CHECK(layoutHeader[0] == 1 && layoutHeader[1] == 1);
+    memcpy(page(ppnOf(121)), elementTable, 4096);
+    const uint32_t restoreElementTable[] = {1207, 16, 4, 41, 3, 4096};
+    CHECK(svga3_vlkn_command_buffer_execute(d, SVGA3D_INVALID_ID, restoreElementTable,
+                                          sizeof(restoreElementTable), &badOffset) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(4).inputLayout == 1);
+    const uint32_t invalidCount = 33;
+    memcpy(elementTable + 1028, &invalidCount, sizeof(invalidCount));
+    const uint32_t rejectElementTable[] = {1207, 16, 4, 40, 3, 4096};
+    CHECK(svga3_vlkn_command_buffer_execute(d, SVGA3D_INVALID_ID, rejectElementTable,
+                                          sizeof(rejectElementTable), &badOffset) == SVGA3_VLKN_ERROR_INVALID_PARAM);
+    CHECK(d->dxContexts.at(4).inputLayout == 1 && d->dxContexts.at(4).cotableMobs[3] == 41);
+    CHECK(packet(d, 1094, Svga3GbMobId{40}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1094, Svga3GbMobId{41}) == SVGA3_VLKN_SUCCESS);
     const uint32_t growShaderTable[] = {1237, 16, 4, 1, 10, 4096};
     CHECK(svga3_vlkn_command_buffer_execute(d, SVGA3D_INVALID_ID, growShaderTable,
           sizeof(growShaderTable), &badOffset) == SVGA3_VLKN_SUCCESS);
@@ -528,6 +555,13 @@ int main() {
     };
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, transfer, sizeof(transfer), &badOffset) ==
           SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1135, Svga3GbDefineMob64{40, SVGA3D_MOBFMT_PT64_0, ppnOf(120), 4096}) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1135, Svga3GbDefineMob64{41, SVGA3D_MOBFMT_RANGE, ppnOf(121), 8192}) ==
+          SVGA3_VLKN_SUCCESS);
+    const uint32_t bindSamplerTable[] = {1207, 16, 4, 40, 7, 0};
+    CHECK(svga3_vlkn_command_buffer_execute(d, SVGA3D_INVALID_ID, bindSamplerTable,
+                                          sizeof(bindSamplerTable), &badOffset) == SVGA3_VLKN_SUCCESS);
     const uint32_t sampledDraw[] = {
         1201, 12, 4, 2, sizeof(psSample),
         1203, 16, 4, 4, 18, 768,
@@ -544,6 +578,17 @@ int main() {
     CHECK(samplerHandle != VK_NULL_HANDLE);
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, draw, sizeof(draw), &badOffset) == SVGA3_VLKN_SUCCESS);
     CHECK(d->dxContexts.at(4).samplers.at(2).handle == samplerHandle);
+    const uint32_t readbackSamplerTable[] = {1208, 8, 4, 7};
+    CHECK(svga3_vlkn_command_buffer_execute(d, SVGA3D_INVALID_ID, readbackSamplerTable,
+                                          sizeof(readbackSamplerTable), &badOffset) == SVGA3_VLKN_SUCCESS);
+    CHECK(page(ppnOf(120))[2 * 64 + 4] == 3);
+    memcpy(page(ppnOf(121)), page(ppnOf(120)), 4096);
+    const uint32_t restoreSamplerTable[] = {1207, 16, 4, 41, 7, 4096};
+    CHECK(svga3_vlkn_command_buffer_execute(d, SVGA3D_INVALID_ID, restoreSamplerTable,
+                                          sizeof(restoreSamplerTable), &badOffset) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(4).activeSamplers[1][0] == 2);
+    CHECK(packet(d, 1094, Svga3GbMobId{40}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1094, Svga3GbMobId{41}) == SVGA3_VLKN_SUCCESS);
     auto offsetShader = std::vector<uint32_t>(std::begin(psSample), std::end(psSample));
     offsetShader[22] = 0x8c000048;
     offsetShader.insert(offsetShader.begin() + 23, 1 | (15 << 9)); // sample_l offset x = -1

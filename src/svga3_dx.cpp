@@ -1324,6 +1324,77 @@ static Svga3VlknStatus drawCommand(::Svga3VlknDevice *dev, DxContext &context, u
     return svga3_dx_draw(dev, context, draw);
 }
 
+struct CotableElementLayout {
+    uint32_t id = SVGA3D_INVALID_ID;
+    uint32_t count = 0;
+    std::array<DxInputElement, 32> entries{};
+    std::array<uint32_t, 62> padding{};
+};
+static_assert(sizeof(CotableElementLayout) == 1024);
+constexpr uint32_t elementLayoutCotable = 3, samplerCotable = 7;
+constexpr uint32_t maxCotableIds = UINT16_MAX - 2;
+
+static Svga3VlknStatus elementLayoutCotableTransfer(::Svga3VlknDevice *dev, DxContext &context,
+                                                  uint32_t mob, uint32_t bytes, bool readback)
+{
+    if (bytes % sizeof(CotableElementLayout) || bytes / sizeof(CotableElementLayout) > maxCotableIds + 4)
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    std::vector<CotableElementLayout> table(bytes / sizeof(CotableElementLayout));
+    const auto ptr = GuestMemoryManager::mobPtr(mob, 0);
+    if (readback) {
+        for (const auto &[id, elements] : context.inputLayouts) {
+            if (id >= table.size()) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+            table[id].id = id;
+            table[id].count = uint32_t(elements.size());
+            std::copy(elements.begin(), elements.end(), table[id].entries.begin());
+        }
+        return dev->guestMem->writeGuest(ptr, table.data(), bytes);
+    }
+    const auto read = dev->guestMem->readGuest(ptr, table.data(), bytes);
+    if (read != SVGA3_VLKN_SUCCESS) return read;
+    DxContext restored;
+    for (uint32_t id = 0; id < table.size(); ++id) {
+        const auto &entry = table[id];
+        if (entry.id == SVGA3D_INVALID_ID) continue;
+        if (entry.id != id || entry.count > entry.entries.size())
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        std::array<uint32_t, 1 + sizeof(entry.entries) / sizeof(uint32_t)> payload{};
+        payload[0] = id;
+        const size_t descriptors = entry.count * sizeof(DxInputElement);
+        memcpy(payload.data() + 1, entry.entries.data(), descriptors);
+        const auto status = inputCommand(restored, SVGA_3D_CMD_DX_DEFINE_ELEMENT_LAYOUT,
+            reinterpret_cast<const uint8_t *>(payload.data()), sizeof(uint32_t) + descriptors);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
+    context.inputLayouts.swap(restored.inputLayouts);
+    if (!context.inputLayouts.count(context.inputLayout)) context.inputLayout = SVGA3D_INVALID_ID;
+    return SVGA3_VLKN_SUCCESS;
+}
+
+static Svga3VlknStatus transferCotable(::Svga3VlknDevice *dev, DxContext &context, uint32_t type,
+                                       uint32_t mob, uint32_t bytes, bool readback)
+{
+    if (type == elementLayoutCotable) return elementLayoutCotableTransfer(dev, context, mob, bytes, readback);
+    if (type == samplerCotable) return svga3_dx_sampler_cotable_transfer(dev, context, mob, bytes, readback);
+    return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+}
+
+static Svga3VlknStatus readbackCotable(::Svga3VlknDevice *dev, const uint8_t *data, size_t size)
+{
+    uint32_t fields[2];
+    if (size != sizeof(fields)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+    memcpy(fields, data, size);
+    const auto found = dev->dxContexts.find(fields[0]);
+    if (found == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+    const auto type = fields[1];
+    auto &context = found->second;
+    if (type >= context.cotableMobs.size()) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    const uint32_t mob = context.cotableMobs[type];
+    const auto bytes = dev->guestMem->mobSize(mob);
+    if (!bytes || bytes > UINT32_MAX) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    return transferCotable(dev, context, type, mob, uint32_t(bytes), true);
+}
+
 static Svga3VlknStatus bindCotable(::Svga3VlknDevice *dev, uint32_t cmd, const uint8_t *data, size_t size)
 {
     struct Binding {
@@ -1348,7 +1419,11 @@ static Svga3VlknStatus bindCotable(::Svga3VlknDevice *dev, uint32_t cmd, const u
         mob = bind.mobid;
         return SVGA3_VLKN_SUCCESS;
     }
-    if (bind.validBytes) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+    if (bind.validBytes) {
+        const auto status = transferCotable(dev, context, bind.type, bind.mobid, bind.validBytes, false);
+        if (status == SVGA3_VLKN_SUCCESS) mob = bind.mobid;
+        return status;
+    }
     switch (bind.type) {
     case 0:
         context.renderTargetViews.clear();
@@ -1412,6 +1487,11 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
     *bytesRead = 0;
     if (!dev->guestBacked) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+    if (cmd == SVGA_3D_CMD_DX_READBACK_COTABLE) {
+        const auto status = readbackCotable(dev, payload, payloadSize);
+        if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
+        return status;
+    }
     if (cmd == SVGA_3D_CMD_DX_SET_COTABLE || cmd == SVGA_3D_CMD_DX_GROW_COTABLE) {
         const auto status = bindCotable(dev, cmd, payload, payloadSize);
         if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;

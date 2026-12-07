@@ -77,6 +77,7 @@
 #define SVGA_3D_CMD_DX_DESTROY_STREAMOUTPUT 1205
 #define SVGA_3D_CMD_DX_SET_STREAMOUTPUT 1206
 #define SVGA_3D_CMD_DX_SET_COTABLE 1207
+#define SVGA_3D_CMD_DX_READBACK_COTABLE 1208
 #define SVGA_3D_CMD_DX_GROW_COTABLE 1237
 #define SVGA_3D_CMD_INTRA_SURFACE_COPY 1238
 #define SVGA_3D_CMD_DX_DEFINE_STREAMOUTPUT_WITH_MOB 1273
@@ -196,6 +197,7 @@ struct DxQuery {
 struct DxSampler {
     VkSamplerCreateInfo info{};
     std::array<float, 4> border{};
+    std::array<uint8_t, 40> cotableEntry{};
     VkSampler handle{};
     uint64_t serial = 0;
 };
@@ -278,6 +280,8 @@ static_assert(sizeof(DxScissorRect) == 16);
 
 
 void svga3_dx_release_samplers(::Svga3VlknDevice *dev, DxContext &context);
+Svga3VlknStatus svga3_dx_sampler_cotable_transfer(::Svga3VlknDevice *dev, DxContext &context,
+                                                   uint32_t mob, uint32_t bytes, bool readback);
 Svga3VlknStatus svga3_dx_render_state(::Svga3VlknDevice *dev, DxContext &context, uint32_t cmd,
                                      const uint8_t *payload, size_t size);
 Svga3VlknStatus svga3_dx_query_command(::Svga3VlknDevice *dev, DxContext &context,
