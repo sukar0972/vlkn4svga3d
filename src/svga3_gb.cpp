@@ -221,10 +221,13 @@ Svga3VlknStatus defineSurface(::Svga3VlknDevice *dev, uint32_t sid, uint32_t fla
                               uint32_t mips, uint32_t samples, uint32_t filter,
                               const Svga3GbSize &size, uint32_t arraySize) {
     const bool cube = (flags & SVGA3D_SURFACE_CUBEMAP) != 0;
-    if (!cube && arraySize > 1) {
-        log_msg("[libqemu_svga3d] GB surface %u: texture arrays need the DX path\n", sid);
-        return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
-    }
+    const uint32_t layers = cube ? 6 : std::max(1u, arraySize);
+    if (layers > dev->backend->properties().limits.maxImageArrayLayers ||
+        (!cube && layers > 1 && (size.depth > 1 || format == SVGA3D_BUFFER)) ||
+        (cube && arraySize > 1 && arraySize != 6))
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    if (flags & (1u << 24)) flags |= SVGA3D_SURFACE_HINT_RENDERTARGET;
+    if (flags & (1u << 25)) flags |= SVGA3D_SURFACE_HINT_DEPTHSTENCIL;
     mips = std::max(mips, 1u);
     if (mips > SVGA3_MAX_MIP_LEVELS || !size.width || !size.height) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     const uint32_t faces = cube ? 6 : 1;
@@ -239,13 +242,13 @@ Svga3VlknStatus defineSurface(::Svga3VlknDevice *dev, uint32_t sid, uint32_t fla
             sizes.push_back(s);
         }
     Svga3VlknStatus st = dev->surfaceMgr->defineSurfaceV2(sid, flags, static_cast<SVGA3dSurfaceFormat>(format),
-        samples, static_cast<SVGA3dTextureFilter>(filter), sizes.data(), uint32_t(sizes.size()));
+        samples, static_cast<SVGA3dTextureFilter>(filter), sizes.data(), uint32_t(sizes.size()), layers);
     if (st != SVGA3_VLKN_SUCCESS) return st;   /* a failed redefine keeps the old state */
     svga3_gb_forget_surface(dev, sid);
     dev->stats.surfacesCreated++;
     GbSurface rec;
     rec.format = format; rec.width = size.width; rec.height = size.height;
-    rec.depth = std::max(size.depth, 1u); rec.mipLevels = mips; rec.faces = faces;
+    rec.depth = std::max(size.depth, 1u); rec.mipLevels = mips; rec.faces = layers;
     dev->gbSurfaces[sid] = rec;
     return SVGA3_VLKN_SUCCESS;
 }

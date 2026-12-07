@@ -145,7 +145,8 @@ VlknSurface::VlknSurface(VlknBackend *backend,
                          const SVGA3dSize *sizes,
                          uint32_t numSizes,
                          uint32_t multisampleCount,
-                         SVGA3dTextureFilter autogenFilter)
+                         SVGA3dTextureFilter autogenFilter,
+                         uint32_t arrayLayers)
     : m_backend(backend)
     , m_sid(sid)
     , m_flags(surfaceFlags)
@@ -206,7 +207,7 @@ VlknSurface::VlknSurface(VlknBackend *backend,
             m_mipLevels = numSizes / 6;
             if (m_mipLevels == 0) m_mipLevels = 1;
         } else {
-            m_arrayLayers = 1;
+            m_arrayLayers = arrayLayers;
             m_mipLevels = numSizes;
         }
         if (m_mipLevels == 0 || m_mipLevels > SVGA3_MAX_MIP_LEVELS) {
@@ -470,7 +471,7 @@ Svga3VlknStatus VlknSurface::allocate() {
     } else if (m_depth > 1 || m_volumeImage) {
         viewInfo.viewType = VK_IMAGE_VIEW_TYPE_3D;
     } else {
-        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        viewInfo.viewType = m_arrayLayers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
     }
     viewInfo.format = m_vkFormat;
     viewInfo.components = sampleComponents(m_svgaFormat);
@@ -759,7 +760,7 @@ bool VlknSurface::ensureViewMipLevels(uint32_t levels) {
     } else if (m_depth > 1 || m_volumeImage) {
         viewInfo.viewType = VK_IMAGE_VIEW_TYPE_3D;
     } else {
-        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        viewInfo.viewType = m_arrayLayers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
     }
     viewInfo.format = m_vkFormat;
     viewInfo.components = sampleComponents(m_svgaFormat);
@@ -2119,7 +2120,8 @@ Svga3VlknStatus VlknSurfaceManager::defineSurfaceV2(uint32_t sid,
                                                   uint32_t multisampleCount,
                                                   SVGA3dTextureFilter autogenFilter,
                                                   const SVGA3dSize *sizes,
-                                                  uint32_t numSizes)
+                                                  uint32_t numSizes,
+                                                  uint32_t arrayLayers)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_surfaces.find(sid);
@@ -2127,7 +2129,7 @@ Svga3VlknStatus VlknSurfaceManager::defineSurfaceV2(uint32_t sid,
     if (it == m_surfaces.end() && m_surfaces.size() >= m_capacity)
         return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
 
-    auto surf = std::make_unique<VlknSurface>(m_backend, sid, surfaceFlags, format, sizes, numSizes, multisampleCount, autogenFilter);
+    auto surf = std::make_unique<VlknSurface>(m_backend, sid, surfaceFlags, format, sizes, numSizes, multisampleCount, autogenFilter, arrayLayers);
     size_t needBytes = surf->budgetedBytes();
     const size_t extraBytes = needBytes > oldBytes ? needBytes - oldBytes : 0;
     if (!m_backend->resourceBudgets().tryReserveSurfaceBytes(extraBytes)) {

@@ -290,7 +290,8 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, const DxContext &conte
         if (binding.type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) {
             if (binding.guestSlot >= context.shaderResources[stage].size() ||
                 ++count[1] > limits.maxPerStageDescriptorSampledImages ||
-                binding.viewType != VK_IMAGE_VIEW_TYPE_2D)
+                (binding.viewType != VK_IMAGE_VIEW_TYPE_2D &&
+                 binding.viewType != VK_IMAGE_VIEW_TYPE_2D_ARRAY))
                 return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
             const auto view = context.shaderResourceViews.find(context.shaderResources[stage][binding.guestSlot]);
             if (view == context.shaderResourceViews.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
@@ -298,14 +299,15 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, const DxContext &conte
             auto *surface = dev->surfaceMgr->getSurface(range.sid);
             if (!surface || !surface->image()) return SVGA3_VLKN_ERROR_NOT_FOUND;
             if (std::find(colors.surfaces.begin(), colors.surfaces.end(), surface) != colors.surfaces.end() ||
-                surface == depth || surface->isDepthStencil() || surface->isVolumeImage() ||
-                range.layerCount != 1)
+                surface == depth || surface->isDepthStencil() || surface->isVolumeImage())
                 return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
             VkImageView image = VK_NULL_HANDLE;
-            if (!range.firstMip && !range.firstLayer && surface->arrayLayers() == 1 &&
+            const bool array = binding.viewType == VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+            if (array == (surface->arrayLayers() > 1) && !(surface->flags() & SVGA3D_SURFACE_CUBEMAP) &&
+                !range.firstMip && !range.firstLayer && range.layerCount == surface->arrayLayers() &&
                 range.mipCount == surface->mipLevels() && surface->ensureViewMipLevels(range.mipCount))
                 image = surface->sampledView(false);
-            else if (range.mipCount == 1)
+            else if (!array && range.layerCount == 1 && range.mipCount == 1)
                 image = surface->getRenderTargetView(range.firstMip, range.firstLayer);
             if (!image) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
             descriptors.images.back() = {VK_NULL_HANDLE, image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};

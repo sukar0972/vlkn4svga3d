@@ -337,6 +337,29 @@ int main() {
           SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF0000FFu);
+    const Svga3GbDefineSurfaceV2 arrayTexture{30, 0, SVGA3D_A8R8G8B8, 1, 0, 0, {2, 2, 1}, 2, 0};
+    CHECK(packet(d, 1134, arrayTexture) == SVGA3_VLKN_SUCCESS);
+    uint32_t arrayShader[std::size(psSample)];
+    std::copy(std::begin(psSample), std::end(psSample), arrayShader);
+    arrayShader[5] = 0x04004058; // dcl_resource_tex2darray
+    arrayShader[20] = 0x3f800000; // sample array layer 1
+    memcpy(page(ppnOf(60)) + 2800, arrayShader, sizeof(arrayShader));
+    const uint32_t drawArray[] = {
+        1210, 48, 29, 4, 12, 24, 30, 1, 0, 0, 0, 2, 2, 1,
+        1201, 12, 11, 2, sizeof(arrayShader), 1203, 16, 4, 11, 18, 2800, 1150, 8, 11, 2,
+        1185, 32, 3, 30, SVGA3D_A8R8G8B8, 3, 0, 0, 1, 2,
+        1149, 12, 0, 2, 3,
+        1199, 44, 2, 0, 0x00030303, 0, 0, 0, 0, 0, 0, 0, 0,
+        1151, 12, 0, 2, 2,
+        1176, 20, 5, 0x3f800000, 0, 0, 0x3f800000,
+        1152, 8, 3, 0,
+        1200, 4, 2, 1186, 4, 3, 1202, 4, 11,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, drawArray, sizeof(drawArray), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0xFF0000FFu);
+    CHECK(packet(d, 1098, Svga3GbSid{30}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1098, Svga3GbSid{29}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{29}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1098, Svga3GbSid{24}) == SVGA3_VLKN_SUCCESS);

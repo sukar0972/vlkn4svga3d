@@ -632,7 +632,7 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
         } else {
             executable = true;
         }
-        if (op == (88 | 3u << 11) && type == 2 && length == 4 &&
+        if ((op == (88 | 3u << 11) || op == (88 | 8u << 11)) && type == 2 && length == 4 &&
             ins[1] == 0x00107000 && ins[2] < resources.size() && ins[3] == 0x5555 &&
             !resources[ins[2]]) {
             resources[ins[2]] = true;

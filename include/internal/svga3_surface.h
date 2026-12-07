@@ -44,7 +44,8 @@ public:
                 const SVGA3dSize *sizes,
                 uint32_t numSizes,
                 uint32_t multisampleCount = 1,
-                SVGA3dTextureFilter autogenFilter = SVGA3D_TEX_FILTER_NONE);
+                SVGA3dTextureFilter autogenFilter = SVGA3D_TEX_FILTER_NONE,
+                uint32_t arrayLayers = 1);
     ~VlknSurface();
 
     Svga3VlknStatus allocate();
@@ -239,7 +240,8 @@ public:
                                     uint32_t multisampleCount,
                                     SVGA3dTextureFilter autogenFilter,
                                     const SVGA3dSize *sizes,
-                                    uint32_t numSizes);
+                                    uint32_t numSizes,
+                                    uint32_t arrayLayers = 1);
 
     Svga3VlknStatus destroySurface(uint32_t sid);
     VlknSurface* getSurface(uint32_t sid);
