@@ -1,6 +1,7 @@
 /* Real wire numbers, namespace isolation, malformed packets and reset. */
 #include "svga3_device.h"
 #include "svga3_dx.h"
+#include "svga3_dx_shader.h"
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -18,6 +19,23 @@ static Svga3VlknStatus packet(Svga3VlknDevice *d, uint32_t cmd,
     return st;
 }
 int main() {
+    // ps_4_0: dcl_output o0.xyzw; mov o0.xyzw, l(1, 0, 0, 1); ret.
+    const uint32_t pixelShader[] = {
+        0x40, 14, 0x03000065, 0x001020f2, 0,
+        0x08000036, 0x001020f2, 0, 0x00004002, 0x3f800000, 0, 0, 0x3f800000,
+        0x0100003e,
+        0x08a92d12, 0, 1, 0, 0, 0, 15, 3, 0,
+    };
+    svga3_vlkn::DxShaderCode shader;
+    const size_t shaderWords = sizeof(pixelShader) / sizeof(*pixelShader);
+    CHECK(svga3_vlkn::compileDxShader(pixelShader, shaderWords, 2, shader) == SVGA3_VLKN_SUCCESS);
+    CHECK(shader.stage == VK_SHADER_STAGE_FRAGMENT_BIT);
+    CHECK(shader.outputMask == 1);
+    CHECK(!shader.spirv.empty() && shader.spirv.front() == 0x07230203);
+    CHECK(svga3_vlkn::compileDxShader(pixelShader, shaderWords, 1, shader) == SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER);
+    CHECK(svga3_vlkn::compileDxShader(pixelShader, shaderWords - 1, 2, shader) == SVGA3_VLKN_ERROR_SHADER_TRANSLATION);
+    CHECK(shader.stage == VK_SHADER_STAGE_FRAGMENT_BIT);
+
     Svga3VlknConfig cfg{};
     cfg.forceMockBackend = true;
     cfg.maxContexts = 2;
