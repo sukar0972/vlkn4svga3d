@@ -3,6 +3,8 @@
 #include "svga3_context.h"
 #include "svga3_surface.h"
 #include "vlkn_backend.h"
+#include <algorithm>
+#include <array>
 #include <cstdio>
 #include <unordered_map>
 
@@ -271,7 +273,76 @@ static int checkBoundedWaits() {
     return 0;
 }
 
+static int checkPresentDamageAndLinearReadback() {
+    Svga3VlknConfig cfg{};
+    cfg.forceMockBackend = true;
+    auto *dev = svga3_vlkn_device_create(&cfg);
+    CHECK(dev);
+    unsigned updates = 0;
+    Svga3HostAdapter adapter{};
+    adapter.opaque = &updates;
+    adapter.displayUpdate = [](void *opaque, int32_t, int32_t, int32_t, int32_t) {
+        ++*static_cast<unsigned *>(opaque);
+    };
+    svga3_vlkn_device_set_host_adapter(dev, &adapter);
+    std::array<uint8_t, 8192> vram{};
+    CHECK(svga3_vlkn_device_set_framebuffer(dev, vram.data(), 0, vram.size(), 16, 16, 64, 32) ==
+          SVGA3_VLKN_SUCCESS);
+    auto &surfaces = *dev->surfaceMgr;
+    const SVGA3dSize extent{16, 16, 1};
+    CHECK(surfaces.defineSurface(1, 0, SVGA3D_A8R8G8B8, &extent, 1) == SVGA3_VLKN_SUCCESS);
+    auto &image = *surfaces.getSurface(1);
+    const auto &fb = dev->guestMem->getFramebuffer();
+    const SVGA3dCopyRect first{0, 0, 8, 8, 0, 0}, overlap{1, 1, 8, 8, 0, 0};
+    CHECK(surfaces.presentScanoutImage(image, fb, first, true) == SVGA3_VLKN_SUCCESS);
+    CHECK(dev->backend->flushCommandBuffer() == SVGA3_VLKN_SUCCESS);
+    CHECK(surfaces.presentScanoutImage(image, fb, overlap, true) == SVGA3_VLKN_SUCCESS);
+    surfaces.deliverPresents(dev->guestMem.get());
+    CHECK(updates == 0);
+    CHECK(dev->backend->flushCommandBuffer() == SVGA3_VLKN_SUCCESS);
+    surfaces.deliverPresents(dev->guestMem.get());
+    CHECK(updates == 2);
+
+    const SVGA3dSize row{16, 1, 1};
+    CHECK(surfaces.defineSurface(2, 0, SVGA3D_A8R8G8B8, &row, 1) == SVGA3_VLKN_SUCCESS);
+    auto &linear = *surfaces.getSurface(2);
+    CHECK(linear.image());
+    linear.addFlags(SVGA3D_SURFACE_HINT_VERTEXBUFFER);
+    CHECK(linear.ensureBufferSize(16) == SVGA3_VLKN_SUCCESS);
+    const uint8_t bytes[] = {7, 8, 9, 10};
+    const auto length = static_cast<uint32_t>(sizeof(bytes));
+    const auto capacity = static_cast<uint32_t>(linear.bufferSize());
+    const SVGA3dBox upload{capacity - length, 0, 0, length, 1, 1};
+    CHECK(linear.dmaUpload(0, &upload, bytes, length, true, 0) == SVGA3_VLKN_SUCCESS);
+    CHECK(surfaces.presentScanoutImage(image, fb, first, true) == SVGA3_VLKN_SUCCESS);
+    const uint64_t writeSerial = dev->backend->newestWorkSerial();
+    std::fill_n(vram.begin(), 9, 0xa5);
+    struct {
+        uint32_t opcode, size;
+        SVGA3dCmdSurfaceDMA dma;
+        SVGA3dCopyBox box;
+    } wire{SVGA_3D_CMD_SURFACE_DMA, sizeof(SVGA3dCmdSurfaceDMA) + sizeof(SVGA3dCopyBox),
+           {{ {SVGA_GMR_FRAMEBUFFER, 0}, 8 }, {2, 0, 0}, SVGA3D_READ_HOST_VRAM},
+           {capacity - length, 0, 0, 8, 1, 1, 0, 0, 0}};
+    size_t consumed = 0;
+    CHECK(svga3_vlkn_fifo_execute(dev, &wire, sizeof(wire), &consumed) == SVGA3_VLKN_SUCCESS);
+    CHECK(dev->backend->completedSubmissionSerial() >= writeSerial);
+    CHECK(std::equal(std::begin(bytes), std::end(bytes), vram.begin()));
+    CHECK(std::all_of(vram.begin() + length, vram.begin() + 8, [](uint8_t b) { return b == 0; }));
+    CHECK(vram[8] == 0xa5);
+
+    CHECK(surfaces.presentScanoutImage(image, fb, first, true) == SVGA3_VLKN_SUCCESS);
+    const unsigned beforeReset = updates;
+    CHECK(svga3_vlkn_device_reset(dev) == SVGA3_VLKN_SUCCESS);
+    surfaces.deliverPresents(dev->guestMem.get());
+    CHECK(updates == beforeReset);
+    svga3_vlkn_device_destroy(dev);
+    std::puts("Overlapping presents, reset damage and linear scanout readback: PASS");
+    return 0;
+}
+
 int main() {
+    CHECK(checkPresentDamageAndLinearReadback() == 0);
     CHECK(checkStickyLossModes()==0);
     CHECK(checkBoundedWaits()==0);
     CHECK(checkDeferredImages()==0);

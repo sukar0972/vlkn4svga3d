@@ -191,19 +191,20 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
             const FramebufferInfo noFramebuffer{};
             const auto &fb = dev->guestMem ? dev->guestMem->getVram() : noFramebuffer;
             const bool vramIsScanout = dev->guestMem && fb.hva == dev->guestMem->getFramebuffer().hva;
-            /* When VRAM is also the scanout, an upload reads bytes a GPU present
-             * may still be writing, so it waits for overlapping ones. A
-             * readback needs no wait: it waits for its own GPU copy, which is
-             * queued behind any earlier present. */
+            const auto *target = pCmd->transfer == SVGA3D_READ_HOST_VRAM ?
+                dev->surfaceMgr->getSurface(pCmd->host.sid) : nullptr;
+            const bool linearReadback = target && std::any_of(boxes, boxes + numBoxes,
+                [&](const SVGA3dCopyBox &box) {
+                    return target->usesLinearDma(pCmd->host.mipmap, box.x, box.w);
+                });
+            /* CPU access needs the prior scanout writers to finish. Image
+             * readback already waits for its own copy on the same queue. */
             if (pCmd->guest.ptr.gmrId == SVGA_GMR_FRAMEBUFFER && fb.hva && vramIsScanout &&
-                pCmd->transfer == SVGA3D_WRITE_HOST_VRAM) {
+                (pCmd->transfer == SVGA3D_WRITE_HOST_VRAM || linearReadback)) {
                 Svga3VlknStatus wait = dev->surfaceMgr->finishPresents(dev->guestMem.get(), pCmd->guest.ptr.offset, SIZE_MAX);
                 if (wait != SVGA3_VLKN_SUCCESS) { if (hinted) hinted->setUploadHints(false, false); return wait; }
             }
-            /* Readbacks of linear buffer surfaces keep the guest-memory path,
-             * which writes whole rows (zero-filled past the buffer end). */
-            auto *target = pCmd->transfer == SVGA3D_READ_HOST_VRAM ? dev->surfaceMgr->getSurface(pCmd->host.sid) : nullptr;
-            const bool imageReadback = target && target->image() && target->svgaFormat() != SVGA3D_BUFFER;
+            const bool imageReadback = target && !linearReadback;
             Svga3VlknStatus st = pCmd->guest.ptr.gmrId == SVGA_GMR_FRAMEBUFFER && fb.hva &&
                                  (pCmd->transfer == SVGA3D_WRITE_HOST_VRAM || imageReadback)
                 ? dev->surfaceMgr->surfaceDMA(pCmd->guest, pCmd->host, pCmd->transfer,

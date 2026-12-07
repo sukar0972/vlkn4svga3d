@@ -1855,6 +1855,15 @@ Svga3VlknStatus VlknSurface::indexBounds(uint32_t offset, uint32_t count, uint32
     return SVGA3_VLKN_SUCCESS;
 }
 
+bool VlknSurface::usesLinearDma(uint32_t mipLevel, uint32_t x, uint32_t width) const
+{
+    if (m_svgaFormat == SVGA3D_BUFFER || !m_image) return true;
+    if (m_height > 1 || m_depth > 1) return false;
+    const auto *mip = getMipInfo(mipLevel);
+    return (m_flags & (SVGA3D_SURFACE_HINT_VERTEXBUFFER | SVGA3D_SURFACE_HINT_INDEXBUFFER)) ||
+           (mip && uint64_t(x) + width > mip->width);
+}
+
 Svga3VlknStatus VlknSurface::dmaDownload(uint32_t mipLevel,
                                         const SVGA3dBox *box,
                                         void *outGuestData,
@@ -1873,28 +1882,22 @@ Svga3VlknStatus VlknSurface::dmaDownload(uint32_t mipLevel,
     uint32_t by = box ? box->y : 0;
     uint32_t bz = box ? box->z : 0;
 
-    bool isLinearBuffer = isLinear || (m_svgaFormat == SVGA3D_BUFFER) ||
-                          (m_image == VK_NULL_HANDLE) ||
-                          (((m_flags & (SVGA3D_SURFACE_HINT_VERTEXBUFFER | SVGA3D_SURFACE_HINT_INDEXBUFFER)) != 0) && m_height <= 1 && m_depth <= 1) ||
-                          (m_height <= 1 && m_depth <= 1 && (bw > mip.width || (bx + bw) > mip.width));
-
-    if (isLinearBuffer) {
+    if (isLinear || usesLinearDma(mipLevel, bx, bw)) {
         if (!m_buffer || !m_bufferMemory) return SVGA3_VLKN_ERROR_INVALID_PARAM;
         if (m_lastStreamOutputWrite > m_backend->completedSubmissionSerial()) {
             const auto status = m_backend->flushCommandBuffer();
             if (status != SVGA3_VLKN_SUCCESS) return status;
         }
-        uint32_t offset = bx;
-        uint32_t len = bw;
-        if (offset < m_bufferSize) {
-            if (!m_bufferMapped) {
-                m_backend->dispatch().vkMapMemory(m_backend->device(), m_bufferMemory, 0, m_bufferSize, 0, &m_bufferMapped);
-            }
-            if (m_bufferMapped) {
-                size_t copyLen = std::min(static_cast<size_t>(len), m_bufferSize - offset);
-                memcpy(outGuestData, static_cast<const uint8_t*>(m_bufferMapped) + offset, copyLen);
-            }
+        size_t copied = 0;
+        if (bx < m_bufferSize) {
+            if (!m_bufferMapped &&
+                m_backend->dispatch().vkMapMemory(m_backend->device(), m_bufferMemory, 0,
+                                                   m_bufferSize, 0, &m_bufferMapped) != VK_SUCCESS)
+                return SVGA3_VLKN_ERROR_DEVICE_LOST;
+            copied = std::min(size_t(bw), m_bufferSize - bx);
+            memcpy(outGuestData, static_cast<const uint8_t*>(m_bufferMapped) + bx, copied);
         }
+        memset(static_cast<uint8_t*>(outGuestData) + copied, 0, bw - copied);
         return SVGA3_VLKN_SUCCESS;
     }
 
@@ -2165,6 +2168,7 @@ bool VlknSurfaceManager::exists(uint32_t sid) const {
 void VlknSurfaceManager::clear() {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_backend) m_backend->waitIdle();
+    m_pendingPresents.clear();
     if (m_contextMgr) {
         for (const auto &pair : m_surfaces) {
             if (m_contextMgr->invalidateSurface(pair.first) != SVGA3_VLKN_SUCCESS) return;
@@ -2604,9 +2608,7 @@ Svga3VlknStatus VlknSurfaceManager::surfaceDMA(const SVGA3dGuestImage &guest,
 
     // FIFO/GMR DMA bypasses the public API wrapper. End any active
     // render pass before recording image transfer barriers or copies.
-    bool isLinear = (surf->svgaFormat() == SVGA3D_BUFFER) ||
-                    (surf->image() == VK_NULL_HANDLE) ||
-                    ((surf->flags() & (SVGA3D_SURFACE_HINT_VERTEXBUFFER | SVGA3D_SURFACE_HINT_INDEXBUFFER)) != 0 && surf->height() <= 1 && surf->depth() <= 1);
+    const bool isLinear = surf->usesLinearDma(host.mipmap);
     if (!isLinear && m_contextMgr) {
         m_contextMgr->endAllRenderPasses();
     }
@@ -2619,10 +2621,7 @@ Svga3VlknStatus VlknSurfaceManager::surfaceDMA(const SVGA3dGuestImage &guest,
         uint32_t bd = box.d ? box.d : 1;
         if (bw == 0 || bh == 0) continue;
 
-        bool isLinearBuffer = (surf->svgaFormat() == SVGA3D_BUFFER) ||
-                              (surf->image() == VK_NULL_HANDLE) ||
-                              (((surf->flags() & (SVGA3D_SURFACE_HINT_VERTEXBUFFER | SVGA3D_SURFACE_HINT_INDEXBUFFER)) != 0) && surf->height() <= 1 && surf->depth() <= 1) ||
-                              (surf->height() <= 1 && surf->depth() <= 1 && (bw > surf->width() || (box.x + bw) > surf->width()));
+        const bool isLinearBuffer = surf->usesLinearDma(host.mipmap, box.x, bw);
         if (isLinearBuffer && surf->height() <= 1 && surf->depth() <= 1) {
             surf->addFlags(SVGA3D_SURFACE_HINT_VERTEXBUFFER);
         }
@@ -2817,7 +2816,7 @@ void VlknSurfaceManager::notePendingPresent(size_t lo, size_t hi, const SVGA3dCo
             all.lo = std::min(all.lo, q.lo); all.hi = std::max(all.hi, q.hi);
             all.serial = std::max(all.serial, q.serial);
             if (!q.notify) continue;
-            if (first) { all.rect = q.rect; first = false; continue; }
+            if (first) { all.rect = q.rect; all.notify = true; first = false; continue; }
             const uint32_t x0 = std::min(all.rect.x, q.rect.x), y0 = std::min(all.rect.y, q.rect.y);
             const uint32_t x1 = std::max(all.rect.x + all.rect.w, q.rect.x + q.rect.w);
             const uint32_t y1 = std::max(all.rect.y + all.rect.h, q.rect.y + q.rect.h);
@@ -2834,10 +2833,29 @@ void VlknSurfaceManager::deliverPresents(GuestMemoryManager *guestMem) {
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_pendingPresents.empty()) return;
-        auto finished = [&](const PendingPresent &p) { return m_backend->submissionComplete(p.serial); };
-        for (const auto &p : m_pendingPresents) if (p.notify && finished(p)) done.push_back(p.rect);
-        m_pendingPresents.erase(std::remove_if(m_pendingPresents.begin(), m_pendingPresents.end(), finished),
-                                m_pendingPresents.end());
+        // All decisions in this delivery use the same completed serial.
+        m_backend->submissionComplete(m_pendingPresents.back().serial);
+        const uint64_t completed = m_backend->completedSubmissionSerial();
+        size_t kept = 0;
+        for (const auto &p : m_pendingPresents) {
+            const bool blocked = p.notify && p.serial <= completed &&
+                std::any_of(m_pendingPresents.begin(), m_pendingPresents.end(),
+                    [&](const PendingPresent &pending) {
+                        if (pending.serial <= completed || p.lo >= pending.hi || pending.lo >= p.hi)
+                            return false;
+                        if (!pending.notify) return true;
+                        const auto &a = p.rect;
+                        const auto &b = pending.rect;
+                        return a.x < uint64_t(b.x) + b.w && b.x < uint64_t(a.x) + a.w &&
+                               a.y < uint64_t(b.y) + b.h && b.y < uint64_t(a.y) + a.h;
+                    });
+            if (p.serial > completed || blocked) {
+                m_pendingPresents[kept++] = p;
+            } else if (p.notify) {
+                done.push_back(p.rect);
+            }
+        }
+        m_pendingPresents.resize(kept);
     }
     if (guestMem)
         for (const auto &r : done) guestMem->notifyDisplayUpdate(r.x, r.y, r.w, r.h);

@@ -1108,8 +1108,12 @@ Svga3VlknStatus svga3_vlkn_device_set_framebuffer(
     const bool memoryChanged = current.hva != fbHva || current.size != fbSize;
     if (memoryChanged || current.width != width || current.height != height || current.pitch != pitch ||
         current.bpp != (bpp > 8 ? bpp / 8 : bpp)) {
-        const auto status = svga3_vlkn::svga3_gb_detach_scanout(dev);
+        auto status = svga3_vlkn::svga3_gb_detach_scanout(dev);
         if (status != SVGA3_VLKN_SUCCESS) return status;
+        if (dev->surfaceMgr) {
+            status = dev->surfaceMgr->finishPresents(nullptr);
+            if (status != SVGA3_VLKN_SUCCESS) return status;
+        }
     }
     if (dev->backend && memoryChanged) {
         const auto status = dev->backend->releaseFramebufferImport();
@@ -1172,8 +1176,12 @@ Svga3VlknStatus svga3_vlkn_device_set_scanout_offset(
     if (!dev || !dev->guestMem) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
     if (dev->guestMem->getFramebuffer().scanoutOffset != scanoutOffset) {
-        const auto status = svga3_vlkn::svga3_gb_detach_scanout(dev);
+        auto status = svga3_vlkn::svga3_gb_detach_scanout(dev);
         if (status != SVGA3_VLKN_SUCCESS) return status;
+        if (dev->surfaceMgr) {
+            status = dev->surfaceMgr->finishPresents(nullptr);
+            if (status != SVGA3_VLKN_SUCCESS) return status;
+        }
     }
     return dev->guestMem->setScanoutOffset(scanoutOffset);
 }

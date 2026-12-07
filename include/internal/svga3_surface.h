@@ -144,6 +144,7 @@ public:
     void setActive(bool active) { m_active = active; }
 
     const SurfaceMipLevel* getMipInfo(uint32_t mipLevel) const;
+    bool usesLinearDma(uint32_t mipLevel, uint32_t x = 0, uint32_t width = 0) const;
 
     /* Bytes currently charged against the device-wide surface budget for
      * this surface (initial estimate, grown by ensureBufferSize). */
