@@ -159,6 +159,8 @@ typedef enum SVGA3dSurfaceFormat {
    /* Video format with alpha */
    SVGA3D_AYUV                         = 45,
 
+   SVGA3D_R32G32B32_FLOAT               = 50,
+   SVGA3D_R16G16B16A16_SNORM            = 55,
    SVGA3D_D32_FLOAT_S8X24_UINT         = 61,
    SVGA3D_R32_FLOAT_X8X24              = 62,
    SVGA3D_R10G10B10A2_UINT             = 65,
@@ -171,8 +173,12 @@ typedef enum SVGA3dSurfaceFormat {
    SVGA3D_D24_UNORM_S8_UINT             = 80,
    SVGA3D_R24_UNORM_X8                 = 81,
    SVGA3D_R8G8_UNORM                   = 84,
+   SVGA3D_R16_UNORM                     = 88,
+   SVGA3D_R16_SNORM                     = 90,
    SVGA3D_R8_UNORM                     = 93,
 
+   SVGA3D_R8_SNORM                      = 95,
+   SVGA3D_R9G9B9E5_SHAREDEXP            = 98,
    SVGA3D_BC4_UNORM                    = 108,
    SVGA3D_BC5_UNORM                    = 111,
    SVGA3D_B8G8R8A8_TYPELESS            = 114,
@@ -187,9 +193,17 @@ typedef enum SVGA3dSurfaceFormat {
 
    SVGA3D_R32G32B32A32_FLOAT           = 122,
    SVGA3D_R16G16B16A16_FLOAT           = 123,
+   SVGA3D_R16G16B16A16_UNORM            = 124,
+   SVGA3D_R32G32_FLOAT                  = 125,
+   SVGA3D_R10G10B10A2_UNORM             = 126,
    SVGA3D_R8G8B8A8_SNORM               = 127, /// @todo use headers from newer Mesa
+   SVGA3D_R16G16_FLOAT                  = 128,
    SVGA3D_R16G16_UNORM                 = 129, /// @todo use headers from newer Mesa
+   SVGA3D_R16G16_SNORM                  = 130,
    SVGA3D_R32_FLOAT                    = 131,
+   SVGA3D_R8G8_SNORM                    = 132,
+   SVGA3D_R16_FLOAT                     = 133,
+   SVGA3D_D16_UNORM                     = 134,
    SVGA3D_A8_UNORM                     = 135,
    SVGA3D_B8G8R8A8_UNORM               = 141,
    SVGA3D_B8G8R8X8_UNORM               = 142,

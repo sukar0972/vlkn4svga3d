@@ -139,6 +139,29 @@ int main() {
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(std::all_of(host1.begin(), host1.end(), [](uint32_t pixel) { return pixel == 0xff224488; }));
 
+    VkFormatProperties normalizedColor{};
+    d->backend->dispatch().vkGetPhysicalDeviceFormatProperties(d->backend->physicalDevice(),
+        VK_FORMAT_R16G16B16A16_UNORM, &normalizedColor);
+    if ((normalizedColor.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) &&
+        (normalizedColor.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) {
+        const Svga3GbDefineSurface normalized{38, SVGA3D_SURFACE_HINT_RENDERTARGET,
+                                             SVGA3D_R16G16B16A16_UNORM, 1, 0, 0, {2, 2, 1}};
+        CHECK(packet(d, 1097, normalized) == SVGA3_VLKN_SUCCESS);
+        const uint32_t clearNormalized[] = {
+            1187, 28, 7, 38, SVGA3D_R16G16B16A16_UNORM, 3, 0, 0, 1,
+            1176, 20, 7, 0, 0x3f800000, 0, 0x3f800000,
+            1188, 4, 7,
+        };
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, clearNormalized, sizeof(clearNormalized), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        std::array<uint16_t, 16> normalizedPixels{};
+        CHECK(svga3_vlkn_surface_dma_download(d, 38, 0, nullptr, normalizedPixels.data(), 16) ==
+              SVGA3_VLKN_SUCCESS);
+        for (size_t i = 0; i < normalizedPixels.size(); ++i)
+            CHECK(normalizedPixels[i] == ((i & 1) ? UINT16_MAX : 0));
+        CHECK(packet(d, 1098, Svga3GbSid{38}) == SVGA3_VLKN_SUCCESS);
+    }
+
     const uint32_t colorCommands[] = {
         1187, 28, 5, 18, SVGA3D_A8R8G8B8, 3, 0, 0, 1,
         1161, 8, SVGA3D_INVALID_ID, 5,

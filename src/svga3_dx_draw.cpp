@@ -66,25 +66,25 @@ VertexFormat vertexFormat(uint32_t format)
 {
     switch (format) {
     case SVGA3D_R32G32B32A32_FLOAT: return {VK_FORMAT_R32G32B32A32_SFLOAT, 16};
-    case 50: return {VK_FORMAT_R32G32B32_SFLOAT, 12};
-    case 125: return {VK_FORMAT_R32G32_SFLOAT, 8};
+    case SVGA3D_R32G32B32_FLOAT: return {VK_FORMAT_R32G32B32_SFLOAT, 12};
+    case SVGA3D_R32G32_FLOAT: return {VK_FORMAT_R32G32_SFLOAT, 8};
     case SVGA3D_R32_FLOAT: return {VK_FORMAT_R32_SFLOAT, 4};
     case SVGA3D_R16G16B16A16_FLOAT: return {VK_FORMAT_R16G16B16A16_SFLOAT, 8};
-    case 124: return {VK_FORMAT_R16G16B16A16_UNORM, 8};
-    case 55: return {VK_FORMAT_R16G16B16A16_SNORM, 8};
-    case 128: return {VK_FORMAT_R16G16_SFLOAT, 4};
+    case SVGA3D_R16G16B16A16_UNORM: return {VK_FORMAT_R16G16B16A16_UNORM, 8};
+    case SVGA3D_R16G16B16A16_SNORM: return {VK_FORMAT_R16G16B16A16_SNORM, 8};
+    case SVGA3D_R16G16_FLOAT: return {VK_FORMAT_R16G16_SFLOAT, 4};
     case SVGA3D_R16G16_UNORM: return {VK_FORMAT_R16G16_UNORM, 4};
-    case 130: return {VK_FORMAT_R16G16_SNORM, 4};
-    case 133: return {VK_FORMAT_R16_SFLOAT, 2};
-    case 88: return {VK_FORMAT_R16_UNORM, 2};
-    case 90: return {VK_FORMAT_R16_SNORM, 2};
+    case SVGA3D_R16G16_SNORM: return {VK_FORMAT_R16G16_SNORM, 4};
+    case SVGA3D_R16_FLOAT: return {VK_FORMAT_R16_SFLOAT, 2};
+    case SVGA3D_R16_UNORM: return {VK_FORMAT_R16_UNORM, 2};
+    case SVGA3D_R16_SNORM: return {VK_FORMAT_R16_SNORM, 2};
     case SVGA3D_R8G8B8A8_UNORM: return {VK_FORMAT_R8G8B8A8_UNORM, 4};
     case SVGA3D_R8G8B8A8_SNORM: return {VK_FORMAT_R8G8B8A8_SNORM, 4};
     case SVGA3D_B8G8R8A8_UNORM: return {VK_FORMAT_B8G8R8A8_UNORM, 4};
     case SVGA3D_R8G8_UNORM: return {VK_FORMAT_R8G8_UNORM, 2};
-    case 132: return {VK_FORMAT_R8G8_SNORM, 2};
+    case SVGA3D_R8G8_SNORM: return {VK_FORMAT_R8G8_SNORM, 2};
     case SVGA3D_R8_UNORM: return {VK_FORMAT_R8_UNORM, 1};
-    case 95: return {VK_FORMAT_R8_SNORM, 1};
+    case SVGA3D_R8_SNORM: return {VK_FORMAT_R8_SNORM, 1};
     case 47: return {VK_FORMAT_R32G32B32A32_UINT, 16, DxComponentType::Uint};
     case 51: return {VK_FORMAT_R32G32B32_UINT, 12, DxComponentType::Uint};
     case 54: return {VK_FORMAT_R16G16B16A16_UINT, 8, DxComponentType::Uint};

@@ -456,6 +456,7 @@ static Svga3VlknStatus shaderResourceCommand(::Svga3VlknDevice *dev, DxContext &
         const auto format = surface->svgaFormat();
         const bool compatible = (surface->isDepthStencil() ? define.format == format :
             compatibleColorView(*surface, static_cast<SVGA3dSurfaceFormat>(define.format))) ||
+            ((format == SVGA3D_D16_UNORM || format == SVGA3D_Z_D16) && define.format == SVGA3D_R16_UNORM) ||
             (format == SVGA3D_D32_FLOAT && define.format == SVGA3D_R32_FLOAT) ||
             (format == SVGA3D_D32_FLOAT_S8X24_UINT && define.format == SVGA3D_R32_FLOAT_X8X24) ||
             ((format == SVGA3D_D24_UNORM_S8_UINT || format == SVGA3D_R24G8_TYPELESS) &&
