@@ -1242,7 +1242,8 @@ VkCommandBuffer VlknBackend::getActiveCommandBuffer() {
     return m_cmdBuffer;
 }
 
-void VlknBackend::bindGraphicsPipeline(VkCommandBuffer commands, VkPipeline pipeline) {
+void VlknBackend::bindGraphicsPipeline(VkCommandBuffer commands, VkPipeline pipeline, bool preserveDynamicState) {
+    if (!preserveDynamicState) m_graphicsDrawStateValid = false;
     // Binding state belongs to the shared command buffer, not a context.
     // A new recording invalidates it; interleaved contexts update it here.
     if (pipeline != m_boundGraphicsPipeline) {
@@ -1252,7 +1253,7 @@ void VlknBackend::bindGraphicsPipeline(VkCommandBuffer commands, VkPipeline pipe
 }
 
 void VlknBackend::setGraphicsDrawState(VkCommandBuffer commands, const GraphicsDrawState &state) {
-    // All renderer pipelines declare these states dynamic. Values persist
+    // Rasterizing pipelines declare these states dynamic. Values persist
     // across compatible pipeline binds and render passes, but not recordings.
     const auto &old = m_graphicsDrawState;
     const bool first = !m_graphicsDrawStateValid;

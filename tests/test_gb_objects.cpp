@@ -370,18 +370,21 @@ int main() {
         define[5] = 0; // position output register
         define[6] = 15; // write all four components
         define[260] = 16; // stride of buffer 0
+        define.back() = UINT32_MAX; // capture without rasterizing
         CHECK(svga3_vlkn_command_buffer_execute(d, 4, define.data(), sizeof(define), &badOffset) ==
               SVGA3_VLKN_SUCCESS);
         const uint32_t capture[] = {
             1165, 12, 8, 5, 0, 1165, 12, 9, 6, 1, 1213, 8, 4, 18,
             1168, 8, 8, 2300, 1168, 8, 9, 2320,
             1169, 4, 8, 1169, 4, 9,
+            1150, 8, SVGA3D_INVALID_ID, 2, 1161, 4, SVGA3D_INVALID_ID,
             1206, 4, 1, 1173, 16, 0, 25, 16, 112,
             1152, 8, 3, 0, 1173, 4, 0,
             1173, 16, 0, 25, UINT32_MAX, 112,
             1152, 8, 3, 0, 1152, 8, 3, 0,
             1170, 4, 8, 1170, 4, 9, 1166, 4, 8, 1166, 4, 9,
             1173, 4, 0, 1205, 4, 1,
+            1150, 8, 6, 2, 1161, 8, SVGA3D_INVALID_ID, 5,
             1176, 20, 5, 0x3f800000, 0, 0, 0x3f800000,
             1158, 16, 0, 25, 16, 16, 1156, 4, 0,
             1158, 16, 0, 19, 16, 0,

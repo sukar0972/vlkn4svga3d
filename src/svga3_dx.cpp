@@ -900,12 +900,13 @@ static Svga3VlknStatus streamOutputCommand(::Svga3VlknDevice *dev, DxContext &co
     memcpy(fields.data(), payload, size);
     if (fields[0] == SVGA3D_INVALID_ID || !fields[1] || fields[1] > maxEntries)
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
-    if (fields.back() != 0) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+    if (fields.back() && fields.back() != UINT32_MAX) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
     if (context.streamOutputs.count(fields[0])) return SVGA3_VLKN_ERROR_ALREADY_EXISTS;
     if (context.streamOutputs.size() >= 256) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
 
     const auto &limits = dev->backend->transformFeedbackProperties;
     DxStreamOutput output;
+    output.rasterize = fields.back() == 0;
     std::copy_n(fields.end() - maxBuffers - 1, maxBuffers, output.strides.begin());
     std::array<uint32_t, maxBuffers> offsets{};
     uint32_t streamBytes = 0;

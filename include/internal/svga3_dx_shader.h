@@ -22,6 +22,7 @@ struct DxStreamOutputEntry {
 
 struct DxStreamOutput {
     std::array<uint32_t, 4> strides{};
+    bool rasterize = true;
     std::vector<DxStreamOutputEntry> entries;
 };
 

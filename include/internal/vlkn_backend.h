@@ -118,7 +118,7 @@ public:
 
     /* Command buffer management */
     VkCommandBuffer getActiveCommandBuffer();
-    void bindGraphicsPipeline(VkCommandBuffer commands, VkPipeline pipeline);
+    void bindGraphicsPipeline(VkCommandBuffer commands, VkPipeline pipeline, bool preserveDynamicState = true);
     void setGraphicsDrawState(VkCommandBuffer commands, const GraphicsDrawState &state);
     // Submit without draining. At most three command buffers are in flight.
     Svga3VlknStatus submitCommandBuffer();
