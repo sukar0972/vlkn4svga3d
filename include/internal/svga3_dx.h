@@ -72,6 +72,8 @@
 #define SVGA_3D_CMD_DX_DEFINE_STREAMOUTPUT 1204
 #define SVGA_3D_CMD_DX_DESTROY_STREAMOUTPUT 1205
 #define SVGA_3D_CMD_DX_SET_STREAMOUTPUT 1206
+#define SVGA_3D_CMD_DX_SET_COTABLE 1207
+#define SVGA_3D_CMD_DX_GROW_COTABLE 1237
 #define SVGA_3D_CMD_DX_BUFFER_COPY 1209
 #define SVGA_3D_CMD_DX_TRANSFER_FROM_BUFFER 1210
 #define SVGA_3D_CMD_DX_PRED_TRANSFER_FROM_BUFFER 1215
@@ -172,6 +174,8 @@ struct DxQuery {
 };
 
 struct DxContext {
+    std::array<uint32_t, 11> cotableMobs{};
+
     std::unordered_map<uint32_t, DxQuery> queries;
     std::array<VkQueryPool, 2> drawQueryPools{};
     VkQueryPool timestampPool = VK_NULL_HANDLE;
@@ -215,6 +219,7 @@ struct DxContext {
 
     DxContext()
     {
+        cotableMobs.fill(SVGA3D_INVALID_ID);
         renderTargets.fill(SVGA3D_INVALID_ID);
         for (auto &stage : shaderResources) stage.fill(SVGA3D_INVALID_ID);
         for (auto &stage : activeSamplers) stage.fill(SVGA3D_INVALID_ID);

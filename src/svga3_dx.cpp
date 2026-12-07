@@ -961,6 +961,87 @@ static Svga3VlknStatus drawCommand(::Svga3VlknDevice *dev, DxContext &context, u
     return svga3_dx_draw(dev, context, draw);
 }
 
+static Svga3VlknStatus bindCotable(::Svga3VlknDevice *dev, uint32_t cmd, const uint8_t *data, size_t size)
+{
+    struct Binding {
+        uint32_t cid, mobid, type, validBytes;
+    } bind;
+    if (size != sizeof(bind)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+    memcpy(&bind, data, size);
+    auto entry = dev->dxContexts.find(bind.cid);
+    if (entry == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+    auto &context = entry->second;
+    if (bind.type >= context.cotableMobs.size()) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    auto &mob = context.cotableMobs[bind.type];
+    const uint64_t capacity = dev->guestMem->mobSize(bind.mobid);
+    if (bind.mobid != SVGA3D_INVALID_ID && !capacity) return SVGA3_VLKN_ERROR_NOT_FOUND;
+    if (bind.validBytes > capacity) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+
+    if (cmd == SVGA_3D_CMD_DX_GROW_COTABLE) {
+        const uint64_t oldSize = dev->guestMem->mobSize(mob);
+        if (!oldSize || capacity < oldSize || bind.validBytes > oldSize)
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        // The populated entries remain resident in the context as its backing grows.
+        mob = bind.mobid;
+        return SVGA3_VLKN_SUCCESS;
+    }
+    if (bind.validBytes) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+    switch (bind.type) {
+    case 0:
+        context.renderTargetViews.clear();
+        context.renderTargets.fill(SVGA3D_INVALID_ID);
+        break;
+    case 1:
+        context.depthStencilViews.clear();
+        context.depthStencilTarget = SVGA3D_INVALID_ID;
+        break;
+    case 2:
+        context.shaderResourceViews.clear();
+        for (auto &stage : context.shaderResources) stage.fill(SVGA3D_INVALID_ID);
+        break;
+    case 3:
+        context.inputLayouts.clear();
+        context.inputLayout = SVGA3D_INVALID_ID;
+        break;
+    case 4:
+        context.blendStates.clear();
+        context.blendState = SVGA3D_INVALID_ID;
+        break;
+    case 5:
+        context.depthStencilStates.clear();
+        context.depthStencilState = SVGA3D_INVALID_ID;
+        break;
+    case 6:
+        context.rasterizerStates.clear();
+        context.rasterizerState = SVGA3D_INVALID_ID;
+        break;
+    case 7:
+        context.samplers.clear();
+        for (auto &stage : context.activeSamplers) stage.fill(SVGA3D_INVALID_ID);
+        break;
+    case 8:
+        context.streamOutputs.clear();
+        context.streamOutput = SVGA3D_INVALID_ID;
+        break;
+    case 9:
+        if (context.querySlots) {
+            const auto status = dev->backend->flushCommandBuffer();
+            if (status != SVGA3_VLKN_SUCCESS) return status;
+        }
+        svga3_dx_release_queries(dev, context);
+        context.queries.clear();
+        context.querySlots = 0;
+        context.queryMob = context.predicate = SVGA3D_INVALID_ID;
+        break;
+    case 10:
+        context.shaders.clear();
+        context.activeShaders.fill(SVGA3D_INVALID_ID);
+        break;
+    }
+    mob = bind.mobid;
+    return SVGA3_VLKN_SUCCESS;
+}
+
 Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
                                 const uint8_t *payload, size_t payloadSize,
                                 size_t *bytesRead, uint32_t dxContext) {
@@ -968,6 +1049,11 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
     *bytesRead = 0;
     if (!dev->guestBacked) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+    if (cmd == SVGA_3D_CMD_DX_SET_COTABLE || cmd == SVGA_3D_CMD_DX_GROW_COTABLE) {
+        const auto status = bindCotable(dev, cmd, payload, payloadSize);
+        if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
+        return status;
+    }
     if (cmd == SVGA_3D_CMD_DX_BUFFER_COPY) {
         SVGA3dCmdDXBufferCopy copy;
         if (payloadSize != sizeof(copy))
