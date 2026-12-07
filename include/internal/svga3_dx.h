@@ -16,8 +16,12 @@
 #define SVGA_3D_CMD_DX_BIND_CONTEXT 1145
 #define SVGA_3D_CMD_DX_SET_SHADER 1150
 #define SVGA_3D_CMD_DX_DRAW 1152
+#define SVGA_3D_CMD_DX_DRAW_INDEXED 1153
+#define SVGA_3D_CMD_DX_DRAW_INSTANCED 1154
+#define SVGA_3D_CMD_DX_DRAW_INDEXED_INSTANCED 1155
 #define SVGA_3D_CMD_DX_SET_INPUT_LAYOUT 1157
 #define SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS 1158
+#define SVGA_3D_CMD_DX_SET_INDEX_BUFFER 1159
 #define SVGA_3D_CMD_DX_SET_TOPOLOGY 1160
 #define SVGA_3D_CMD_DX_SET_RENDER_TARGETS 1161
 #define SVGA_3D_CMD_DX_SET_VIEWPORTS 1174
@@ -65,6 +69,20 @@ struct DxVertexBuffer {
     uint32_t stride = 0, offset = 0;
 };
 
+struct DxIndexBuffer {
+    uint32_t sid = SVGA3D_INVALID_ID;
+    uint32_t format = 0, offset = 0;
+};
+
+struct DxDraw {
+    uint32_t count;
+    uint32_t first;
+    int32_t baseVertex = 0;
+    uint32_t instances = 1;
+    uint32_t firstInstance = 0;
+    bool indexed = false;
+};
+
 struct DxShader {
     uint32_t type, bytes;
     DxShaderCode code;
@@ -75,6 +93,7 @@ struct DxContext {
     std::array<uint32_t, 2> activeShaders{SVGA3D_INVALID_ID, SVGA3D_INVALID_ID};
     std::unordered_map<uint32_t, std::vector<DxInputElement>> inputLayouts;
     std::array<DxVertexBuffer, 32> vertexBuffers{};
+    DxIndexBuffer indexBuffer;
     uint32_t inputLayout = SVGA3D_INVALID_ID;
 
     static constexpr size_t maxRenderTargetViews = 4096;
@@ -96,7 +115,7 @@ static_assert(sizeof(DxScissorRect) == 16);
 
 
 Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
-                             uint32_t count, uint32_t first);
+                             const DxDraw &draw);
 Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
                                 const uint8_t *payload, size_t payloadSize,
                                 size_t *bytesRead, uint32_t dxContext = SVGA3D_INVALID_ID);

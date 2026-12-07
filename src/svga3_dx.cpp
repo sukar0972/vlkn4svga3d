@@ -327,6 +327,10 @@ static Svga3VlknStatus inputCommand(DxContext &context, uint32_t cmd, const uint
         if (id != SVGA3D_INVALID_ID && !context.inputLayouts.count(id)) return SVGA3_VLKN_ERROR_NOT_FOUND;
         context.inputLayout = id;
         return SVGA3_VLKN_SUCCESS;
+    case SVGA_3D_CMD_DX_SET_INDEX_BUFFER:
+        if (size != sizeof(DxIndexBuffer)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        memcpy(&context.indexBuffer, data, size);
+        return SVGA3_VLKN_SUCCESS;
     case SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS: {
         const size_t count = bytes / sizeof(DxVertexBuffer);
         if (bytes % sizeof(DxVertexBuffer) || id >= context.vertexBuffers.size() ||
@@ -338,6 +342,26 @@ static Svga3VlknStatus inputCommand(DxContext &context, uint32_t cmd, const uint
     default:
         return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
     }
+}
+
+static Svga3VlknStatus drawCommand(::Svga3VlknDevice *dev, const DxContext &context, uint32_t cmd,
+                                    const uint8_t *payload, size_t size)
+{
+    uint32_t fields[5]{};
+    const auto expected = size_t(cmd - SVGA_3D_CMD_DX_DRAW + 2) * sizeof(uint32_t);
+    if (size != expected) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+    memcpy(fields, payload, size);
+    DxDraw draw{fields[0], fields[1]};
+    if (cmd == SVGA_3D_CMD_DX_DRAW_INSTANCED || cmd == SVGA_3D_CMD_DX_DRAW_INDEXED_INSTANCED) {
+        draw.instances = fields[1];
+        draw.first = fields[2];
+        draw.firstInstance = fields[cmd == SVGA_3D_CMD_DX_DRAW_INSTANCED ? 3 : 4];
+    }
+    if (cmd == SVGA_3D_CMD_DX_DRAW_INDEXED || cmd == SVGA_3D_CMD_DX_DRAW_INDEXED_INSTANCED) {
+        draw.indexed = true;
+        draw.baseVertex = int32_t(fields[cmd == SVGA_3D_CMD_DX_DRAW_INDEXED ? 2 : 3]);
+    }
+    return svga3_dx_draw(dev, context, draw);
 }
 
 Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
@@ -408,20 +432,14 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
         if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
         return status;
     }
+    const bool draw = cmd >= SVGA_3D_CMD_DX_DRAW && cmd <= SVGA_3D_CMD_DX_DRAW_INDEXED_INSTANCED;
     if (cmd == SVGA_3D_CMD_DX_DEFINE_ELEMENT_LAYOUT || cmd == SVGA_3D_CMD_DX_DESTROY_ELEMENT_LAYOUT ||
         cmd == SVGA_3D_CMD_DX_SET_INPUT_LAYOUT || cmd == SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS ||
-        cmd == SVGA_3D_CMD_DX_DRAW) {
+        cmd == SVGA_3D_CMD_DX_SET_INDEX_BUFFER || draw) {
         auto context = dev->dxContexts.find(dxContext);
         if (context == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
-        Svga3VlknStatus status;
-        if (cmd == SVGA_3D_CMD_DX_DRAW) {
-            uint32_t draw[2];
-            if (payloadSize != sizeof(draw)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
-            memcpy(draw, payload, sizeof(draw));
-            status = svga3_dx_draw(dev, context->second, draw[0], draw[1]);
-        } else {
-            status = inputCommand(context->second, cmd, payload, payloadSize);
-        }
+        const auto status = draw ? drawCommand(dev, context->second, cmd, payload, payloadSize) :
+                                   inputCommand(context->second, cmd, payload, payloadSize);
         if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
         return status;
     }

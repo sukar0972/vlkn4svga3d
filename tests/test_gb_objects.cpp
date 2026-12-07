@@ -134,10 +134,12 @@ int main() {
     constexpr float triangle[] = {-1, -1, 0, 1, 1, -1, 0, 1, 0, 1, 0, 1};
     memcpy(page(ppnOf(60)), vs, sizeof(vs));
     memcpy(page(ppnOf(60)) + 256, psGreen, sizeof(psGreen));
+    constexpr uint16_t indices[] = {0, 1, 2};
     memcpy(page(ppnOf(61)), triangle, sizeof(triangle));
+    memcpy(page(ppnOf(61)) + sizeof(triangle), indices, sizeof(indices));
     CHECK(packet(d, 1135, Svga3GbDefineMob64{18, SVGA3D_MOBFMT_PT64_0, ppnOf(60), 4096}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1135, Svga3GbDefineMob64{19, SVGA3D_MOBFMT_PT64_0, ppnOf(61), 4096}) == SVGA3_VLKN_SUCCESS);
-    const Svga3GbDefineSurface vertices{19, 0, SVGA3D_BUFFER, 1, 0, 0, {sizeof(triangle), 1, 1}};
+    const Svga3GbDefineSurface vertices{19, 0, SVGA3D_BUFFER, 1, 0, 0, {sizeof(triangle) + sizeof(indices), 1, 1}};
     CHECK(packet(d, 1097, vertices) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1099, Svga3GbBindSurface{19, 19}) == SVGA3_VLKN_SUCCESS);
     const uint32_t setupDraw[] = {
@@ -158,6 +160,17 @@ int main() {
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF00FF00u);
     CHECK(host1[0] == 0xFFFF0000u);
+    const uint32_t drawVariants[] = {
+        1159, 12, 19, 89, sizeof(triangle),
+        1153, 12, 3, 0, 0,
+        1154, 16, 3, 2, 0, 0,
+        1155, 20, 3, 2, 0, 0, 0,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, drawVariants, sizeof(drawVariants), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    const uint32_t negativeVertex[] = {1153, 12, 3, 0, UINT32_MAX};
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, negativeVertex, sizeof(negativeVertex), &badOffset) ==
+          SVGA3_VLKN_ERROR_INVALID_PARAM);
     CHECK(packet(d, 1098, Svga3GbSid{19}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{18}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{19}) == SVGA3_VLKN_SUCCESS);

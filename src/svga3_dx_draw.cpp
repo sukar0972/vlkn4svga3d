@@ -2,6 +2,7 @@
 #include "svga3_device.h"
 
 #include <algorithm>
+#include <cstring>
 
 namespace svga3_vlkn {
 namespace {
@@ -89,6 +90,42 @@ Svga3VlknStatus vertexInput(::Svga3VlknDevice *dev, const DxContext &context, ui
         found |= bit;
     }
     return found == inputMask ? SVGA3_VLKN_SUCCESS : SVGA3_VLKN_ERROR_INVALID_PARAM;
+}
+
+struct IndexState {
+    VlknSurface *surface = nullptr;
+    VkIndexType type{};
+    uint32_t lastVertex = 0;
+};
+
+Svga3VlknStatus indexInput(::Svga3VlknDevice *dev, const DxContext &context, const DxDraw &draw, IndexState &index)
+{
+    auto *surface = dev->surfaceMgr->getSurface(context.indexBuffer.sid);
+    if (!surface || !surface->buffer() || surface->svgaFormat() != SVGA3D_BUFFER)
+        return SVGA3_VLKN_ERROR_NOT_FOUND;
+    constexpr uint32_t r16Uint = 89, r32Uint = 77;
+    const uint32_t format = context.indexBuffer.format;
+    if (format != r16Uint && format != r32Uint) return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
+    const uint32_t elementBytes = format == r16Uint ? 2 : 4;
+    const uint64_t offset = context.indexBuffer.offset + uint64_t(draw.first) * elementBytes;
+    const uint32_t bytes = draw.count * elementBytes;
+    if (offset % elementBytes || offset + bytes > surface->width())
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+
+    std::vector<uint8_t> data(bytes);
+    const SVGA3dBox box{uint32_t(offset), 0, 0, bytes, 1, 1};
+    const auto status = surface->dmaDownload(0, &box, data.data(), bytes, true);
+    if (status != SVGA3_VLKN_SUCCESS) return status;
+    uint32_t maxIndex = 0;
+    for (uint32_t i = 0; i < draw.count; ++i) {
+        uint32_t value = 0;
+        memcpy(&value, data.data() + i * elementBytes, elementBytes);
+        const int64_t vertex = int64_t(value) + draw.baseVertex;
+        if (vertex < 0 || vertex >= UINT32_MAX) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        maxIndex = std::max(maxIndex, uint32_t(vertex));
+    }
+    index = {surface, format == r16Uint ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32, maxIndex};
+    return SVGA3_VLKN_SUCCESS;
 }
 
 Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, const DxShaderCode &ps,
@@ -201,10 +238,12 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
 }
 
 Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
-                             uint32_t count, uint32_t first)
+                             const DxDraw &draw)
 {
-    if (!count) return SVGA3_VLKN_SUCCESS;
-    if (uint64_t(first) + count > UINT32_MAX || count > (1u << 20))
+    if (!draw.count || !draw.instances) return SVGA3_VLKN_SUCCESS;
+    if (uint64_t(draw.first) + draw.count > UINT32_MAX ||
+        uint64_t(draw.firstInstance) + draw.instances > UINT32_MAX ||
+        uint64_t(draw.count) * draw.instances > (1u << 20))
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
     const auto *vs = activeShader(context, 0);
     const auto *ps = activeShader(context, 1);
@@ -229,8 +268,16 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
     default: return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
     }
 
+    IndexState index;
+    uint32_t lastVertex = draw.first + draw.count - 1;
+    if (draw.indexed) {
+        dev->contextMgr->endAllRenderPasses();
+        const auto status = indexInput(dev, context, draw, index);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+        lastVertex = index.lastVertex;
+    }
     InputState input;
-    auto status = vertexInput(dev, context, vs->inputMask, count, first, input);
+    auto status = vertexInput(dev, context, vs->inputMask, 1, lastVertex, input);
     if (status != SVGA3_VLKN_SUCCESS) return status;
     auto &backend = *dev->backend;
     const auto &limits = backend.properties().limits;
@@ -286,7 +333,13 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
         vk.vkCmdPushConstants(cb, objects.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                               ps->pushConstantBytes, zeros.data());
     }
-    vk.vkCmdDraw(cb, count, 1, first, 0);
+    if (draw.indexed) {
+        vk.vkCmdBindIndexBuffer(cb, index.surface->buffer(), context.indexBuffer.offset, index.type);
+        index.surface->markBoundForDraw(backend.recordingSerial());
+        vk.vkCmdDrawIndexed(cb, draw.count, draw.instances, draw.first, draw.baseVertex, draw.firstInstance);
+    } else {
+        vk.vkCmdDraw(cb, draw.count, draw.instances, draw.first, draw.firstInstance);
+    }
     backend.cmdEndRenderPass(cb);
     return backend.flushCommandBuffer();
 }
