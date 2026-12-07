@@ -18,6 +18,13 @@ Svga3VlknStatus unsupportedDraw(const char *reason)
     return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
 }
 
+Svga3VlknStatus unsupportedFormat(const char *usage, uint32_t format)
+{
+    static const bool trace = std::getenv("SVGA3_VLKN_TRACE_FIFO") != nullptr;
+    if (trace) std::fprintf(stderr, "[DX draw] unsupported %s format %u\n", usage, format);
+    return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
+}
+
 struct DrawObjects {
     VlknBackend &backend;
     VkShaderModule vertex{}, fragment{}, geometry{};
@@ -136,7 +143,7 @@ Svga3VlknStatus vertexInput(::Svga3VlknDevice *dev, const DxContext &context, co
             return SVGA3_VLKN_ERROR_INVALID_PARAM;
 
         const auto [format, bytes, type] = vertexFormat(element.format);
-        if (format == VK_FORMAT_UNDEFINED) return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
+        if (format == VK_FORMAT_UNDEFINED) return unsupportedFormat("vertex element", element.format);
         if (type != shader.inputTypes[element.location]) {
             input.types[element.location] = type;
             input.hasTypeOverrides = true;
@@ -145,7 +152,7 @@ Svga3VlknStatus vertexInput(::Svga3VlknDevice *dev, const DxContext &context, co
         VkFormatProperties properties{};
         backend.dispatch().vkGetPhysicalDeviceFormatProperties(backend.physicalDevice(), format, &properties);
         if (!(properties.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT))
-            return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
+            return unsupportedFormat("device vertex element", element.format);
         const auto &binding = context.vertexBuffers[element.slot];
         auto *surface = dev->surfaceMgr->getSurface(binding.sid);
         if (!surface || !surface->buffer() || surface->svgaFormat() != SVGA3D_BUFFER)
@@ -437,7 +444,7 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, DxContext &context, co
                     backend.dispatch().vkGetPhysicalDeviceFormatProperties(backend.physicalDevice(),
                         surface->viewFormat(range.srgb), &properties);
                     if (!(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
-                        return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
+                        return unsupportedFormat("linear filtering", surface->svgaFormat());
                     break;
                 }
             }
@@ -977,7 +984,7 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
         VkFormatProperties properties{};
         backend.dispatch().vkGetPhysicalDeviceFormatProperties(backend.physicalDevice(), colors.formats[i], &properties);
         if (!(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT))
-            return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
+            return unsupportedFormat("blend target", target->svgaFormat());
     }
     VkRect2D scissor{{0, 0}, extent};
     if (rasterize && output.useScissor && context.scissorCount) {
