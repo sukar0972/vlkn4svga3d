@@ -122,8 +122,8 @@ Svga3VlknStatus vertexInput(::Svga3VlknDevice *dev, const DxContext &context, ui
         const bool perInstance = element.classification == 1;
         const uint32_t stride = perInstance && !element.stepRate ? 0 : binding.stride;
         const uint64_t lastElement = perInstance ? lastInstance : lastVertex;
-        const uint64_t end = binding.offset + lastElement * stride + element.offset + bytes;
-        if (end > surface->width())
+        const uint64_t required = lastElement * stride + element.offset + bytes;
+        if (required > binding.size || binding.offset + required > surface->width())
             return SVGA3_VLKN_ERROR_INVALID_PARAM;
 
         if (!input.surfaces[element.slot]) {
@@ -155,7 +155,8 @@ Svga3VlknStatus indexInput(::Svga3VlknDevice *dev, const DxContext &context, con
     const uint32_t elementBytes = format == r16Uint ? 2 : 4;
     const uint64_t offset = context.indexBuffer.offset + uint64_t(draw.first) * elementBytes;
     const uint32_t bytes = draw.count * elementBytes;
-    if (offset % elementBytes || offset + bytes > surface->width())
+    if (offset % elementBytes || offset + bytes > surface->width() ||
+        offset - context.indexBuffer.offset + bytes > context.indexBuffer.size)
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
 
     std::vector<uint8_t> data(bytes);

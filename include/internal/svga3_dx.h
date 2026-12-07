@@ -25,6 +25,10 @@
 #define SVGA_3D_CMD_DX_SET_INPUT_LAYOUT 1157
 #define SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS 1158
 #define SVGA_3D_CMD_DX_SET_INDEX_BUFFER 1159
+#define SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS_V2 1284
+#define SVGA_3D_CMD_DX_SET_INDEX_BUFFER_V2 1285
+#define SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS_OFFSET_AND_SIZE 1286
+#define SVGA_3D_CMD_DX_SET_INDEX_BUFFER_OFFSET_AND_SIZE 1287
 #define SVGA_3D_CMD_DX_SET_TOPOLOGY 1160
 #define SVGA_3D_CMD_DX_SET_RENDER_TARGETS 1161
 #define SVGA_3D_CMD_DX_SET_BLEND_STATE 1162
@@ -125,7 +129,7 @@ struct DxInputElement {
 
 struct DxVertexBuffer {
     uint32_t sid = SVGA3D_INVALID_ID;
-    uint32_t stride = 0, offset = 0;
+    uint32_t stride = 0, offset = 0, size = UINT32_MAX;
 };
 
 struct DxConstantBuffer {
@@ -140,7 +144,7 @@ struct DxStreamTarget {
 
 struct DxIndexBuffer {
     uint32_t sid = SVGA3D_INVALID_ID;
-    uint32_t format = 0, offset = 0;
+    uint32_t format = 0, offset = 0, size = UINT32_MAX;
 };
 
 struct DxDraw {

@@ -234,6 +234,21 @@ int main() {
     const uint32_t negativeVertex[] = {1153, 12, 3, 0, UINT32_MAX};
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, negativeVertex, sizeof(negativeVertex), &badOffset) ==
           SVGA3_VLKN_ERROR_INVALID_PARAM);
+    const uint32_t smallVertexRange[] = {1284, 20, 0, 19, 16, 0, 32, 1152, 8, 3, 0};
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, smallVertexRange, sizeof(smallVertexRange), &badOffset) ==
+          SVGA3_VLKN_ERROR_INVALID_PARAM);
+    CHECK(badOffset == 28);
+    const uint32_t smallIndexRange[] = {1285, 16, 19, 89, sizeof(triangle), 4, 1153, 12, 3, 0, 0};
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, smallIndexRange, sizeof(smallIndexRange), &badOffset) ==
+          SVGA3_VLKN_ERROR_INVALID_PARAM);
+    CHECK(badOffset == 24);
+    const uint32_t restoreRanges[] = {
+        1286, 16, 0, 16, 0, sizeof(triangle),
+        1287, 12, 89, sizeof(triangle), 14,
+        1153, 12, 3, 0, 0,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, restoreRanges, sizeof(restoreRanges), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
     const Svga3GbDefineSurface drawDepth{21, SVGA3D_SURFACE_HINT_DEPTHSTENCIL,
                                        SVGA3D_Z_D16, 1, 0, 0, {16, 16, 1}};
     CHECK(packet(d, 1097, drawDepth) == SVGA3_VLKN_SUCCESS);

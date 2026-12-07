@@ -977,15 +977,36 @@ static Svga3VlknStatus inputCommand(DxContext &context, uint32_t cmd, const uint
         context.inputLayout = id;
         return SVGA3_VLKN_SUCCESS;
     case SVGA_3D_CMD_DX_SET_INDEX_BUFFER:
-        if (size != sizeof(DxIndexBuffer)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
-        memcpy(&context.indexBuffer, data, size);
+    case SVGA_3D_CMD_DX_SET_INDEX_BUFFER_V2:
+    case SVGA_3D_CMD_DX_SET_INDEX_BUFFER_OFFSET_AND_SIZE: {
+        const bool updateRange = cmd == SVGA_3D_CMD_DX_SET_INDEX_BUFFER_OFFSET_AND_SIZE;
+        const bool legacy = cmd == SVGA_3D_CMD_DX_SET_INDEX_BUFFER;
+        const size_t expected = (cmd == SVGA_3D_CMD_DX_SET_INDEX_BUFFER_V2 ? 4 : 3) * sizeof(uint32_t);
+        if (size != expected) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        uint32_t fields[4]{};
+        memcpy(fields, data, size);
+        const size_t base = updateRange ? 0 : 1;
+        context.indexBuffer = {updateRange ? context.indexBuffer.sid : fields[0],
+                               fields[base], fields[base + 1], legacy ? UINT32_MAX : fields[base + 2]};
         return SVGA3_VLKN_SUCCESS;
-    case SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS: {
-        const size_t count = bytes / sizeof(DxVertexBuffer);
-        if (bytes % sizeof(DxVertexBuffer) || id >= context.vertexBuffers.size() ||
-            count > context.vertexBuffers.size() - id)
+    }
+    case SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS:
+    case SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS_V2:
+    case SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS_OFFSET_AND_SIZE: {
+        const bool updateRange = cmd == SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS_OFFSET_AND_SIZE;
+        const bool legacy = cmd == SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS;
+        const size_t entrySize = (cmd == SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS_V2 ? 4 : 3) * sizeof(uint32_t);
+        const size_t count = bytes / entrySize;
+        if (bytes % entrySize || id >= context.vertexBuffers.size() || count > context.vertexBuffers.size() - id)
             return SVGA3_VLKN_ERROR_INVALID_PARAM;
-        memcpy(context.vertexBuffers.data() + id, tail, bytes);
+        for (size_t i = 0; i < count; ++i) {
+            uint32_t fields[4]{};
+            memcpy(fields, tail + i * entrySize, entrySize);
+            const size_t base = updateRange ? 0 : 1;
+            auto &binding = context.vertexBuffers[id + i];
+            binding = {updateRange ? binding.sid : fields[0], fields[base], fields[base + 1],
+                       legacy ? UINT32_MAX : fields[base + 2]};
+        }
         return SVGA3_VLKN_SUCCESS;
     }
     default:
@@ -1467,9 +1488,11 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
         return status;
     }
     const bool draw = cmd >= SVGA_3D_CMD_DX_DRAW && cmd <= SVGA_3D_CMD_DX_DRAW_AUTO;
+    const bool bufferRange = cmd >= SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS_V2 &&
+                             cmd <= SVGA_3D_CMD_DX_SET_INDEX_BUFFER_OFFSET_AND_SIZE;
     if (cmd == SVGA_3D_CMD_DX_DEFINE_ELEMENT_LAYOUT || cmd == SVGA_3D_CMD_DX_DESTROY_ELEMENT_LAYOUT ||
         cmd == SVGA_3D_CMD_DX_SET_INPUT_LAYOUT || cmd == SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS ||
-        cmd == SVGA_3D_CMD_DX_SET_INDEX_BUFFER || draw) {
+        cmd == SVGA_3D_CMD_DX_SET_INDEX_BUFFER || draw || bufferRange) {
         auto context = dev->dxContexts.find(dxContext);
         if (context == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
         const auto status = draw ? drawCommand(dev, context->second, cmd, payload, payloadSize) :
