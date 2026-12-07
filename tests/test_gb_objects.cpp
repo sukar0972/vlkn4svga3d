@@ -272,15 +272,18 @@ int main() {
     CHECK(packet(d, 1094, Svga3GbMobId{23}) == SVGA3_VLKN_SUCCESS);
 
     const uint32_t psSample[] = {
-        0x40, 25, 0x03000065, 0x001020f2, 0,
+        0x40, 37, 0x03000065, 0x001020f2, 0,
         0x04001858, 0x00107000, 0, 0x5555, 0x0300005a, 0x00106000, 0,
-        0x0c000045, 0x001020f2, 0, 0x00004002, 0x3f000000, 0x3f000000, 0, 0,
-        0x00107e46, 0, 0x00106000, 0, 0x0100003e,
+        0x02000068, 1,
+        0x08000036, 0x001000f2, 0, 0x00004002, 0x3f400000, 0x3f400000, 0, 0,
+        0x09000045, 0x001000f2, 0, 0x00100e46, 0,
+        0x00107e46, 0, 0x00106000, 0,
+        0x05000036, 0x001020f2, 0, 0x00100e46, 0, 0x0100003e,
         0x08a92d12, 0, 1, 0, 0, 0, 15, 3, 0,
     };
     memcpy(page(ppnOf(60)) + 768, psSample, sizeof(psSample));
     const Svga3GbDefineSurface sampled{24, 0, SVGA3D_A8R8G8B8, 1, 0, 0, {2, 2, 1}};
-    const uint32_t texels[] = {0xff0000ff, 0xff0000ff, 0xff0000ff, 0xff0000ff};
+    const uint32_t texels[] = {0xff00ff00, 0xff00ff00, 0xff00ff00, 0xff0000ff};
     CHECK(packet(d, 1097, sampled) == SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_surface_dma_upload(d, 24, 0, nullptr, texels, 8) == SVGA3_VLKN_SUCCESS);
     const uint32_t sampledDraw[] = {

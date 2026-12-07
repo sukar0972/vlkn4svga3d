@@ -539,11 +539,16 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
         } else if (op == 90 && type == 2 && length == 3 && ins[1] == 0x00106000 &&
                    ins[2] < 16 && !(samplers & (1u << ins[2]))) {
             samplers |= 1u << ins[2];
-        } else if (op == 69 && type == 2 && length == 12 && outputs && ins[1] == 0x001020f2 &&
-                   ins[2] == 0 && ins[3] == 0x00004002 && ins[8] == 0x00107e46 &&
-                   ins[9] < resources.size() && resources[ins[9]] && ins[10] == 0x00106000 &&
-                   ins[11] < 16 && (samplers & (1u << ins[11]))) {
-            // A fixed-coordinate Texture2D sample using declared resources.
+        } else if (op == 69 && type == 2) {
+            if (length < 9) return false;
+            const bool dest = (ins[1] == 0x001000f2 && ins[2] < temps) ||
+                              (ins[1] == 0x001020f2 && ins[2] == 0 && outputs);
+            const size_t coordWords = sourceWords(ins + 3, length - 7);
+            if (!dest || !coordWords || length != 7 + coordWords) return false;
+            const auto *bindings = ins + 3 + coordWords;
+            if (bindings[0] != 0x00107e46 || bindings[1] >= resources.size() ||
+                !resources[bindings[1]] || bindings[2] != 0x00106000 ||
+                bindings[3] >= 16 || !(samplers & (1u << bindings[3]))) return false;
         } else if (op == 89 && length == 4 && ins[1] == 0x00208e46 &&
             ins[2] < constants.size() && ins[3] && ins[3] <= 4096 && !constants[ins[2]]) {
             constants[ins[2]] = ins[3];
