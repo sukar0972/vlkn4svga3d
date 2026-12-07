@@ -64,7 +64,7 @@ struct InputState {
 };
 
 Svga3VlknStatus vertexInput(::Svga3VlknDevice *dev, const DxContext &context, uint32_t inputMask,
-                            uint32_t count, uint32_t first, InputState &input)
+                            uint32_t lastVertex, uint32_t lastInstance, InputState &input)
 {
     if (!inputMask) return SVGA3_VLKN_SUCCESS;
     const auto elements = context.inputLayouts.find(context.inputLayout);
@@ -88,14 +88,17 @@ Svga3VlknStatus vertexInput(::Svga3VlknDevice *dev, const DxContext &context, ui
             return SVGA3_VLKN_ERROR_NOT_FOUND;
         if (binding.stride > limits.maxVertexInputBindingStride)
             return SVGA3_VLKN_ERROR_INVALID_PARAM;
-        const uint64_t lastVertex = uint64_t(first) + count - 1;
-        const uint64_t end = binding.offset + lastVertex * binding.stride + element.offset + bytes;
+        const bool perInstance = element.classification == 1;
+        const uint32_t stride = perInstance && !element.stepRate ? 0 : binding.stride;
+        const uint64_t lastElement = perInstance ? lastInstance : lastVertex;
+        const uint64_t end = binding.offset + lastElement * stride + element.offset + bytes;
         if (end > surface->width())
             return SVGA3_VLKN_ERROR_INVALID_PARAM;
 
         if (!input.surfaces[element.slot]) {
             input.surfaces[element.slot] = surface;
-            input.bindings.push_back({element.slot, binding.stride, VK_VERTEX_INPUT_RATE_VERTEX});
+            input.bindings.push_back({element.slot, stride,
+                                      perInstance ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX});
         }
         input.attributes.push_back({element.location, element.slot, format, element.offset});
         found |= bit;
@@ -636,7 +639,7 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
         lastVertex = index.lastVertex;
     }
     InputState input;
-    status = vertexInput(dev, context, vs->inputMask, 1, lastVertex, input);
+    status = vertexInput(dev, context, vs->inputMask, lastVertex, draw.firstInstance + draw.instances - 1, input);
     if (status != SVGA3_VLKN_SUCCESS) return status;
     auto &backend = *dev->backend;
     const auto &limits = backend.properties().limits;

@@ -730,10 +730,17 @@ static Svga3VlknStatus inputCommand(DxContext &context, uint32_t cmd, const uint
         std::vector<DxInputElement> elements(count);
         if (bytes) memcpy(elements.data(), tail, bytes);
         uint32_t locations = 0;
+        std::array<int, 32> bindingRates{};
+        bindingRates.fill(-1);
         for (const auto &element : elements) {
             if (element.slot >= context.vertexBuffers.size() || element.location >= 32 ||
-                element.classification || (locations & (1u << element.location)))
+                element.classification > 1 || element.stepRate > element.classification ||
+                (locations & (1u << element.location)))
                 return SVGA3_VLKN_ERROR_INVALID_PARAM;
+            const int rate = int(element.classification + element.stepRate);
+            auto &previous = bindingRates[element.slot];
+            if (previous >= 0 && previous != rate) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+            previous = rate;
             locations |= 1u << element.location;
         }
         context.inputLayouts.emplace(id, std::move(elements));
