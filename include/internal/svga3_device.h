@@ -10,6 +10,7 @@
 #include "svga3_surface.h"
 #include "svga3_context.h"
 #include "svga3_guest_mem.h"
+#include "svga3_dx.h"
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -43,11 +44,7 @@ struct Svga3VlknDevice {
     std::unique_ptr<svga3_vlkn::VlknContextManager> contextMgr;
     std::unique_ptr<svga3_vlkn::GuestMemoryManager> guestMem;
 
-    struct DxContext {
-        uint32_t mobid = SVGA3D_INVALID_ID;
-        uint32_t topology = SVGA3D_PRIMITIVE_INVALID;
-    };
-    std::unordered_map<uint32_t, DxContext> dxContexts;
+    std::unordered_map<uint32_t, svga3_vlkn::DxContext> dxContexts;
     size_t dxContextLimit = 256;
     bool asyncFences = false;  // FENCE submits; the host reports completion
     bool guestBacked = false;  // GB commands are rejected unless advertised

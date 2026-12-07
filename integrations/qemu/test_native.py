@@ -176,6 +176,8 @@ def test_command_buffers(binary, directory):
         assert submit(packet(1143, 7)) == (1, 0)
         assert int(machine.qt('inl 0xc008'), 0) & 0x08
         assert submit(packet(1160, 5), flags=2, cid=7) == (1, 0)
+        viewport = dwords(1174, 28, 0) + struct.pack('<6f', 0, 0, 16, 16, 0, 1)
+        assert submit(viewport + packet(1175, 0, 0, 0, 16, 16), flags=2, cid=7) == (1, 0)
         assert submit(packet(1160, 5), flags=2, cid=8) == (3, 0)
         assert submit(packet(1160, 3) + packet(1160, 99), flags=2, cid=7) == (3, 12)
         assert submit(dwords(1160, 4), flags=2, cid=7) == (3, 0)

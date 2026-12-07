@@ -3,6 +3,7 @@
 #include "svga3_dx.h"
 #include "svga3_device.h"
 #include "svga3_gb.h"
+#include <cmath>
 #include <cstring>
 #include <new>
 namespace svga3_vlkn {
@@ -25,6 +26,41 @@ static Svga3VlknStatus copyBuffer(::Svga3VlknDevice *dev, const SVGA3dCmdDXBuffe
     box.x = copy.dstOffset;
     box.w = copy.width;
     return dev->surfaceMgr->copy(copy.srcSid, copy.dstSid, &box, 1);
+}
+
+static bool validViewport(const DxViewport &viewport)
+{
+    return std::isfinite(viewport.x) && std::isfinite(viewport.y) &&
+           std::isfinite(viewport.width) && std::isfinite(viewport.height) &&
+           viewport.width >= 0 && viewport.height >= 0 &&
+           viewport.minDepth >= 0 && viewport.minDepth <= 1 &&
+           viewport.maxDepth >= 0 && viewport.maxDepth <= 1;
+}
+
+static bool validScissor(const DxScissorRect &rect)
+{
+    return rect.left <= rect.right && rect.top <= rect.bottom;
+}
+
+template <typename T, size_t capacity>
+static Svga3VlknStatus setRasterAreas(const uint8_t *payload, size_t size,
+                                     std::array<T, capacity> &areas, size_t &count,
+                                     bool (*valid)(const T &))
+{
+    constexpr size_t headerSize = sizeof(uint32_t);
+    if (size < headerSize || (size - headerSize) % sizeof(T))
+        return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+    const size_t newCount = (size - headerSize) / sizeof(T);
+    if (newCount > capacity) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+
+    std::array<T, capacity> next{};
+    memcpy(next.data(), payload + headerSize, newCount * sizeof(T));
+    for (size_t i = 0; i < newCount; ++i) {
+        if (!valid(next[i])) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    }
+    areas = next;
+    count = newCount;
+    return SVGA3_VLKN_SUCCESS;
 }
 
 Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
@@ -54,6 +90,16 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
         context->second.topology = topology;
         *bytesRead = sizeof(topology);
         return SVGA3_VLKN_SUCCESS;
+    }
+    if (cmd == SVGA_3D_CMD_DX_SET_VIEWPORTS || cmd == SVGA_3D_CMD_DX_SET_SCISSOR_RECTS) {
+        auto it = dev->dxContexts.find(dxContext);
+        if (it == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        auto &context = it->second;
+        const auto status = cmd == SVGA_3D_CMD_DX_SET_VIEWPORTS ?
+            setRasterAreas(payload, payloadSize, context.viewports, context.viewportCount, validViewport) :
+            setRasterAreas(payload, payloadSize, context.scissors, context.scissorCount, validScissor);
+        if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
+        return status;
     }
     if (cmd == SVGA_3D_CMD_DX_BIND_CONTEXT) {
         SVGA3dCmdDXBindContext bind;

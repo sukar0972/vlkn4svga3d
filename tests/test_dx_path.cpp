@@ -70,6 +70,32 @@ int main() {
     CHECK(svga3_vlkn_command_buffer_execute(d, third, batch, sizeof(batch), &offset) ==
           SVGA3_VLKN_ERROR_NOT_FOUND);
     CHECK(offset == 0);
+    const svga3_vlkn::DxViewport viewports[] = {
+        {-2, 3, 640, 480, 1, 0}, {0, 0, 64, 64, 0, 1},
+    };
+    uint32_t viewportPacket[3 + sizeof(viewports) / 4] = {1174, 4 + sizeof(viewports), 0};
+    memcpy(viewportPacket + 3, viewports, sizeof(viewports));
+    CHECK(svga3_vlkn_command_buffer_execute(d, cid, viewportPacket, sizeof(viewportPacket), &offset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(cid).viewportCount == 2);
+    CHECK(d->dxContexts.at(cid).viewports[0].minDepth == 1);
+    CHECK(d->dxContexts.at(cid).viewports[1].width == 64);
+    CHECK(d->dxContexts.at(second).viewportCount == 0);
+    viewportPacket[3 + 6 + 2] = 0x7fc00000; // NaN width in the second viewport
+    CHECK(svga3_vlkn_command_buffer_execute(d, cid, viewportPacket, sizeof(viewportPacket), &offset) ==
+          SVGA3_VLKN_ERROR_INVALID_PARAM);
+    CHECK(offset == 0);
+    CHECK(d->dxContexts.at(cid).viewports[1].width == 64);
+
+    uint32_t scissorPacket[] = {1175, 20, 0, 0, 1, 80, 60};
+    CHECK(svga3_vlkn_command_buffer_execute(d, second, scissorPacket, sizeof(scissorPacket), &offset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(second).scissorCount == 1);
+    CHECK(d->dxContexts.at(second).scissors[0].right == 80);
+    const uint32_t scissorEmpty[] = {1175, 4, 0};
+    CHECK(svga3_vlkn_command_buffer_execute(d, second, scissorEmpty, sizeof(scissorEmpty), &offset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(second).scissorCount == 0);
     CHECK(packet(d, 1144, &cid, 4) == SVGA3_VLKN_SUCCESS);
     CHECK(d->contextMgr->getContext(cid) != nullptr);
     CHECK(packet(d, 1144, &cid, 4) == SVGA3_VLKN_ERROR_NOT_FOUND);
