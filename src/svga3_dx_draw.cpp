@@ -327,6 +327,8 @@ Svga3VlknStatus outputState(const VlknBackend &backend, const DxContext &context
 
 struct DescriptorState {
     std::vector<VkDescriptorSetLayoutBinding> layout;
+    std::vector<VkWriteDescriptorSet> writes;
+    bool push = false;
     std::vector<VkDescriptorBufferInfo> buffers;
     std::vector<VkDescriptorImageInfo> images;
     std::vector<DxSampler *> samplers;
@@ -470,22 +472,29 @@ Svga3VlknStatus createDescriptors(DrawObjects &objects, DxContext &context, Desc
     if (descriptors.layout.empty()) return SVGA3_VLKN_SUCCESS;
     const auto &vk = objects.backend.dispatch();
     const auto device = objects.backend.device();
-    VkDescriptorSetLayoutCreateInfo layout{};
-    layout.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    layout.bindingCount = uint32_t(descriptors.layout.size());
-    layout.pBindings = descriptors.layout.data();
-    if (vk.vkCreateDescriptorSetLayout(device, &layout, nullptr, &objects.descriptorLayout) != VK_SUCCESS)
-        return SVGA3_VLKN_ERROR_PIPELINE_CREATION;
-    VkDescriptorSetAllocateInfo allocate{};
-    allocate.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    allocate.descriptorPool = objects.backend.descriptorPool();
-    allocate.descriptorSetCount = 1;
-    allocate.pSetLayouts = &objects.descriptorLayout;
-    if (vk.vkAllocateDescriptorSets(device, &allocate, &objects.descriptors) != VK_SUCCESS)
-        return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
-    std::vector<VkWriteDescriptorSet> writes(descriptors.layout.size());
-    for (size_t i = 0; i < writes.size(); ++i) {
-        auto &write = writes[i];
+    descriptors.push = objects.backend.pushGraphicsDescriptors &&
+                       descriptors.layout.size() <= objects.backend.maxPushDescriptors;
+    if (objects.ownsPipeline || !descriptors.push) {
+        VkDescriptorSetLayoutCreateInfo layout{};
+        layout.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        layout.flags = descriptors.push ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR : 0;
+        layout.bindingCount = uint32_t(descriptors.layout.size());
+        layout.pBindings = descriptors.layout.data();
+        if (vk.vkCreateDescriptorSetLayout(device, &layout, nullptr, &objects.descriptorLayout) != VK_SUCCESS)
+            return SVGA3_VLKN_ERROR_PIPELINE_CREATION;
+    }
+    if (!descriptors.push) {
+        VkDescriptorSetAllocateInfo allocate{};
+        allocate.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        allocate.descriptorPool = objects.backend.descriptorPool();
+        allocate.descriptorSetCount = 1;
+        allocate.pSetLayouts = &objects.descriptorLayout;
+        if (vk.vkAllocateDescriptorSets(device, &allocate, &objects.descriptors) != VK_SUCCESS)
+            return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+    }
+    descriptors.writes.resize(descriptors.layout.size());
+    for (size_t i = 0; i < descriptors.writes.size(); ++i) {
+        auto &write = descriptors.writes[i];
         write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         write.dstSet = objects.descriptors;
         write.dstBinding = descriptors.layout[i].binding;
@@ -499,7 +508,8 @@ Svga3VlknStatus createDescriptors(DrawObjects &objects, DxContext &context, Desc
         write.pBufferInfo = &descriptors.buffers[i];
         write.pImageInfo = &descriptors.images[i];
     }
-    vk.vkUpdateDescriptorSets(device, uint32_t(writes.size()), writes.data(), 0, nullptr);
+    if (!descriptors.push)
+        vk.vkUpdateDescriptorSets(device, uint32_t(descriptors.writes.size()), descriptors.writes.data(), 0, nullptr);
     return SVGA3_VLKN_SUCCESS;
 }
 
@@ -935,8 +945,6 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     status = prepareCapture(dev, context, draw, input, index, descriptors, captureShader, capture);
     if (status != SVGA3_VLKN_SUCCESS) return status;
     DrawObjects objects{backend};
-    status = createDescriptors(objects, context, descriptors);
-    if (status != SVGA3_VLKN_SUCCESS) return status;
     // Stream-output variants depend on the bound declarations and use the
     // uncached path. The ordinary pipeline key excludes Vulkan dynamic state.
     const bool cacheable = !capture.primitivesWritten;
@@ -951,7 +959,10 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
         objects.layout = cached->layout;
         objects.renderPass = cached->renderPass;
         objects.ownsPipeline = false;
-    } else {
+    }
+    status = createDescriptors(objects, context, descriptors);
+    if (status != SVGA3_VLKN_SUCCESS) return status;
+    if (objects.ownsPipeline) {
         const auto &vertex = capture.primitivesWritten && !gs ? captureShader : *vs;
         const auto *geometry = capture.primitivesWritten && gs ? &captureShader : gs;
         status = createPipeline(objects, vertex, ps, geometry, colors, topology, restart, input, depth, output);
@@ -1050,7 +1061,12 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     state.stencil[1] = {depth.state.front.compareMask, depth.state.back.compareMask};
     state.stencil[2] = {depth.state.front.writeMask, depth.state.back.writeMask};
     if (rasterize) backend.setGraphicsDrawState(cb, state);
-    if (set) vk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
+    if (descriptors.push) {
+        backend.pushGraphicsDescriptors(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0,
+                                        uint32_t(descriptors.writes.size()), descriptors.writes.data());
+    } else if (set) {
+        vk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
+    }
     for (const auto &binding : input.bindings) {
         auto *buffer = input.surfaces[binding.binding];
         const VkBuffer handle = buffer->buffer();

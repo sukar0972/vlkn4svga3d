@@ -608,6 +608,19 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
             if (enumerate(m_physicalDevice, nullptr, &count, extensions.data()) == VK_SUCCESS) {
                 for (const auto &extension : extensions) {
                     const uint32_t requestedVersion = (config && config->apiVersion) ? config->apiVersion : VK_API_VERSION_1_1;
+                    if (strcmp(extension.extensionName, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME) == 0) {
+                        const auto getProperties = (PFN_vkGetPhysicalDeviceProperties2)
+                            m_dispatch.vkGetInstanceProcAddr(m_instance, "vkGetPhysicalDeviceProperties2");
+                        if (getProperties) {
+                            VkPhysicalDevicePushDescriptorPropertiesKHR push{};
+                            push.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR;
+                            VkPhysicalDeviceProperties2 properties{};
+                            properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+                            properties.pNext = &push;
+                            getProperties(m_physicalDevice, &properties);
+                            maxPushDescriptors = push.maxPushDescriptors;
+                        }
+                    }
                     if (getFeatures && strcmp(extension.extensionName, borderExtension) == 0) {
                         VkPhysicalDeviceFeatures2 features = {};
                         features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
@@ -687,6 +700,7 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
     std::vector<const char *> deviceExtensions;
     if (syncFdFences) deviceExtensions.push_back(VK_KHR_EXTERNAL_FENCE_FD_EXTENSION_NAME);
     if (m_imageFormatList) deviceExtensions.push_back(VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME);
+    if (maxPushDescriptors) deviceExtensions.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
     if (m_hostImportAlignment) deviceExtensions.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
     if (m_customBorderColors) {
         deviceCreateInfo.pNext = &borderFeatures;
@@ -721,6 +735,11 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
     if (!vlkn_dispatch_init_device(&m_dispatch, m_instance, m_device)) {
         log_msg("[libqemu_svga3d] vlkn_dispatch_init_device failed: missing device entry points\n");
         return SVGA3_VLKN_ERROR_VULKAN_INIT_FAILED;
+    }
+
+    if (maxPushDescriptors && m_dispatch.vkGetDeviceProcAddr) {
+        pushGraphicsDescriptors = (PFN_vkCmdPushDescriptorSetKHR)
+            m_dispatch.vkGetDeviceProcAddr(m_device, "vkCmdPushDescriptorSetKHR");
     }
 
     if (feedbackFeatures.transformFeedback) {

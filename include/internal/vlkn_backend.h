@@ -105,6 +105,8 @@ public:
         return m_features.geometryShader && m_features.shaderClipDistance && m_features.shaderCullDistance;
     }
     VkPhysicalDeviceTransformFeedbackPropertiesEXT transformFeedbackProperties{};
+    PFN_vkCmdPushDescriptorSetKHR pushGraphicsDescriptors = nullptr;
+    uint32_t maxPushDescriptors = 0;
     PFN_vkCmdBindTransformFeedbackBuffersEXT bindTransformFeedbackBuffers = nullptr;
     PFN_vkCmdBeginTransformFeedbackEXT beginTransformFeedback = nullptr;
     PFN_vkCmdEndTransformFeedbackEXT endTransformFeedback = nullptr;
