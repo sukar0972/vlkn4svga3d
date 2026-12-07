@@ -270,6 +270,70 @@ static Svga3VlknStatus depthViewCommand(::Svga3VlknDevice *dev, DxContext &conte
     return SVGA3_VLKN_SUCCESS;
 }
 
+static Svga3VlknStatus depthStateCommand(DxContext &context, uint32_t cmd,
+                                         const uint8_t *data, size_t size)
+{
+    uint32_t id;
+    if (size < sizeof(id)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+    memcpy(&id, data, sizeof(id));
+    auto &states = context.depthStencilStates;
+    if (cmd == SVGA_3D_CMD_DX_DESTROY_DEPTH_STENCIL_STATE) {
+        if (size != sizeof(id)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        if (!states.erase(id)) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        if (context.depthStencilState == id) context.depthStencilState = SVGA3D_INVALID_ID;
+        return SVGA3_VLKN_SUCCESS;
+    }
+    if (cmd == SVGA_3D_CMD_DX_SET_DEPTH_STENCIL_STATE) {
+        if (size != 2 * sizeof(id)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        if (id != SVGA3D_INVALID_ID && !states.count(id)) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        memcpy(&context.stencilReference, data + sizeof(id), sizeof(id));
+        context.depthStencilState = id;
+        return SVGA3_VLKN_SUCCESS;
+    }
+
+    struct WireState {
+        uint8_t depthEnable, depthWrite, depthCompare, stencilEnable;
+        uint8_t frontEnable, backEnable, readMask, writeMask;
+        uint8_t front[4], back[4]; // fail, depth fail, pass, compare
+    } wire;
+    if (size != sizeof(id) + sizeof(wire)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+    memcpy(&wire, data + sizeof(id), sizeof(wire));
+    if (id == SVGA3D_INVALID_ID || wire.depthEnable > 1 || wire.depthWrite > 1 ||
+        wire.stencilEnable > 1 || wire.frontEnable > 1 || wire.backEnable > 1 ||
+        (wire.depthEnable && (wire.depthCompare < 1 || wire.depthCompare > 8)))
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+
+    VkPipelineDepthStencilStateCreateInfo state{};
+    state.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+    state.depthTestEnable = wire.depthEnable;
+    state.depthWriteEnable = wire.depthEnable && wire.depthWrite;
+    state.depthCompareOp = wire.depthEnable ? VkCompareOp(wire.depthCompare - 1) : VK_COMPARE_OP_ALWAYS;
+    state.stencilTestEnable = wire.stencilEnable;
+    auto setFace = [&](bool enabled, const uint8_t (&ops)[4], VkStencilOpState &face) {
+        if (!wire.stencilEnable || !enabled) {
+            face.compareOp = VK_COMPARE_OP_ALWAYS;
+            return true;
+        }
+        for (auto op : ops) {
+            if (op < 1 || op > 8) return false;
+        }
+        face.failOp = VkStencilOp(ops[0] - 1);
+        face.depthFailOp = VkStencilOp(ops[1] - 1);
+        face.passOp = VkStencilOp(ops[2] - 1);
+        face.compareOp = VkCompareOp(ops[3] - 1);
+        face.compareMask = wire.readMask;
+        face.writeMask = wire.writeMask;
+        return true;
+    };
+    if (!setFace(wire.frontEnable, wire.front, state.front) ||
+        !setFace(wire.backEnable, wire.back, state.back))
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    if (states.count(id)) return SVGA3_VLKN_ERROR_ALREADY_EXISTS;
+    if (states.size() >= 256) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+    states.emplace(id, state);
+    return SVGA3_VLKN_SUCCESS;
+}
+
 // Until the general DXBC instruction validator is available, only admit the
 // straight-line vertex and pixel programs that the initial draw path supports.
 static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t type)
@@ -494,6 +558,14 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
         const auto status = cmd == SVGA_3D_CMD_DX_SET_VIEWPORTS ?
             setRasterAreas(payload, payloadSize, context.viewports, context.viewportCount, validViewport) :
             setRasterAreas(payload, payloadSize, context.scissors, context.scissorCount, validScissor);
+        if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
+        return status;
+    }
+    if (cmd == SVGA_3D_CMD_DX_DEFINE_DEPTH_STENCIL_STATE || cmd == SVGA_3D_CMD_DX_DESTROY_DEPTH_STENCIL_STATE ||
+        cmd == SVGA_3D_CMD_DX_SET_DEPTH_STENCIL_STATE) {
+        auto context = dev->dxContexts.find(dxContext);
+        if (context == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        const auto status = depthStateCommand(context->second, cmd, payload, payloadSize);
         if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
         return status;
     }

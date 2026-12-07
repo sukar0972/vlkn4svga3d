@@ -171,6 +171,34 @@ int main() {
     const uint32_t negativeVertex[] = {1153, 12, 3, 0, UINT32_MAX};
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, negativeVertex, sizeof(negativeVertex), &badOffset) ==
           SVGA3_VLKN_ERROR_INVALID_PARAM);
+    const Svga3GbDefineSurface drawDepth{21, SVGA3D_SURFACE_HINT_DEPTHSTENCIL,
+                                       SVGA3D_Z_D16, 1, 0, 0, {16, 16, 1}};
+    CHECK(packet(d, 1097, drawDepth) == SVGA3_VLKN_SUCCESS);
+    const uint32_t depthTest[] = {
+        1189, 32, 6, 21, SVGA3D_Z_D16, 3, 0, 0, 1, 0,
+        1195, 20, 1, 0x00020101, 0, 0, 0, // depth enable, write, LESS
+        1163, 8, 1, 0,
+        1161, 8, 6, 5,
+        1176, 20, 5, 0x3f800000, 0, 0, 0x3f800000,
+        1177, 12, SVGA3D_CLEAR_DEPTH, 6, 0,
+        1152, 8, 3, 0,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, depthTest, sizeof(depthTest), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0xFFFF0000u);
+    const uint32_t passDepth[] = {
+        1177, 12, SVGA3D_CLEAR_DEPTH, 6, 0x3f800000,
+        1152, 8, 3, 0,
+        1196, 4, 1,
+        1190, 4, 6,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, passDepth, sizeof(passDepth), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0xFF00FF00u);
+    CHECK(packet(d, 1098, Svga3GbSid{21}) == SVGA3_VLKN_SUCCESS);
+
     CHECK(packet(d, 1098, Svga3GbSid{19}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{18}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{19}) == SVGA3_VLKN_SUCCESS);

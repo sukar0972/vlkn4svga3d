@@ -128,10 +128,44 @@ Svga3VlknStatus indexInput(::Svga3VlknDevice *dev, const DxContext &context, con
     return SVGA3_VLKN_SUCCESS;
 }
 
+struct DepthAttachment {
+    VlknSurface *surface = nullptr;
+    VkImageView view{};
+    VkPipelineDepthStencilStateCreateInfo state{};
+};
+
+static Svga3VlknStatus depthInput(::Svga3VlknDevice *dev, const DxContext &context,
+                                 VkExtent2D extent, DepthAttachment &depth)
+{
+    depth.state.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+    if (context.depthStencilTarget == SVGA3D_INVALID_ID) return SVGA3_VLKN_SUCCESS;
+    const auto view = context.depthStencilViews.find(context.depthStencilTarget);
+    if (view == context.depthStencilViews.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+    const auto &target = view->second.target;
+    auto *surface = dev->surfaceMgr->getSurface(target.sid);
+    if (!surface || !surface->image() || surface->isVolumeImage()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+    const auto *mip = surface->getMipInfo(target.mip);
+    if (target.layerCount != 1 || !mip || mip->width < extent.width || mip->height < extent.height)
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+
+    const auto state = context.depthStencilStates.find(context.depthStencilState);
+    if (state != context.depthStencilStates.end()) depth.state = state->second;
+    if (depth.state.stencilTestEnable && !(surface->nativeAspectMask() & VK_IMAGE_ASPECT_STENCIL_BIT))
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    depth.state.front.reference = depth.state.back.reference = context.stencilReference & 255;
+    if (view->second.readOnly & 1) depth.state.depthWriteEnable = VK_FALSE;
+    if (view->second.readOnly & 2) depth.state.front.writeMask = depth.state.back.writeMask = 0;
+    depth.view = surface->getRenderTargetView(target.mip, target.firstLayer);
+    if (!depth.view) return SVGA3_VLKN_ERROR_PIPELINE_CREATION;
+    depth.surface = surface;
+    return SVGA3_VLKN_SUCCESS;
+}
+
 Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, const DxShaderCode &ps,
                                VkFormat format, VkImageView imageView, VkExtent2D extent,
                                VkPrimitiveTopology topology, const InputState &input,
-                               const VkViewport &viewport, const VkRect2D &scissor)
+                               const VkViewport &viewport, const VkRect2D &scissor,
+                               const DepthAttachment &depth)
 {
     const auto &vk = objects.backend.dispatch();
     const auto device = objects.backend.device();
@@ -153,7 +187,8 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
     if (vk.vkCreatePipelineLayout(device, &layout, nullptr, &objects.layout) != VK_SUCCESS)
         return SVGA3_VLKN_ERROR_PIPELINE_CREATION;
 
-    VkAttachmentDescription attachment{};
+    VkAttachmentDescription attachments[2]{};
+    auto &attachment = attachments[0];
     attachment.format = format;
     attachment.samples = VK_SAMPLE_COUNT_1_BIT;
     attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
@@ -163,14 +198,23 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
     attachment.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     attachment.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     const VkAttachmentReference color{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    const VkAttachmentReference depthRef{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+    if (depth.surface) {
+        attachments[1] = attachment;
+        attachments[1].format = depth.surface->vkFormat();
+        attachments[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        attachments[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
+        attachments[1].initialLayout = attachments[1].finalLayout = depthRef.layout;
+    }
     VkSubpassDescription subpass{};
     subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     subpass.colorAttachmentCount = 1;
     subpass.pColorAttachments = &color;
+    subpass.pDepthStencilAttachment = depth.surface ? &depthRef : nullptr;
     VkRenderPassCreateInfo renderPass{};
     renderPass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-    renderPass.attachmentCount = 1;
-    renderPass.pAttachments = &attachment;
+    renderPass.attachmentCount = depth.surface ? 2 : 1;
+    renderPass.pAttachments = attachments;
     renderPass.subpassCount = 1;
     renderPass.pSubpasses = &subpass;
     if (vk.vkCreateRenderPass(device, &renderPass, nullptr, &objects.renderPass) != VK_SUCCESS)
@@ -179,8 +223,9 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
     VkFramebufferCreateInfo framebuffer{};
     framebuffer.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
     framebuffer.renderPass = objects.renderPass;
-    framebuffer.attachmentCount = 1;
-    framebuffer.pAttachments = &imageView;
+    const VkImageView views[] = {imageView, depth.view};
+    framebuffer.attachmentCount = renderPass.attachmentCount;
+    framebuffer.pAttachments = views;
     framebuffer.width = extent.width;
     framebuffer.height = extent.height;
     framebuffer.layers = 1;
@@ -229,6 +274,7 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
     pipeline.pRasterizationState = &raster;
     pipeline.pMultisampleState = &multisample;
     pipeline.pColorBlendState = &blend;
+    pipeline.pDepthStencilState = &depth.state;
     pipeline.layout = objects.layout;
     pipeline.renderPass = objects.renderPass;
     return vk.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipeline, nullptr, &objects.pipeline) == VK_SUCCESS ?
@@ -250,7 +296,6 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
     const auto color = context.renderTargetViews.find(context.renderTargets[0]);
     if (!vs || !ps || color == context.renderTargetViews.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
     if (!vs->bindings.empty() || !ps->bindings.empty() || ps->inputMask || ps->outputMask != 1 ||
-        context.depthStencilTarget != SVGA3D_INVALID_ID ||
         color->second.layerCount != 1 || context.viewportCount != 1 || context.scissorCount > 1 ||
         std::any_of(context.renderTargets.begin() + 1, context.renderTargets.end(),
                     [](uint32_t id) { return id != SVGA3D_INVALID_ID; }))
@@ -294,6 +339,9 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
 
     const auto *mip = surface->getMipInfo(color->second.mip);
     const VkExtent2D extent{mip->width, mip->height};
+    DepthAttachment depth;
+    status = depthInput(dev, context, extent, depth);
+    if (status != SVGA3_VLKN_SUCCESS) return status;
     VkRect2D scissor{{0, 0}, extent};
     if (context.scissorCount) {
         const auto &rect = context.scissors[0];
@@ -307,13 +355,14 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
     const VkImageView view = surface->getRenderTargetView(color->second.mip, color->second.firstLayer);
     if (!view) return SVGA3_VLKN_ERROR_PIPELINE_CREATION;
     DrawObjects objects{backend};
-    status = createPipeline(objects, *vs, *ps, surface->vkFormat(), view, extent, topology, input, viewport, scissor);
+    status = createPipeline(objects, *vs, *ps, surface->vkFormat(), view, extent, topology, input, viewport, scissor, depth);
     if (status != SVGA3_VLKN_SUCCESS) return status;
 
     dev->contextMgr->endAllRenderPasses();
     const VkCommandBuffer cb = backend.getActiveCommandBuffer();
     if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
     surface->transitionLayout(cb, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    if (depth.surface) depth.surface->transitionLayout(cb, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     VkRenderPassBeginInfo begin{};
     begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     begin.renderPass = objects.renderPass;

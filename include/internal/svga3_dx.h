@@ -24,6 +24,7 @@
 #define SVGA_3D_CMD_DX_SET_INDEX_BUFFER 1159
 #define SVGA_3D_CMD_DX_SET_TOPOLOGY 1160
 #define SVGA_3D_CMD_DX_SET_RENDER_TARGETS 1161
+#define SVGA_3D_CMD_DX_SET_DEPTH_STENCIL_STATE 1163
 #define SVGA_3D_CMD_DX_SET_VIEWPORTS 1174
 #define SVGA_3D_CMD_DX_SET_SCISSOR_RECTS 1175
 #define SVGA_3D_CMD_DX_CLEAR_RENDER_TARGET_VIEW 1176
@@ -35,6 +36,8 @@
 #define SVGA_3D_CMD_DX_DESTROY_DEPTH_STENCIL_VIEW 1190
 #define SVGA_3D_CMD_DX_DEFINE_ELEMENT_LAYOUT 1191
 #define SVGA_3D_CMD_DX_DESTROY_ELEMENT_LAYOUT 1192
+#define SVGA_3D_CMD_DX_DEFINE_DEPTH_STENCIL_STATE 1195
+#define SVGA_3D_CMD_DX_DESTROY_DEPTH_STENCIL_STATE 1196
 #define SVGA_3D_CMD_DX_DEFINE_SHADER 1201
 #define SVGA_3D_CMD_DX_DESTROY_SHADER 1202
 #define SVGA_3D_CMD_DX_BIND_SHADER 1203
@@ -109,6 +112,9 @@ struct DxContext {
     std::array<uint32_t, 8> renderTargets;
     std::unordered_map<uint32_t, DxDepthStencilView> depthStencilViews;
     uint32_t depthStencilTarget = SVGA3D_INVALID_ID;
+    std::unordered_map<uint32_t, VkPipelineDepthStencilStateCreateInfo> depthStencilStates;
+    uint32_t depthStencilState = SVGA3D_INVALID_ID;
+    uint32_t stencilReference = 0;
 
     DxContext() { renderTargets.fill(SVGA3D_INVALID_ID); }
 
