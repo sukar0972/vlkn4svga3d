@@ -282,12 +282,13 @@ Svga3VlknStatus VlknBackend::prepareDxDraw()
 }
 
 void VlknBackend::retireDrawPipeline(VkPipeline pipeline, VkPipelineLayout layout,
-                                     VkRenderPass renderPass, VkFramebuffer framebuffer, VkDescriptorSet set)
+                                     VkRenderPass renderPass, VkFramebuffer framebuffer, VkDescriptorSet set,
+                                     const std::vector<VkSampler> &samplers)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     std::vector<VkDescriptorSet> sets;
     if (set) sets.push_back(set);
-    m_retiredObjects.push_back({framebuffer, std::move(sets), m_recordingSerial, pipeline, layout, renderPass});
+    m_retiredObjects.push_back({framebuffer, std::move(sets), m_recordingSerial, pipeline, layout, renderPass, samplers});
     ++m_recordedDxDraws;
 }
 
@@ -311,6 +312,7 @@ void VlknBackend::cleanupRetiredObjects(bool forceAll) {
         if (it->renderPass) m_dispatch.vkDestroyRenderPass(m_device, it->renderPass, nullptr);
         if (!it->sets.empty() && m_dispatch.vkFreeDescriptorSets)
             m_dispatch.vkFreeDescriptorSets(m_device, m_descriptorPool, uint32_t(it->sets.size()), it->sets.data());
+        for (VkSampler sampler : it->samplers) m_dispatch.vkDestroySampler(m_device, sampler, nullptr);
         it = m_retiredObjects.erase(it);
     }
 }
@@ -687,12 +689,14 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
     VkDescriptorPoolSize poolSizes[] = {
         { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4096 },
         { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 8192 },
-        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096 * 16 }
+        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096 * 16 },
+        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 4096 },
+        { VK_DESCRIPTOR_TYPE_SAMPLER, 4096 },
     };
     VkDescriptorPoolCreateInfo descPoolInfo = {};
     descPoolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     descPoolInfo.maxSets = 4096;
-    descPoolInfo.poolSizeCount = 3;
+    descPoolInfo.poolSizeCount = uint32_t(std::size(poolSizes));
     descPoolInfo.pPoolSizes = poolSizes;
     descPoolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
 

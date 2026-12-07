@@ -106,8 +106,11 @@ Svga3VlknStatus compileDxShader(const uint32_t *words, size_t count, uint32_t ty
         result.uniforms = compiled->uniforms;
         for (const auto &binding : compiled->bindings) {
             const uint32_t stageOffset = dxvk::computeStageBindingOffset(module.programInfo()->type());
+            uint32_t offset = stageOffset;
+            if (binding.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER) offset += dxvk::DxbcSamplerBindingIndex;
+            if (binding.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) offset += dxvk::DxbcResourceBindingIndex;
             result.bindings.push_back({binding.descriptorType, binding.resourceBinding,
-                                       binding.resourceBinding - stageOffset, binding.viewType,
+                                       binding.resourceBinding - offset, binding.viewType,
                                        binding.access, binding.uboSet != 0});
         }
         out = std::move(result);

@@ -76,6 +76,60 @@ Svga3VlknStatus defineRasterizer(DxContext &context, const uint8_t *payload, siz
     return defineState(context.rasterizerStates, wire.id, raster);
 }
 
+Svga3VlknStatus defineSampler(DxContext &context, const uint8_t *payload, size_t size)
+{
+    struct Wire {
+        uint32_t id, filter;
+        uint8_t u, v, w, pad;
+        float lodBias;
+        uint8_t anisotropy, comparison;
+        uint16_t pad1;
+        std::array<float, 4> border;
+        float minLod, maxLod;
+    } wire;
+    static_assert(sizeof(Wire) == 44);
+    if (size != sizeof(wire)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+    memcpy(&wire, payload, size);
+    constexpr uint32_t mipLinear = 1, magLinear = 4, minLinear = 16, aniso = 64, compare = 128;
+    if ((wire.filter & ~(mipLinear | magLinear | minLinear | aniso | compare)) ||
+        !std::isfinite(wire.lodBias) || !std::isfinite(wire.minLod) ||
+        !std::isfinite(wire.maxLod) || wire.minLod > wire.maxLod)
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    if ((wire.filter & compare) && (wire.comparison < 1 || wire.comparison > 8))
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    constexpr std::array address = {VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT,
+        VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER};
+    const auto valid = [&](uint8_t mode) { return mode >= 1 && mode <= address.size(); };
+    if (!valid(wire.u) || !valid(wire.v) || !valid(wire.w))
+        return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+
+    VkSamplerCreateInfo sampler{};
+    sampler.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    sampler.magFilter = wire.filter & magLinear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    sampler.minFilter = wire.filter & minLinear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    sampler.mipmapMode = wire.filter & mipLinear ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    sampler.addressModeU = address[wire.u - 1];
+    sampler.addressModeV = address[wire.v - 1];
+    sampler.addressModeW = address[wire.w - 1];
+    sampler.mipLodBias = wire.lodBias;
+    sampler.anisotropyEnable = (wire.filter & aniso) != 0;
+    sampler.maxAnisotropy = wire.anisotropy;
+    sampler.compareEnable = (wire.filter & compare) != 0;
+    sampler.compareOp = sampler.compareEnable ? VkCompareOp(wire.comparison - 1) : VK_COMPARE_OP_ALWAYS;
+    sampler.minLod = wire.minLod;
+    sampler.maxLod = wire.maxLod;
+    if (wire.u == 4 || wire.v == 4 || wire.w == 4) {
+        if (wire.border == std::array<float, 4>{0, 0, 0, 0})
+            sampler.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+        else if (wire.border == std::array<float, 4>{0, 0, 0, 1})
+            sampler.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
+        else if (wire.border == std::array<float, 4>{1, 1, 1, 1})
+            sampler.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+        else return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+    }
+    return defineState(context.samplers, wire.id, sampler);
+}
+
 Svga3VlknStatus defineBlend(DxContext &context, const uint8_t *payload, size_t size)
 {
     BlendWire wire;
@@ -118,6 +172,34 @@ Svga3VlknStatus svga3_dx_render_state(DxContext &context, uint32_t cmd,
     if (size < sizeof(id)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
     memcpy(&id, payload, sizeof(id));
     switch (cmd) {
+    case SVGA_3D_CMD_DX_DEFINE_SAMPLER:
+        return defineSampler(context, payload, size);
+    case SVGA_3D_CMD_DX_DESTROY_SAMPLER:
+        if (size != sizeof(id)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        if (!context.samplers.erase(id)) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        for (auto &stage : context.activeSamplers) {
+            for (auto &active : stage) {
+                if (active == id) active = SVGA3D_INVALID_ID;
+            }
+        }
+        return SVGA3_VLKN_SUCCESS;
+    case SVGA_3D_CMD_DX_SET_SAMPLERS: {
+        if (size < 8 || size % sizeof(id)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        uint32_t type;
+        memcpy(&type, payload + sizeof(id), sizeof(id));
+        if (!type || type > context.activeSamplers.size()) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        auto &slots = context.activeSamplers[type - 1];
+        const size_t count = size / sizeof(id) - 2;
+        if (id >= slots.size() || count > slots.size() - id) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        auto next = slots;
+        memcpy(next.data() + id, payload + 2 * sizeof(id), count * sizeof(id));
+        for (size_t i = id; i < id + count; ++i) {
+            if (next[i] != SVGA3D_INVALID_ID && !context.samplers.count(next[i]))
+                return SVGA3_VLKN_ERROR_NOT_FOUND;
+        }
+        slots = next;
+        return SVGA3_VLKN_SUCCESS;
+    }
     case SVGA_3D_CMD_DX_DEFINE_RASTERIZER_STATE:
     case SVGA_3D_CMD_DX_DEFINE_RASTERIZER_STATE_V2:
         return defineRasterizer(context, payload, size, cmd == SVGA_3D_CMD_DX_DEFINE_RASTERIZER_STATE_V2);

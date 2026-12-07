@@ -17,6 +17,7 @@
 #define SVGA_3D_CMD_DX_SET_CONSTANT_BUFFER 1148
 #define SVGA_3D_CMD_DX_SET_SHADER_RESOURCES 1149
 #define SVGA_3D_CMD_DX_SET_SHADER 1150
+#define SVGA_3D_CMD_DX_SET_SAMPLERS 1151
 #define SVGA_3D_CMD_DX_DRAW 1152
 #define SVGA_3D_CMD_DX_DRAW_INDEXED 1153
 #define SVGA_3D_CMD_DX_DRAW_INSTANCED 1154
@@ -52,6 +53,8 @@
 #define SVGA_3D_CMD_DX_DESTROY_DEPTH_STENCIL_STATE 1196
 #define SVGA_3D_CMD_DX_DEFINE_RASTERIZER_STATE 1197
 #define SVGA_3D_CMD_DX_DESTROY_RASTERIZER_STATE 1198
+#define SVGA_3D_CMD_DX_DEFINE_SAMPLER 1199
+#define SVGA_3D_CMD_DX_DESTROY_SAMPLER 1200
 #define SVGA_3D_CMD_DX_DEFINE_RASTERIZER_STATE_V2 1288
 #define SVGA_3D_CMD_DX_DEFINE_SHADER 1201
 #define SVGA_3D_CMD_DX_DESTROY_SHADER 1202
@@ -160,11 +163,14 @@ struct DxContext {
     std::unordered_map<uint32_t, DxShaderResourceView> shaderResourceViews;
     std::array<std::array<uint32_t, 128>, 6> shaderResources;
     std::array<std::array<DxConstantBuffer, 16>, 6> constantBuffers{};
+    std::unordered_map<uint32_t, VkSamplerCreateInfo> samplers;
+    std::array<std::array<uint32_t, 16>, 6> activeSamplers;
 
     DxContext()
     {
         renderTargets.fill(SVGA3D_INVALID_ID);
         for (auto &stage : shaderResources) stage.fill(SVGA3D_INVALID_ID);
+        for (auto &stage : activeSamplers) stage.fill(SVGA3D_INVALID_ID);
     }
 
     uint32_t mobid = SVGA3D_INVALID_ID;

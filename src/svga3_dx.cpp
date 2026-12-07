@@ -457,6 +457,8 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
     }
     uint32_t inputs = 0, outputs = 0;
     std::array<uint32_t, 16> constants{};
+    std::array<bool, 128> resources{};
+    uint32_t samplers = 0;
     bool position = false;
     for (size_t i = 2; i < code[1];) {
         const uint32_t token = code[i];
@@ -465,7 +467,19 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
         if (!length || length > code[1] - i) return false;
 
         const uint32_t *ins = code + i;
-        if (op == 89 && length == 4 && ins[1] == 0x00208e46 &&
+        if (op == (88 | 3u << 11) && type == 2 && length == 4 &&
+            ins[1] == 0x00107000 && ins[2] < resources.size() && ins[3] == 0x5555 &&
+            !resources[ins[2]]) {
+            resources[ins[2]] = true;
+        } else if (op == 90 && type == 2 && length == 3 && ins[1] == 0x00106000 &&
+                   ins[2] < 16 && !(samplers & (1u << ins[2]))) {
+            samplers |= 1u << ins[2];
+        } else if (op == 69 && type == 2 && length == 12 && outputs && ins[1] == 0x001020f2 &&
+                   ins[2] == 0 && ins[3] == 0x00004002 && ins[8] == 0x00107e46 &&
+                   ins[9] < resources.size() && resources[ins[9]] && ins[10] == 0x00106000 &&
+                   ins[11] < 16 && (samplers & (1u << ins[11]))) {
+            // A fixed-coordinate Texture2D sample using declared resources.
+        } else if (op == 89 && length == 4 && ins[1] == 0x00208e46 &&
             ins[2] < constants.size() && ins[3] && ins[3] <= 4096 && !constants[ins[2]]) {
             constants[ins[2]] = ins[3];
         } else if (op == 95 && type == 1 && length == 3 && ins[1] == 0x001010f2 && ins[2] < 32) {
@@ -696,6 +710,14 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
         stages[binding.type - 1][binding.slot] = binding.buffer;
         *bytesRead = payloadSize;
         return SVGA3_VLKN_SUCCESS;
+    }
+    if (cmd == SVGA_3D_CMD_DX_DEFINE_SAMPLER || cmd == SVGA_3D_CMD_DX_DESTROY_SAMPLER ||
+        cmd == SVGA_3D_CMD_DX_SET_SAMPLERS) {
+        auto context = dev->dxContexts.find(dxContext);
+        if (context == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        const auto status = svga3_dx_render_state(context->second, cmd, payload, payloadSize);
+        if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
+        return status;
     }
     if (cmd == SVGA_3D_CMD_DX_SET_BLEND_STATE || cmd == SVGA_3D_CMD_DX_DEFINE_BLEND_STATE ||
         cmd == SVGA_3D_CMD_DX_DESTROY_BLEND_STATE || cmd == SVGA_3D_CMD_DX_SET_RASTERIZER_STATE ||
