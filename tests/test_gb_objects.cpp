@@ -754,7 +754,7 @@ int main() {
     CHECK(host1[8 * 16 + 8] == 0xFFFF0000u);
     uint32_t compareShader[std::size(psSample)];
     std::copy(std::begin(psSample), std::end(psSample), compareShader);
-    compareShader[9] = 0x0300085a; // dcl_sampler comparison
+    // Mesa uses a regular dcl_sampler token with the comparison instruction.
     compareShader[22] = 0x0b000047; // sample_c_lz
     compareShader[32] = 0x3f000000; // reference depth 0.5, less than the sampled 1.0
     memcpy(page(ppnOf(60)) + 2800, compareShader, sizeof(compareShader));

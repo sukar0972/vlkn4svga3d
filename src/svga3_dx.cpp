@@ -706,7 +706,7 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
     std::array<uint32_t, 16> constants{};
     std::array<uint8_t, 128> resources{};
     std::array<bool, 128> unsignedResources{};
-    uint32_t comparisonSamplers = 0;
+    uint32_t comparisonSamplers = 0, regularSamplerUses = 0;
     uint32_t samplers = 0, temps = 0, immediateVectors = 0;
     bool position = false, fragmentDepth = false, earlyDepth = false, executable = false;
     uint32_t geometryEmits = 0, stripVertices = 0;
@@ -814,10 +814,15 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
                 bindings[3] >= 16 || !(samplers & (1u << bindings[3]))) return false;
             const bool compare = op == 70 || op == 71;
             const auto dimension = resources[bindings[1]];
+            const uint32_t samplerBit = 1u << bindings[3];
             if ((sampleOffset && dimension == 6) ||
-                compare != bool(comparisonSamplers & (1u << bindings[3])) ||
-                (compare && (dimension == 5 || unsignedResources[bindings[1]])))
+                (compare && (dimension == 5 || unsignedResources[bindings[1]] ||
+                             (regularSamplerUses & samplerBit))) ||
+                (!compare && (comparisonSamplers & samplerBit)))
                 return false;
+            // Mesa can emit a plain declaration for a sampler used by SAMPLE_C.
+            if (compare) comparisonSamplers |= samplerBit;
+            else regularSamplerUses |= samplerBit;
             size_t remaining = length - 7 - coordWords;
             const auto *argument = bindings + 4;
             const size_t argumentCount = op == 69 ? 0 : op == 73 ? 2 : 1;
