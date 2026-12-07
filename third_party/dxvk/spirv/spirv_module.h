@@ -1266,7 +1266,7 @@ namespace dxvk {
     
     void opReturn();
     
-    void opDemoteToHelperInvocation();
+    void opKill();
     
     void opEmitVertex(
             uint32_t                streamId);

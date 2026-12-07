@@ -545,12 +545,18 @@ static size_t dxAluSourceCount(uint32_t opcode)
     case 25: case 26: case 47: case 54: // exp, frc, log, mov
     case 64: case 65: case 66: case 67: // round
     case 68: case 75: case 129:          // rsq, sqrt, rcp
+    case 27: case 28: case 43: case 86:  // float/integer conversion
+    case 40: case 59:                    // ineg, not
         return 1;
     case 0: case 14: case 15: case 16: case 17: // add, div, dot products
     case 24: case 29: case 49: case 57:         // float comparisons
     case 51: case 52: case 56:                  // min, max, mul
+    case 1: case 60: case 87:                   // and, or, xor
+    case 30: case 32: case 33: case 34: case 39: // integer add and comparisons
+    case 36: case 37: case 41: case 42: case 85: // signed min/max, shifts
+    case 79: case 80: case 83: case 84:          // unsigned comparisons, min/max
         return 2;
-    case 50: case 55: // mad, movc
+    case 35: case 50: case 55: case 82: // signed, float and unsigned multiply-add, movc
         return 3;
     default:
         return 0;
@@ -633,16 +639,19 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
         } else if (op == 90 && type == 2 && length == 3 && ins[1] == 0x00106000 &&
                    ins[2] < 16 && !(samplers & (1u << ins[2]))) {
             samplers |= 1u << ins[2];
-        } else if (op == 69 && type == 2) {
+        } else if ((op == 69 || op == 72 || op == 74) && type == 2) {
             if (length < 9) return false;
             const bool dest = (ins[1] == 0x001000f2 && ins[2] < temps) ||
-                              (ins[1] == 0x001020f2 && ins[2] == 0 && outputs);
+                              (ins[1] == 0x001020f2 && ins[2] < 8 && (outputs & (1u << ins[2])));
             const size_t coordWords = sourceWords(ins + 3, length - 7);
-            if (!dest || !coordWords || length != 7 + coordWords) return false;
+            if (!dest || !coordWords) return false;
             const auto *bindings = ins + 3 + coordWords;
             if (bindings[0] != 0x00107e46 || bindings[1] >= resources.size() ||
                 !resources[bindings[1]] || bindings[2] != 0x00106000 ||
                 bindings[3] >= 16 || !(samplers & (1u << bindings[3]))) return false;
+            const size_t remaining = length - 7 - coordWords;
+            if (op == 69 ? remaining != 0 : !remaining || sourceWords(bindings + 4, remaining) != remaining)
+                return false;
         } else if (op == 89 && length == 4 && ins[1] == 0x00208e46 &&
             ins[2] < constants.size() && ins[3] && ins[3] <= 4096 && !constants[ins[2]]) {
             constants[ins[2]] = ins[3];

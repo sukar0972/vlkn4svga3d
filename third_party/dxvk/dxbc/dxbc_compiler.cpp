@@ -4556,12 +4556,9 @@ namespace dxvk {
     m_module.opBranchConditional(zeroTest.id, cond.labelIf, cond.labelEnd);
     
     m_module.opLabel(cond.labelIf);
-    m_module.opDemoteToHelperInvocation();
-    m_module.opBranch(cond.labelEnd);
-    
+    // The standalone Vulkan 1.1 backend does not enable shader demotion.
+    m_module.opKill();
     m_module.opLabel(cond.labelEnd);
-
-    m_module.enableCapability(spv::CapabilityDemoteToHelperInvocation);
   }
   
   
