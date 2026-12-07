@@ -878,6 +878,13 @@ static void VKAPI_CALL mock_vkCmdEndQuery(VkCommandBuffer commandBuffer, VkQuery
     }
 }
 
+static void VKAPI_CALL mock_vkCmdWriteTimestamp(VkCommandBuffer, VkPipelineStageFlagBits,
+                                               VkQueryPool queryPool, uint32_t query)
+{
+    auto *pool = (MockQueryPool_T*)(uintptr_t)queryPool;
+    if (pool && query < pool->count) pool->results[query] = 1;
+}
+
 static void VKAPI_CALL mock_vkCmdResetQueryPool(VkCommandBuffer commandBuffer, VkQueryPool queryPool, uint32_t firstQuery, uint32_t queryCount) {
     (void)commandBuffer;
     MockQueryPool_T *qp = (MockQueryPool_T*)(uintptr_t)queryPool;
@@ -1104,6 +1111,7 @@ void vlkn_mock_dispatch_init(VlknDispatchTable *t) {
     t->vkDestroyQueryPool = mock_vkDestroyQueryPool;
     t->vkCmdBeginQuery = mock_vkCmdBeginQuery;
     t->vkCmdEndQuery = mock_vkCmdEndQuery;
+    t->vkCmdWriteTimestamp = mock_vkCmdWriteTimestamp;
     t->vkCmdResetQueryPool = mock_vkCmdResetQueryPool;
     t->vkGetQueryPoolResults = mock_vkGetQueryPoolResults;
 

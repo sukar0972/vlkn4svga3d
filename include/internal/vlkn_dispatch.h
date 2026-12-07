@@ -116,6 +116,7 @@ typedef struct VlknDispatchTable {
     PFN_vkDestroyQueryPool                   vkDestroyQueryPool;
     PFN_vkCmdBeginQuery                      vkCmdBeginQuery;
     PFN_vkCmdEndQuery                        vkCmdEndQuery;
+    PFN_vkCmdWriteTimestamp                 vkCmdWriteTimestamp;
     PFN_vkCmdResetQueryPool                  vkCmdResetQueryPool;
     PFN_vkGetQueryPoolResults                vkGetQueryPoolResults;
 

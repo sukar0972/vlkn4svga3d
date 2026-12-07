@@ -150,13 +150,14 @@ struct DxBlendState {
 struct DxQuery {
     uint32_t type;
     uint32_t mobid = SVGA3D_INVALID_ID, offset = 0;
-    uint64_t samples = 0;
+    uint64_t value = 0;
     bool active = false, finished = false;
 };
 
 struct DxContext {
     std::unordered_map<uint32_t, DxQuery> queries;
-    VkQueryPool occlusionPool = VK_NULL_HANDLE;
+    VkQueryPool occlusionPool = VK_NULL_HANDLE, timestampPool = VK_NULL_HANDLE;
+    uint64_t lastTimestamp = 0, timestampEpoch = 0;
     uint32_t querySlots = 0, queryMob = SVGA3D_INVALID_ID;
     uint32_t predicate = SVGA3D_INVALID_ID;
     bool predicateValue = false;

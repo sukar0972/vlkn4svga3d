@@ -508,6 +508,7 @@ Svga3VlknStatus VlknBackend::selectPhysicalDevice(const Svga3VlknConfig *config)
     for (uint32_t i = 0; i < queueFamilyCount; ++i) {
         if (queueFamilies[i].queueFlags & 0x00000001 /* GRAPHICS_BIT */) {
             m_queueFamilyIndex = i;
+            m_timestampValidBits = queueFamilies[i].timestampValidBits;
             foundGraphicsQueue = true;
             break;
         }

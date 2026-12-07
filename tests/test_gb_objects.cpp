@@ -383,6 +383,27 @@ int main() {
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF0000FFu);
 
+    if (d->backend->timestampValidBits()) {
+        const uint32_t timestampQueries[] = {
+            1165, 12, 3, 1, 0, 1165, 12, 4, 2, 0, 1165, 12, 5, 1, 0,
+            1168, 8, 3, 2072, 1168, 8, 4, 2084, 1168, 8, 5, 2100,
+            1169, 4, 4, 1170, 4, 3, 1170, 4, 5, 1170, 4, 4,
+            1166, 4, 3, 1166, 4, 4, 1166, 4, 5,
+        };
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, timestampQueries, sizeof(timestampQueries), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        uint32_t first[3]{}, disjoint[4]{}, last[3]{};
+        memcpy(first, page(ppnOf(60)) + 2072, sizeof(first));
+        memcpy(disjoint, page(ppnOf(60)) + 2084, sizeof(disjoint));
+        memcpy(last, page(ppnOf(60)) + 2100, sizeof(last));
+        CHECK(first[0] == SVGA3D_QUERYSTATE_SUCCEEDED && last[0] == SVGA3D_QUERYSTATE_SUCCEEDED);
+        const uint64_t start = (uint64_t(first[2]) << 32) | first[1];
+        const uint64_t end = (uint64_t(last[2]) << 32) | last[1];
+        CHECK(start > 0 && end >= start);
+        CHECK(disjoint[0] == SVGA3D_QUERYSTATE_SUCCEEDED &&
+              disjoint[1] == 1000000000 && disjoint[2] == 0 && disjoint[3] == 0);
+    }
+
     CHECK(packet(d, 1098, Svga3GbSid{19}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{18}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{19}) == SVGA3_VLKN_SUCCESS);

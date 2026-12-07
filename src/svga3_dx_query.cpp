@@ -7,13 +7,26 @@
 namespace svga3_vlkn {
 namespace {
 
-constexpr uint32_t occlusion = 0, occlusionPredicate = 4, occlusion64 = 7;
+constexpr uint32_t occlusion = 0, timestamp = 1, timestampDisjoint = 2, occlusionPredicate = 4, occlusion64 = 7;
+constexpr uint32_t nanosecondsPerSecond = 1'000'000'000;
+
+bool drawsContribute(const DxQuery &query)
+{
+    return query.active && query.type != timestamp && query.type != timestampDisjoint;
+}
+
+size_t resultSize(uint32_t type)
+{
+    if (type == timestampDisjoint) return 16;
+    if (type == occlusion64 || type == timestamp) return 12;
+    return 8;
+}
 constexpr uint32_t slotsPerPool = 16;
 constexpr size_t maxQueries = 64;
 
 bool resultFits(::Svga3VlknDevice *dev, uint32_t mob, uint32_t offset, uint32_t type)
 {
-    const size_t bytes = type == occlusion64 ? 12 : 8;
+    const size_t bytes = resultSize(type);
     return mob == SVGA3D_INVALID_ID ||
         (!(offset % sizeof(uint32_t)) && uint64_t(offset) + bytes <= dev->guestMem->mobSize(mob));
 }
@@ -24,10 +37,11 @@ Svga3VlknStatus writeResult(::Svga3VlknDevice *dev, const DxQuery &query)
     const auto ptr = GuestMemoryManager::mobPtr(query.mobid, query.offset);
     const uint32_t result[] = {
         SVGA3D_QUERYSTATE_SUCCEEDED,
-        query.type == occlusionPredicate ? uint32_t(query.samples != 0) : uint32_t(query.samples),
-        uint32_t(query.samples >> 32),
+        query.type == occlusionPredicate ? uint32_t(query.value != 0) : uint32_t(query.value),
+        uint32_t(query.value >> 32),
+        0, // disjoint flag; Vulkan timestampPeriod is constant for the selected device
     };
-    return dev->guestMem->writeGuest(ptr, result, query.type == occlusion64 ? 12 : 8);
+    return dev->guestMem->writeGuest(ptr, result, resultSize(query.type));
 }
 
 Svga3VlknStatus collect(::Svga3VlknDevice *dev, DxContext &context)
@@ -45,7 +59,7 @@ Svga3VlknStatus collect(::Svga3VlknDevice *dev, DxContext &context)
     for (uint32_t i = 0; i < context.querySlots; ++i)
         sum += std::min(UINT64_MAX - sum, results[i]);
     for (auto &[id, query] : context.queries) {
-        if (query.active) query.samples += std::min(UINT64_MAX - query.samples, sum);
+        if (drawsContribute(query)) query.value += std::min(UINT64_MAX - query.value, sum);
     }
     context.querySlots = 0;
     return SVGA3_VLKN_SUCCESS;
@@ -63,27 +77,73 @@ Svga3VlknStatus createPool(::Svga3VlknDevice *dev, DxContext &context)
         return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
     return SVGA3_VLKN_SUCCESS;
 }
+Svga3VlknStatus readTimestamp(::Svga3VlknDevice *dev, DxContext &context, uint64_t &value)
+{
+    auto &backend = *dev->backend;
+    const uint32_t validBits = backend.timestampValidBits();
+    if (!validBits) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+    if (!context.timestampPool) {
+        VkQueryPoolCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+        info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        info.queryCount = 1;
+        if (backend.dispatch().vkCreateQueryPool(backend.device(), &info, nullptr, &context.timestampPool) != VK_SUCCESS)
+            return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+    }
+
+    dev->contextMgr->endAllRenderPasses();
+    const auto cb = backend.getActiveCommandBuffer();
+    if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    const auto &vk = backend.dispatch();
+    vk.vkCmdResetQueryPool(cb, context.timestampPool, 0, 1);
+    vk.vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, context.timestampPool, 0);
+    const auto status = backend.flushCommandBuffer();
+    if (status != SVGA3_VLKN_SUCCESS) return status;
+
+    uint64_t ticks = 0;
+    if (vk.vkGetQueryPoolResults(backend.device(), context.timestampPool, 0, 1, sizeof(ticks),
+                                 &ticks, sizeof(ticks), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+        return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    if (validBits < 64) {
+        const uint64_t period = uint64_t{1} << validBits;
+        ticks &= period - 1;
+        if (ticks < context.lastTimestamp)
+            context.timestampEpoch += std::min(UINT64_MAX - context.timestampEpoch, period);
+        context.lastTimestamp = ticks;
+        ticks += std::min(UINT64_MAX - ticks, context.timestampEpoch);
+    }
+    const long double ns = static_cast<long double>(ticks) * backend.properties().limits.timestampPeriod;
+    value = ns >= static_cast<long double>(UINT64_MAX) ? UINT64_MAX : uint64_t(ns);
+    return SVGA3_VLKN_SUCCESS;
+}
+
 }
 
 void svga3_dx_release_queries(::Svga3VlknDevice *dev, DxContext &context)
 {
-    if (!context.occlusionPool || !dev->backend) return;
+    if (!dev->backend || !dev->backend->device()) return;
     auto &backend = *dev->backend;
-    backend.dispatch().vkDestroyQueryPool(backend.device(), context.occlusionPool, nullptr);
-    context.occlusionPool = VK_NULL_HANDLE;
+    if (context.occlusionPool) {
+        backend.dispatch().vkDestroyQueryPool(backend.device(), context.occlusionPool, nullptr);
+        context.occlusionPool = VK_NULL_HANDLE;
+    }
+    if (context.timestampPool) {
+        backend.dispatch().vkDestroyQueryPool(backend.device(), context.timestampPool, nullptr);
+        context.timestampPool = VK_NULL_HANDLE;
+    }
 }
 
 bool svga3_dx_should_render(const DxContext &context)
 {
     const auto query = context.queries.find(context.predicate);
     return query == context.queries.end() || !query->second.finished ||
-           (query->second.samples != 0) != context.predicateValue;
+           (query->second.value != 0) != context.predicateValue;
 }
 
 Svga3VlknStatus svga3_dx_prepare_query_draw(::Svga3VlknDevice *dev, DxContext &context, VkQueryPool &pool)
 {
     const bool active = std::any_of(context.queries.begin(), context.queries.end(),
-                                    [](const auto &entry) { return entry.second.active; });
+                                    [](const auto &entry) { return drawsContribute(entry.second); });
     if (!active) return SVGA3_VLKN_SUCCESS;
     if (dev->backend->activeQueryPool()) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
     if (context.querySlots == slotsPerPool) {
@@ -115,7 +175,10 @@ Svga3VlknStatus svga3_dx_query_command(::Svga3VlknDevice *dev, DxContext &contex
     if (cmd == SVGA_3D_CMD_DX_DEFINE_QUERY) {
         const uint32_t type = fields[1];
         if (id == SVGA3D_INVALID_ID || fields[2] & ~1u) return SVGA3_VLKN_ERROR_INVALID_PARAM;
-        if (type != occlusion && type != occlusionPredicate && type != occlusion64)
+        if (type != occlusion && type != occlusionPredicate && type != occlusion64 &&
+            type != timestamp && type != timestampDisjoint)
+            return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+        if ((type == timestamp || type == timestampDisjoint) && !dev->backend->timestampValidBits())
             return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
         if (queries.count(id)) return SVGA3_VLKN_ERROR_ALREADY_EXISTS;
         if (queries.size() >= maxQueries) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
@@ -163,21 +226,30 @@ Svga3VlknStatus svga3_dx_query_command(::Svga3VlknDevice *dev, DxContext &contex
         return SVGA3_VLKN_SUCCESS;
     case SVGA_3D_CMD_DX_BEGIN_QUERY: {
         if (query.active) return SVGA3_VLKN_ERROR_INVALID_PARAM;
-        if (query.type != occlusionPredicate && !dev->backend->features().occlusionQueryPrecise)
-            return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
-        auto status = createPool(dev, context);
-        if (status != SVGA3_VLKN_SUCCESS) return status;
-        status = collect(dev, context);
-        if (status != SVGA3_VLKN_SUCCESS) return status;
+        if (query.type != timestamp && query.type != timestampDisjoint) {
+            if (query.type != occlusionPredicate && !dev->backend->features().occlusionQueryPrecise)
+                return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+            auto status = createPool(dev, context);
+            if (status != SVGA3_VLKN_SUCCESS) return status;
+            status = collect(dev, context);
+            if (status != SVGA3_VLKN_SUCCESS) return status;
+        }
         query.active = true;
         query.finished = false;
-        query.samples = 0;
+        query.value = 0;
         return SVGA3_VLKN_SUCCESS;
     }
     case SVGA_3D_CMD_DX_END_QUERY: {
-        if (!query.active) return SVGA3_VLKN_ERROR_INVALID_PARAM;
-        const auto status = collect(dev, context);
-        if (status != SVGA3_VLKN_SUCCESS) return status;
+        if (!query.active && query.type != timestamp) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        if (query.type == timestamp) {
+            const auto status = readTimestamp(dev, context, query.value);
+            if (status != SVGA3_VLKN_SUCCESS) return status;
+        } else if (query.type == timestampDisjoint) {
+            query.value = nanosecondsPerSecond;
+        } else {
+            const auto status = collect(dev, context);
+            if (status != SVGA3_VLKN_SUCCESS) return status;
+        }
         query.active = false;
         query.finished = true;
         return writeResult(dev, query);
@@ -191,7 +263,7 @@ Svga3VlknStatus svga3_dx_query_command(::Svga3VlknDevice *dev, DxContext &contex
         context.predicateValue = fields[1] != 0;
         return SVGA3_VLKN_SUCCESS;
     case SVGA_3D_CMD_DX_DESTROY_QUERY:
-        if (query.active) {
+        if (drawsContribute(query)) {
             const auto status = collect(dev, context);
             if (status != SVGA3_VLKN_SUCCESS) return status;
         }

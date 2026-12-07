@@ -167,6 +167,7 @@ public:
     VkQueue queue() const { return m_queue; }
     bool enableSubmissionFenceWait(uint32_t spinMicroseconds);
     uint32_t queueFamilyIndex() const { return m_queueFamilyIndex; }
+    uint32_t timestampValidBits() const { return m_timestampValidBits; }
     const VkPhysicalDeviceProperties& properties() const { return m_props; }
     /* Largest point the device rasterizes; 1 without the largePoints feature. */
     float maxPointSize() const {
@@ -258,6 +259,7 @@ private:
     VkDevice m_device;
     VkQueue m_queue;
     uint32_t m_queueFamilyIndex;
+    uint32_t m_timestampValidBits = 0;
 
     VkPhysicalDeviceProperties m_props;
     VkPhysicalDeviceFeatures m_features;
