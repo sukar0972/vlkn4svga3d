@@ -52,7 +52,7 @@ bool appendSignature(std::vector<uint32_t> &container, size_t index, uint32_t ta
 }
 
 Svga3VlknStatus compileDxShader(const uint32_t *words, size_t count, uint32_t type, DxShaderCode &out,
-                                 const DxStreamOutput *streamOutput)
+                                 const DxStreamOutput *streamOutput, uint32_t alphaAsRed)
 {
     if (!words || count < 2 || count > maxShaderWords || words[1] < 2 || words[1] > count)
         return SVGA3_VLKN_ERROR_SHADER_TRANSLATION;
@@ -100,6 +100,7 @@ Svga3VlknStatus compileDxShader(const uint32_t *words, size_t count, uint32_t ty
         dxvk::DxbcModuleInfo info{};
         // Share an iteration limit across nested loops in each invocation.
         info.options.loopBudget = 4096;
+        info.options.alphaAsRed = alphaAsRed;
         dxvk::DxbcXfbInfo feedback{};
         if (streamOutput) {
             const auto outputs = module.osgn();

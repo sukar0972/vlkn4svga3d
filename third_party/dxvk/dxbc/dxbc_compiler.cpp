@@ -7181,6 +7181,13 @@ namespace dxvk {
 
     this->emitOutputSetup();
 
+    // SVGA A8 attachments store alpha in a native Vulkan R8 image.
+    for (uint32_t targets = m_moduleInfo.options.alphaAsRed & m_outputMask; targets; targets &= targets - 1) {
+      const auto output = m_oRegs.at(bit::tzcnt(targets));
+      const auto alpha = emitRegisterExtract(emitValueLoad(output), DxbcRegMask::select(3));
+      emitValueStore(output, alpha, DxbcRegMask::select(0));
+    }
+
     if (m_moduleInfo.options.useDepthClipWorkaround)
       this->emitOutputDepthClamp();
     

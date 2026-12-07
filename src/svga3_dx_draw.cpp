@@ -220,7 +220,7 @@ struct ColorAttachments {
     std::array<VkImageView, 8> views{};
     std::array<VkFormat, 8> formats{};
     VkExtent2D extent{};
-    uint32_t count = 0, mask = 0, unsignedMask = 0;
+    uint32_t count = 0, mask = 0, unsignedMask = 0, alphaMask = 0;
 };
 
 Svga3VlknStatus colorInput(::Svga3VlknDevice *dev, const DxContext &context, ColorAttachments &colors)
@@ -248,6 +248,8 @@ Svga3VlknStatus colorInput(::Svga3VlknDevice *dev, const DxContext &context, Col
         colors.count = i + 1;
         colors.mask |= 1u << i;
         if (surface->svgaFormat() == SVGA3D_R10G10B10A2_UINT) colors.unsignedMask |= 1u << i;
+        if (surface->svgaFormat() == SVGA3D_ALPHA8 || surface->svgaFormat() == SVGA3D_A8_UNORM)
+            colors.alphaMask |= 1u << i;
     }
     return SVGA3_VLKN_SUCCESS;
 }
@@ -323,6 +325,16 @@ Svga3VlknStatus outputState(const VlknBackend &backend, const DxContext &context
         output.alphaToCoverage = blend->second.alphaToCoverage;
     }
     return SVGA3_VLKN_SUCCESS;
+}
+
+VkBlendFactor alphaBlendFactorForRed(VkBlendFactor factor)
+{
+    switch (factor) {
+    case VK_BLEND_FACTOR_DST_ALPHA: return VK_BLEND_FACTOR_DST_COLOR;
+    case VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA: return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+    case VK_BLEND_FACTOR_SRC_ALPHA_SATURATE: return VK_BLEND_FACTOR_ONE;
+    default: return factor;
+    }
 }
 
 struct DescriptorState {
@@ -613,7 +625,7 @@ std::vector<uint64_t> pipelineKey(const DxContext &context, bool ps, bool gs,
         context.shaders.at(context.activeShaders[0]).generation,
         ps ? context.shaders.at(context.activeShaders[1]).generation : 0,
         gs ? context.shaders.at(context.activeShaders[2]).generation : 0,
-        colors.mask, colors.count, depth.surface ? uint32_t(depth.surface->vkFormat()) : 0,
+        colors.mask, colors.count, colors.alphaMask, depth.surface ? uint32_t(depth.surface->vkFormat()) : 0,
         topology, restart, output.samples, output.alphaToCoverage, raster.rasterizerDiscardEnable,
         raster.depthClampEnable, raster.polygonMode, raster.cullMode, raster.frontFace,
         raster.depthBiasEnable, lineWidth, output.provokingVertexLast,
@@ -918,6 +930,12 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
             blend.blendEnable = VK_FALSE;
         }
         if (colors.unsignedMask & (1u << i)) blend.blendEnable = VK_FALSE;
+        if (colors.alphaMask & (1u << i)) {
+            blend.colorWriteMask = (blend.colorWriteMask & VK_COLOR_COMPONENT_A_BIT) ? VK_COLOR_COMPONENT_R_BIT : 0;
+            blend.srcColorBlendFactor = alphaBlendFactorForRed(blend.srcAlphaBlendFactor);
+            blend.dstColorBlendFactor = alphaBlendFactorForRed(blend.dstAlphaBlendFactor);
+            blend.colorBlendOp = blend.alphaBlendOp;
+        }
         if (i && !backend.features().independentBlend && memcmp(&blend, &output.blends[0], sizeof(blend)))
             return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
         auto *target = colors.surfaces[i];
@@ -974,7 +992,15 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     if (objects.ownsPipeline) {
         const auto &vertex = feedback && !gs ? captureShader : *vs;
         const auto *geometry = feedback && gs ? &captureShader : gs;
-        status = createPipeline(objects, vertex, ps, geometry, colors, topology, restart, input, depth, output);
+        DxShaderCode alphaShader;
+        const auto *pixel = ps;
+        if (ps && (colors.alphaMask & ps->outputMask)) {
+            const auto &source = context.shaders.at(context.activeShaders[1]).words;
+            status = compileDxShader(source.data(), source.size(), 2, alphaShader, nullptr, colors.alphaMask);
+            if (status != SVGA3_VLKN_SUCCESS) return status;
+            pixel = &alphaShader;
+        }
+        status = createPipeline(objects, vertex, pixel, geometry, colors, topology, restart, input, depth, output);
         if (status != SVGA3_VLKN_SUCCESS) return status;
     }
     status = createFramebuffer(objects, colors, depth);

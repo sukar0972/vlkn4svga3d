@@ -17,6 +17,7 @@ namespace dxvk {
 
   struct DxbcOptions {
     uint32_t loopBudget = 0;
+    uint32_t alphaAsRed = 0;
 
     // Clamp oDepth in fragment shaders if the depth
     // clip device feature is not supported
