@@ -575,8 +575,8 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     if (status != SVGA3_VLKN_SUCCESS) return status;
 
     dev->contextMgr->endAllRenderPasses();
-    VkQueryPool queryPool = VK_NULL_HANDLE;
-    status = svga3_dx_prepare_query_draw(dev, context, queryPool);
+    std::array<VkQueryPool, 2> queryPools{};
+    status = svga3_dx_prepare_query_draw(dev, context, queryPools);
     if (status != SVGA3_VLKN_SUCCESS) return status;
     status = backend.prepareDxDraw();
     if (status != SVGA3_VLKN_SUCCESS) return status;
@@ -603,13 +603,15 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
             0, nullptr, uint32_t(descriptors.barriers.size()), descriptors.barriers.data(), 0, nullptr);
         for (auto *buffer : descriptors.bufferSurfaces) buffer->markBoundForDraw(backend.recordingSerial());
     }
-    if (queryPool) vk.vkCmdResetQueryPool(cb, queryPool, context.querySlots, 1);
+    for (auto pool : queryPools) {
+        if (pool) vk.vkCmdResetQueryPool(cb, pool, context.querySlots, 1);
+    }
     begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     begin.renderArea = {{0, 0}, extent};
     backend.cmdBeginRenderPass(cb, &begin, VK_SUBPASS_CONTENTS_INLINE);
-    if (queryPool) {
-        const auto flags = backend.features().occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0;
-        vk.vkCmdBeginQuery(cb, queryPool, context.querySlots, flags);
+    for (size_t i = 0; i < queryPools.size(); ++i) {
+        const auto flags = i == 0 && backend.features().occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0;
+        if (queryPools[i]) vk.vkCmdBeginQuery(cb, queryPools[i], context.querySlots, flags);
     }
     backend.bindGraphicsPipeline(cb, pipeline);
     GraphicsDrawState state{};
@@ -643,10 +645,10 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     } else {
         vk.vkCmdDraw(cb, draw.count, draw.instances, draw.first, draw.firstInstance);
     }
-    if (queryPool) {
-        vk.vkCmdEndQuery(cb, queryPool, context.querySlots);
-        ++context.querySlots;
+    for (auto pool : queryPools) {
+        if (pool) vk.vkCmdEndQuery(cb, pool, context.querySlots);
     }
+    if (queryPools[0] || queryPools[1]) ++context.querySlots;
     backend.cmdEndRenderPass(cb);
     return SVGA3_VLKN_SUCCESS;
 }

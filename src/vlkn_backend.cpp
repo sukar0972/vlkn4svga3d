@@ -544,6 +544,7 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
     enabledFeatures.largePoints = m_features.largePoints;
     enabledFeatures.independentBlend = m_features.independentBlend;
     enabledFeatures.occlusionQueryPrecise = m_features.occlusionQueryPrecise;
+    enabledFeatures.pipelineStatisticsQuery = m_features.pipelineStatisticsQuery;
 
     VkDeviceCreateInfo deviceCreateInfo = {};
     deviceCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;

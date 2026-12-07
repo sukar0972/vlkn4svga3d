@@ -152,11 +152,13 @@ struct DxQuery {
     uint32_t mobid = SVGA3D_INVALID_ID, offset = 0;
     uint64_t value = 0;
     bool active = false, finished = false;
+    std::array<uint64_t, 11> pipelineCounts{};
 };
 
 struct DxContext {
     std::unordered_map<uint32_t, DxQuery> queries;
-    VkQueryPool occlusionPool = VK_NULL_HANDLE, timestampPool = VK_NULL_HANDLE;
+    std::array<VkQueryPool, 2> drawQueryPools{};
+    VkQueryPool timestampPool = VK_NULL_HANDLE;
     uint64_t lastTimestamp = 0, timestampEpoch = 0;
     uint32_t querySlots = 0, queryMob = SVGA3D_INVALID_ID;
     uint32_t predicate = SVGA3D_INVALID_ID;
@@ -214,7 +216,7 @@ Svga3VlknStatus svga3_dx_render_state(DxContext &context, uint32_t cmd,
                                      const uint8_t *payload, size_t size);
 Svga3VlknStatus svga3_dx_query_command(::Svga3VlknDevice *dev, DxContext &context,
                                       uint32_t cmd, const uint8_t *payload, size_t size);
-Svga3VlknStatus svga3_dx_prepare_query_draw(::Svga3VlknDevice *dev, DxContext &context, VkQueryPool &pool);
+Svga3VlknStatus svga3_dx_prepare_query_draw(::Svga3VlknDevice *dev, DxContext &context, std::array<VkQueryPool, 2> &pools);
 bool svga3_dx_should_render(const DxContext &context);
 void svga3_dx_release_queries(::Svga3VlknDevice *dev, DxContext &context);
 Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,

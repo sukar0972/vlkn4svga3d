@@ -386,6 +386,26 @@ int main() {
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF0000FFu);
 
+    if (d->backend->features().pipelineStatisticsQuery) {
+        const uint32_t statisticsQueries[] = {
+            1165, 12, 1, 0, 0, 1165, 12, 6, 3, 0,
+            1168, 8, 1, 2048, 1168, 8, 6, 2112,
+            1169, 4, 6, 1152, 8, 3, 0,
+            1169, 4, 1, 1152, 8, 3, 0,
+            1170, 4, 6, 1152, 8, 3, 0, 1170, 4, 1,
+            1166, 4, 1, 1166, 4, 6,
+        };
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, statisticsQueries, sizeof(statisticsQueries), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        uint32_t state = 0;
+        uint64_t counts[11]{};
+        memcpy(&state, page(ppnOf(60)) + 2112, sizeof(state));
+        memcpy(counts, page(ppnOf(60)) + 2116, sizeof(counts));
+        CHECK(state == SVGA3D_QUERYSTATE_SUCCEEDED);
+        CHECK(counts[0] == 6 && counts[1] == 2 && counts[2] == 6 && counts[7] > 0);
+        CHECK(counts[3] == 0 && counts[4] == 0 && counts[8] == 0 && counts[9] == 0 && counts[10] == 0);
+    }
+
     if (d->backend->timestampValidBits()) {
         const uint32_t timestampQueries[] = {
             1165, 12, 3, 1, 0, 1165, 12, 4, 2, 0, 1165, 12, 5, 1, 0,
