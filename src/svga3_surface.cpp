@@ -1088,7 +1088,7 @@ VkImageView VlknSurface::getRenderTargetView(uint32_t mip, uint32_t face, bool s
     /* Validate against the surface: out-of-range levels/faces make
      * vkCreateImageView fail or misbehave, and each unique (mip,face)
      * caches a view — unbounded without this check. */
-    if (is1DImage() || mip >= m_mipLevels || face >= m_arrayLayers) {
+    if (is1DImage() || mip >= m_mipLevels || face >= (isVolumeImage() ? m_mips[mip].depth : m_arrayLayers)) {
         return VK_NULL_HANDLE;
     }
     /* Bound the view cache: each entry holds a driver-side VkImageView. */

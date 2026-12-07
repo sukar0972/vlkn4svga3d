@@ -245,6 +245,70 @@ static bool compatibleColorView(const VlknSurface &surface, SVGA3dSurfaceFormat 
            svga3_format_to_vk(format) == surface.vkFormat();
 }
 
+static Svga3VlknStatus clearVolumeSlice(::Svga3VlknDevice *dev, VlknSurface &surface,
+                                          const DxRenderTargetView &target, VkClearColorValue color)
+{
+    if (target.layerCount != 1) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+    const auto view = surface.getRenderTargetView(target.mip, target.firstLayer, target.srgb);
+    if (!view) return SVGA3_VLKN_ERROR_PIPELINE_CREATION;
+    auto &backend = *dev->backend;
+    dev->contextMgr->endAllRenderPasses();
+    const auto status = backend.prepareDxDraw();
+    if (status != SVGA3_VLKN_SUCCESS) return status;
+    const auto cb = backend.getActiveCommandBuffer();
+    if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    const auto &vk = backend.dispatch();
+    const auto device = backend.device();
+    constexpr auto layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    const VkAttachmentDescription attachment{
+        0, surface.viewFormat(target.srgb), VK_SAMPLE_COUNT_1_BIT,
+        VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE,
+        VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, layout, layout,
+    };
+    const VkAttachmentReference reference{0, layout};
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = 1;
+    subpass.pColorAttachments = &reference;
+    VkRenderPassCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    info.attachmentCount = info.subpassCount = 1;
+    info.pAttachments = &attachment;
+    info.pSubpasses = &subpass;
+    VkRenderPass pass = VK_NULL_HANDLE;
+    if (vk.vkCreateRenderPass(device, &info, nullptr, &pass) != VK_SUCCESS)
+        return SVGA3_VLKN_ERROR_PIPELINE_CREATION;
+
+    const auto *mip = surface.getMipInfo(target.mip);
+    VkFramebufferCreateInfo frame{};
+    frame.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+    frame.renderPass = pass;
+    frame.attachmentCount = frame.layers = 1;
+    frame.pAttachments = &view;
+    frame.width = mip->width;
+    frame.height = mip->height;
+    VkFramebuffer framebuffer = VK_NULL_HANDLE;
+    if (vk.vkCreateFramebuffer(device, &frame, nullptr, &framebuffer) != VK_SUCCESS) {
+        vk.vkDestroyRenderPass(device, pass, nullptr);
+        return SVGA3_VLKN_ERROR_PIPELINE_CREATION;
+    }
+
+    surface.transitionLayout(cb, layout);
+    VkClearValue value{};
+    value.color = color;
+    VkRenderPassBeginInfo begin{};
+    begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    begin.renderPass = pass;
+    begin.framebuffer = framebuffer;
+    begin.renderArea = {{0, 0}, {mip->width, mip->height}};
+    begin.clearValueCount = 1;
+    begin.pClearValues = &value;
+    backend.retireDrawPipeline(VK_NULL_HANDLE, VK_NULL_HANDLE, pass, framebuffer, VK_NULL_HANDLE);
+    backend.cmdBeginRenderPass(cb, &begin, VK_SUBPASS_CONTENTS_INLINE);
+    backend.cmdEndRenderPass(cb);
+    return SVGA3_VLKN_SUCCESS;
+}
+
 static Svga3VlknStatus renderTargetCommand(::Svga3VlknDevice *dev, DxContext &context,
                                            uint32_t cmd, const uint8_t *data, size_t size)
 {
@@ -259,16 +323,17 @@ static Svga3VlknStatus renderTargetCommand(::Svga3VlknDevice *dev, DxContext &co
         } define;
         if (size != sizeof(define)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
         memcpy(&define, data, size);
-        constexpr uint32_t texture1D = 2, texture2D = 3, textureCube = 5;
-        if (define.dimension != texture1D && define.dimension != texture2D &&
-            define.dimension != textureCube)
+        constexpr uint32_t texture1D = 2, texture3D = 4, textureCube = 5;
+        if (define.dimension < texture1D || define.dimension > textureCube)
             return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
         const auto *surface = dev->surfaceMgr->getSurface(define.sid);
         if (!surface) return SVGA3_VLKN_ERROR_NOT_FOUND;
-        if (define.id == SVGA3D_INVALID_ID || !surface->image() || surface->isVolumeImage() ||
+        const auto *mip = surface->getMipInfo(define.mip);
+        const bool volume = surface->isVolumeImage();
+        if (define.id == SVGA3D_INVALID_ID || !surface->image() || !mip || volume != (define.dimension == texture3D) ||
             surface->isDepthStencil() || svga3_format_is_compressed(surface->svgaFormat()) ||
-            !compatibleColorView(*surface, static_cast<SVGA3dSurfaceFormat>(define.format)) || define.mip >= surface->mipLevels() ||
-            !define.layerCount || uint64_t(define.firstLayer) + define.layerCount > surface->arrayLayers())
+            !compatibleColorView(*surface, static_cast<SVGA3dSurfaceFormat>(define.format)) || !define.layerCount ||
+            uint64_t(define.firstLayer) + define.layerCount > (volume ? mip->depth : surface->arrayLayers()))
             return SVGA3_VLKN_ERROR_INVALID_PARAM;
         if (context.renderTargetViews.count(id)) return SVGA3_VLKN_ERROR_ALREADY_EXISTS;
         if (context.renderTargetViews.size() >= DxContext::maxRenderTargetViews)
@@ -318,7 +383,7 @@ static Svga3VlknStatus renderTargetCommand(::Svga3VlknDevice *dev, DxContext &co
             return SVGA3_VLKN_ERROR_NOT_FOUND;
         const auto &target = view->second;
         auto *surface = dev->surfaceMgr->getSurface(target.sid);
-        if (!surface || surface->isVolumeImage()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        if (!surface) return SVGA3_VLKN_ERROR_NOT_FOUND;
         memcpy(&color, data + sizeof(id), sizeof(color));
         for (float value : color.float32) {
             if (!std::isfinite(value)) return SVGA3_VLKN_ERROR_INVALID_PARAM;
@@ -331,6 +396,7 @@ static Svga3VlknStatus renderTargetCommand(::Svga3VlknDevice *dev, DxContext &co
             }
         }
 
+        if (surface->isVolumeImage()) return clearVolumeSlice(dev, *surface, target, color);
         if (target.srgb && surface->vkFormat() != surface->viewFormat(true)) {
             for (size_t i = 0; i < 3; ++i) {
                 const float linear = std::clamp(color.float32[i], 0.0f, 1.0f);

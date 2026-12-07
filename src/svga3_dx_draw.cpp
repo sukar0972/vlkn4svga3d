@@ -238,7 +238,7 @@ Svga3VlknStatus colorInput(::Svga3VlknDevice *dev, const DxContext &context, Col
         if (view == context.renderTargetViews.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
         const auto &target = view->second;
         auto *surface = dev->surfaceMgr->getSurface(target.sid);
-        if (!surface || !surface->image() || surface->isVolumeImage()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        if (!surface || !surface->image()) return SVGA3_VLKN_ERROR_NOT_FOUND;
         const auto *mip = surface->getMipInfo(target.mip);
         if (!(surface->flags() & SVGA3D_SURFACE_HINT_RENDERTARGET) || !mip || target.layerCount != 1 ||
             i >= dev->backend->properties().limits.maxColorAttachments ||

@@ -512,7 +512,7 @@ int main() {
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF0000FFu);
     CHECK(packet(d, 1098, Svga3GbSid{30}) == SVGA3_VLKN_SUCCESS);
-    const Svga3GbDefineSurface volumeTexture{35, 0, SVGA3D_A8R8G8B8, 1, 0, 0, {2, 2, 2}};
+    const Svga3GbDefineSurface volumeTexture{35, SVGA3D_SURFACE_HINT_RENDERTARGET, SVGA3D_A8R8G8B8, 1, 0, 0, {2, 2, 2}};
     CHECK(packet(d, 1097, volumeTexture) == SVGA3_VLKN_SUCCESS);
     const uint32_t volumeShader[] = {
         0x40, 47, 0x03000065, 0x001020f2, 0,
@@ -541,6 +541,34 @@ int main() {
           SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF0000FFu);
+    const uint32_t clearSlice[] = {
+        1187, 28, 7, 35, SVGA3D_A8R8G8B8, 4, 0, 0, 1,
+        1176, 20, 7, 0, 0, 0, 0x3f800000,
+        1188, 4, 7,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, clearSlice, sizeof(clearSlice), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    const SVGA3dBox firstSlice{0, 0, 0, 2, 2, 1}, secondSlice{0, 0, 1, 2, 2, 1};
+    std::array<uint32_t, 4> slicePixels{};
+    CHECK(svga3_vlkn_surface_dma_download(d, 35, 0, &firstSlice, slicePixels.data(), 8) == SVGA3_VLKN_SUCCESS);
+    CHECK(slicePixels[3] == 0xFF000000u);
+    CHECK(svga3_vlkn_surface_dma_download(d, 35, 0, &secondSlice, slicePixels.data(), 8) == SVGA3_VLKN_SUCCESS);
+    CHECK(slicePixels[3] == 0xFF0000FFu);
+    const uint32_t drawSlice[] = {
+        1187, 28, 7, 35, SVGA3D_A8R8G8B8, 4, 0, 1, 1,
+        1161, 8, SVGA3D_INVALID_ID, 7, 1150, 8, 2, 2,
+        1174, 28, 0, 0, 0, 0x40000000, 0x40000000, 0, 0x3f800000,
+        1175, 20, 0, 0, 0, 2, 2,
+        1152, 8, 3, 0,
+        1174, 28, 0, 0, 0, 0x41800000, 0x41800000, 0, 0x3f800000,
+        1175, 20, 0, 8, 0, 16, 16,
+        1161, 8, SVGA3D_INVALID_ID, 5, 1188, 4, 7,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, drawSlice, sizeof(drawSlice), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 35, 0, &secondSlice, slicePixels.data(), 8) == SVGA3_VLKN_SUCCESS);
+    CHECK(slicePixels[3] == 0xFF00FF00u);
+
     CHECK(packet(d, 1098, Svga3GbSid{35}) == SVGA3_VLKN_SUCCESS);
 
     const Svga3GbDefineSurface lineTexture{36, SVGA3D_SURFACE_1D, SVGA3D_A8R8G8B8, 1, 0, 0, {2, 1, 1}};
