@@ -1,5 +1,6 @@
 #include "svga3_dx_shader.h"
 #include "../third_party/dxvk/dxbc/dxbc_module.h"
+#include "../third_party/dxvk/dxbc/dxbc_util.h"
 
 #include <array>
 #include <new>
@@ -104,7 +105,9 @@ Svga3VlknStatus compileDxShader(const uint32_t *words, size_t count, uint32_t ty
         result.spirv.assign(compiled->spirv.data(), compiled->spirv.data() + compiled->spirv.dwords());
         result.uniforms = compiled->uniforms;
         for (const auto &binding : compiled->bindings) {
-            result.bindings.push_back({binding.descriptorType, binding.resourceBinding, binding.viewType,
+            const uint32_t stageOffset = dxvk::computeStageBindingOffset(module.programInfo()->type());
+            result.bindings.push_back({binding.descriptorType, binding.resourceBinding,
+                                       binding.resourceBinding - stageOffset, binding.viewType,
                                        binding.access, binding.uboSet != 0});
         }
         out = std::move(result);

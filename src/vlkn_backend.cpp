@@ -282,10 +282,12 @@ Svga3VlknStatus VlknBackend::prepareDxDraw()
 }
 
 void VlknBackend::retireDrawPipeline(VkPipeline pipeline, VkPipelineLayout layout,
-                                     VkRenderPass renderPass, VkFramebuffer framebuffer)
+                                     VkRenderPass renderPass, VkFramebuffer framebuffer, VkDescriptorSet set)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_retiredObjects.push_back({framebuffer, {}, m_recordingSerial, pipeline, layout, renderPass});
+    std::vector<VkDescriptorSet> sets;
+    if (set) sets.push_back(set);
+    m_retiredObjects.push_back({framebuffer, std::move(sets), m_recordingSerial, pipeline, layout, renderPass});
     ++m_recordedDxDraws;
 }
 

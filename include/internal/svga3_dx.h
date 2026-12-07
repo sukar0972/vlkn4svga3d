@@ -14,6 +14,7 @@
 #define SVGA_3D_CMD_DX_DEFINE_CONTEXT 1143
 #define SVGA_3D_CMD_DX_DESTROY_CONTEXT 1144
 #define SVGA_3D_CMD_DX_BIND_CONTEXT 1145
+#define SVGA_3D_CMD_DX_SET_CONSTANT_BUFFER 1148
 #define SVGA_3D_CMD_DX_SET_SHADER_RESOURCES 1149
 #define SVGA_3D_CMD_DX_SET_SHADER 1150
 #define SVGA_3D_CMD_DX_DRAW 1152
@@ -98,6 +99,11 @@ struct DxVertexBuffer {
     uint32_t stride = 0, offset = 0;
 };
 
+struct DxConstantBuffer {
+    uint32_t sid = SVGA3D_INVALID_ID;
+    uint32_t offset = 0, size = 0;
+};
+
 struct DxIndexBuffer {
     uint32_t sid = SVGA3D_INVALID_ID;
     uint32_t format = 0, offset = 0;
@@ -153,6 +159,7 @@ struct DxContext {
 
     std::unordered_map<uint32_t, DxShaderResourceView> shaderResourceViews;
     std::array<std::array<uint32_t, 128>, 6> shaderResources;
+    std::array<std::array<DxConstantBuffer, 16>, 6> constantBuffers{};
 
     DxContext()
     {

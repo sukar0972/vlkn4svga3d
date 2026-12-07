@@ -9,7 +9,7 @@ namespace svga3_vlkn {
 
 struct DxShaderBinding {
     VkDescriptorType type;
-    uint32_t slot;
+    uint32_t binding, guestSlot;
     VkImageViewType viewType;
     VkAccessFlags access;
     bool uniformSet;

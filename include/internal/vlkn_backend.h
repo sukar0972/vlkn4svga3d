@@ -128,7 +128,7 @@ public:
     void retireFramebuffer(VkFramebuffer framebuffer);
     Svga3VlknStatus prepareDxDraw();
     void retireDrawPipeline(VkPipeline pipeline, VkPipelineLayout layout,
-                            VkRenderPass renderPass, VkFramebuffer framebuffer);
+                            VkRenderPass renderPass, VkFramebuffer framebuffer, VkDescriptorSet set);
     void retireDescriptorSets(std::vector<VkDescriptorSet> sets);
     /* Serial of the command buffer the next recorded command will join. */
     uint64_t nextCommandSerial() const { return m_cmdBufferRecording ? m_recordingSerial : m_recordingSerial + 1; }

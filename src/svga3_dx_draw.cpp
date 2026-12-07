@@ -15,6 +15,8 @@ struct DrawObjects {
     VkRenderPass renderPass{};
     VkFramebuffer framebuffer{};
     VkPipeline pipeline{};
+    VkDescriptorSetLayout descriptorLayout{};
+    VkDescriptorSet descriptors{};
 
     ~DrawObjects()
     {
@@ -26,6 +28,8 @@ struct DrawObjects {
         if (layout) vk.vkDestroyPipelineLayout(device, layout, nullptr);
         if (fragment) vk.vkDestroyShaderModule(device, fragment, nullptr);
         if (vertex) vk.vkDestroyShaderModule(device, vertex, nullptr);
+        if (descriptors) vk.vkFreeDescriptorSets(device, backend.descriptorPool(), 1, &descriptors);
+        if (descriptorLayout) vk.vkDestroyDescriptorSetLayout(device, descriptorLayout, nullptr);
     }
 };
 
@@ -198,6 +202,80 @@ Svga3VlknStatus outputState(const VlknBackend &backend, const DxContext &context
     return SVGA3_VLKN_SUCCESS;
 }
 
+struct DescriptorState {
+    std::vector<VkDescriptorSetLayoutBinding> layout;
+    std::vector<VkDescriptorBufferInfo> buffers;
+    std::vector<VkBufferMemoryBarrier> barriers;
+    std::vector<VlknSurface *> surfaces;
+};
+
+Svga3VlknStatus appendConstants(::Svga3VlknDevice *dev, const DxContext &context, const DxShaderCode &shader,
+                                size_t stage, DescriptorState &descriptors)
+{
+    const auto &limits = dev->backend->properties().limits;
+    if (shader.bindings.size() > limits.maxPerStageDescriptorUniformBuffers ||
+        !shader.uniforms.empty()) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+    for (const auto &binding : shader.bindings) {
+        if (binding.type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+            binding.guestSlot >= context.constantBuffers[stage].size())
+            return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+        const auto &constant = context.constantBuffers[stage][binding.guestSlot];
+        auto *surface = dev->surfaceMgr->getSurface(constant.sid);
+        if (!surface || !surface->buffer() || surface->svgaFormat() != SVGA3D_BUFFER)
+            return SVGA3_VLKN_ERROR_NOT_FOUND;
+        if (!constant.size || constant.size > limits.maxUniformBufferRange ||
+            constant.offset % std::max<VkDeviceSize>(limits.minUniformBufferOffsetAlignment, 1) ||
+            uint64_t(constant.offset) + constant.size > surface->width())
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+
+        descriptors.layout.push_back({binding.binding, binding.type, 1, shader.stage, nullptr});
+        descriptors.buffers.push_back({surface->buffer(), constant.offset, constant.size});
+        descriptors.surfaces.push_back(surface);
+        VkBufferMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_UNIFORM_READ_BIT;
+        barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.buffer = surface->buffer();
+        barrier.offset = constant.offset;
+        barrier.size = constant.size;
+        descriptors.barriers.push_back(barrier);
+    }
+    return SVGA3_VLKN_SUCCESS;
+}
+
+Svga3VlknStatus createDescriptors(DrawObjects &objects, const DescriptorState &descriptors)
+{
+    if (descriptors.layout.empty()) return SVGA3_VLKN_SUCCESS;
+    const auto &vk = objects.backend.dispatch();
+    const auto device = objects.backend.device();
+    VkDescriptorSetLayoutCreateInfo layout{};
+    layout.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    layout.bindingCount = uint32_t(descriptors.layout.size());
+    layout.pBindings = descriptors.layout.data();
+    if (vk.vkCreateDescriptorSetLayout(device, &layout, nullptr, &objects.descriptorLayout) != VK_SUCCESS)
+        return SVGA3_VLKN_ERROR_PIPELINE_CREATION;
+    VkDescriptorSetAllocateInfo allocate{};
+    allocate.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    allocate.descriptorPool = objects.backend.descriptorPool();
+    allocate.descriptorSetCount = 1;
+    allocate.pSetLayouts = &objects.descriptorLayout;
+    if (vk.vkAllocateDescriptorSets(device, &allocate, &objects.descriptors) != VK_SUCCESS)
+        return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+    std::vector<VkWriteDescriptorSet> writes(descriptors.layout.size());
+    for (size_t i = 0; i < writes.size(); ++i) {
+        auto &write = writes[i];
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = objects.descriptors;
+        write.dstBinding = descriptors.layout[i].binding;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        write.pBufferInfo = &descriptors.buffers[i];
+    }
+    vk.vkUpdateDescriptorSets(device, uint32_t(writes.size()), writes.data(), 0, nullptr);
+    return SVGA3_VLKN_SUCCESS;
+}
+
 Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, const DxShaderCode &ps,
                                VkFormat format, VkImageView imageView, VkExtent2D extent,
                                VkPrimitiveTopology topology, const InputState &input,
@@ -220,6 +298,8 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
     layout.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     layout.pushConstantRangeCount = push.size ? 1 : 0;
     layout.pPushConstantRanges = &push;
+    layout.setLayoutCount = objects.descriptorLayout ? 1 : 0;
+    layout.pSetLayouts = &objects.descriptorLayout;
     if (vk.vkCreatePipelineLayout(device, &layout, nullptr, &objects.layout) != VK_SUCCESS)
         return SVGA3_VLKN_ERROR_PIPELINE_CREATION;
 
@@ -336,7 +416,7 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
     const auto *ps = activeShader(context, 1);
     const auto color = context.renderTargetViews.find(context.renderTargets[0]);
     if (!vs || !ps || color == context.renderTargetViews.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
-    if (!vs->bindings.empty() || !ps->bindings.empty() || ps->inputMask || ps->outputMask != 1 ||
+    if (ps->inputMask || ps->outputMask != 1 ||
         color->second.layerCount != 1 || context.viewportCount != 1 || context.scissorCount > 1 ||
         std::any_of(context.renderTargets.begin() + 1, context.renderTargets.end(),
                     [](uint32_t id) { return id != SVGA3D_INVALID_ID; }))
@@ -404,7 +484,14 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
 
     const VkImageView view = surface->getRenderTargetView(color->second.mip, color->second.firstLayer);
     if (!view) return SVGA3_VLKN_ERROR_PIPELINE_CREATION;
+    DescriptorState descriptors;
+    status = appendConstants(dev, context, *vs, 0, descriptors);
+    if (status != SVGA3_VLKN_SUCCESS) return status;
+    status = appendConstants(dev, context, *ps, 1, descriptors);
+    if (status != SVGA3_VLKN_SUCCESS) return status;
     DrawObjects objects{backend};
+    status = createDescriptors(objects, descriptors);
+    if (status != SVGA3_VLKN_SUCCESS) return status;
     status = createPipeline(objects, *vs, *ps, surface->vkFormat(), view, extent, topology, input, depth, output);
     if (status != SVGA3_VLKN_SUCCESS) return status;
 
@@ -414,7 +501,9 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
     const VkCommandBuffer cb = backend.getActiveCommandBuffer();
     if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
     // Register ownership before recording commands that reference the handles.
-    backend.retireDrawPipeline(objects.pipeline, objects.layout, objects.renderPass, objects.framebuffer);
+    backend.retireDrawPipeline(objects.pipeline, objects.layout, objects.renderPass,
+                               objects.framebuffer, objects.descriptors);
+    const VkDescriptorSet set = std::exchange(objects.descriptors, VK_NULL_HANDLE);
     const VkPipeline pipeline = std::exchange(objects.pipeline, VK_NULL_HANDLE);
     const VkPipelineLayout layout = std::exchange(objects.layout, VK_NULL_HANDLE);
     VkRenderPassBeginInfo begin{};
@@ -422,6 +511,13 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
     begin.framebuffer = std::exchange(objects.framebuffer, VK_NULL_HANDLE);
     surface->transitionLayout(cb, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     if (depth.surface) depth.surface->transitionLayout(cb, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    const auto &vk = backend.dispatch();
+    if (set) {
+        vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+            0, nullptr, uint32_t(descriptors.barriers.size()), descriptors.barriers.data(), 0, nullptr);
+        for (auto *buffer : descriptors.surfaces) buffer->markBoundForDraw(backend.recordingSerial());
+    }
     begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     begin.renderArea = {{0, 0}, extent};
     backend.cmdBeginRenderPass(cb, &begin, VK_SUBPASS_CONTENTS_INLINE);
@@ -437,7 +533,7 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
     state.stencil[1] = {depth.state.front.compareMask, depth.state.back.compareMask};
     state.stencil[2] = {depth.state.front.writeMask, depth.state.back.writeMask};
     backend.setGraphicsDrawState(cb, state);
-    const auto &vk = backend.dispatch();
+    if (set) vk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
     for (const auto &binding : input.bindings) {
         auto *buffer = input.surfaces[binding.binding];
         const VkBuffer handle = buffer->buffer();

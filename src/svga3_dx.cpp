@@ -456,6 +456,7 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
         }
     }
     uint32_t inputs = 0, outputs = 0;
+    std::array<uint32_t, 16> constants{};
     bool position = false;
     for (size_t i = 2; i < code[1];) {
         const uint32_t token = code[i];
@@ -464,7 +465,10 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
         if (!length || length > code[1] - i) return false;
 
         const uint32_t *ins = code + i;
-        if (op == 95 && type == 1 && length == 3 && ins[1] == 0x001010f2 && ins[2] < 32) {
+        if (op == 89 && length == 4 && ins[1] == 0x00208e46 &&
+            ins[2] < constants.size() && ins[3] && ins[3] <= 4096 && !constants[ins[2]]) {
+            constants[ins[2]] = ins[3];
+        } else if (op == 95 && type == 1 && length == 3 && ins[1] == 0x001010f2 && ins[2] < 32) {
             inputs |= 1u << ins[2];
         } else if (op == 103 && type == 1 && length == 4 && ins[1] == 0x001020f2 &&
                    ins[2] < 32 && ins[3] == 1) {
@@ -476,6 +480,8 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
                    ins[2] < 32 && (outputs & (1u << ins[2]))) {
             if (length == 5 && ins[3] == 0x00101e46) {
                 if (ins[4] >= 32 || !(inputs & (1u << ins[4]))) return false;
+            } else if (length == 6 && ins[3] == 0x00208e46) {
+                if (ins[4] >= constants.size() || ins[5] >= constants[ins[4]]) return false;
             } else if (length != 8 || ins[3] != 0x00004002) {
                 return false;
             }
@@ -668,6 +674,28 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
             setRasterAreas(payload, payloadSize, context.scissors, context.scissorCount, validScissor);
         if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
         return status;
+    }
+    if (cmd == SVGA_3D_CMD_DX_SET_CONSTANT_BUFFER) {
+        struct Binding { uint32_t slot, type; DxConstantBuffer buffer; } binding;
+        if (payloadSize != sizeof(binding)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        auto context = dev->dxContexts.find(dxContext);
+        if (context == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        memcpy(&binding, payload, payloadSize);
+        auto &stages = context->second.constantBuffers;
+        if (!binding.type || binding.type > stages.size() || binding.slot >= stages.front().size())
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        if (binding.buffer.sid != SVGA3D_INVALID_ID) {
+            auto *surface = dev->surfaceMgr->getSurface(binding.buffer.sid);
+            if (!surface || !surface->buffer() || surface->svgaFormat() != SVGA3D_BUFFER)
+                return SVGA3_VLKN_ERROR_NOT_FOUND;
+            if (!binding.buffer.size || binding.buffer.size > 65536 || binding.buffer.offset % 16 ||
+                binding.buffer.size % 16 ||
+                uint64_t(binding.buffer.offset) + binding.buffer.size > surface->width())
+                return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        }
+        stages[binding.type - 1][binding.slot] = binding.buffer;
+        *bytesRead = payloadSize;
+        return SVGA3_VLKN_SUCCESS;
     }
     if (cmd == SVGA_3D_CMD_DX_SET_BLEND_STATE || cmd == SVGA_3D_CMD_DX_DEFINE_BLEND_STATE ||
         cmd == SVGA_3D_CMD_DX_DESTROY_BLEND_STATE || cmd == SVGA_3D_CMD_DX_SET_RASTERIZER_STATE ||

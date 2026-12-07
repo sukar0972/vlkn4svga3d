@@ -235,6 +235,34 @@ int main() {
     CHECK(host1[8 * 16 + 8] == 0xFFFFFF00u);
     CHECK(host1[8 * 16 + 7] == 0xFFFF0000u);
 
+    const uint32_t psConstant[] = {
+        0x40, 16, 0x03000065, 0x001020f2, 0,
+        0x04000059, 0x00208e46, 0, 1,
+        0x06000036, 0x001020f2, 0, 0x00208e46, 0, 0,
+        0x0100003e,
+        0x08a92d12, 0, 1, 0, 0, 0, 15, 3, 0,
+    };
+    const float cyan[] = {0, 1, 1, 1};
+    memcpy(page(ppnOf(60)) + 512, psConstant, sizeof(psConstant));
+    memcpy(page(ppnOf(62)), cyan, sizeof(cyan));
+    const Svga3GbDefineSurface uniforms{23, 0, SVGA3D_BUFFER, 1, 0, 0, {sizeof(cyan), 1, 1}};
+    CHECK(packet(d, 1097, uniforms) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1135, Svga3GbDefineMob64{23, SVGA3D_MOBFMT_PT64_0, ppnOf(62), 4096}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1099, Svga3GbBindSurface{23, 23}) == SVGA3_VLKN_SUCCESS);
+    const uint32_t constantDraw[] = {
+        1201, 12, 3, 2, sizeof(psConstant),
+        1203, 16, 4, 3, 18, 512,
+        1150, 8, 3, 2,
+        1148, 20, 0, 2, 23, 0, sizeof(cyan),
+        1152, 8, 3, 0,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, constantDraw, sizeof(constantDraw), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0xFF00FFFFu);
+    CHECK(packet(d, 1098, Svga3GbSid{23}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1094, Svga3GbMobId{23}) == SVGA3_VLKN_SUCCESS);
+
     CHECK(packet(d, 1098, Svga3GbSid{19}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{18}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{19}) == SVGA3_VLKN_SUCCESS);
