@@ -161,6 +161,7 @@ typedef enum SVGA3dSurfaceFormat {
 
    SVGA3D_R32G32B32_FLOAT               = 50,
    SVGA3D_R16G16B16A16_SNORM            = 55,
+   SVGA3D_R32G8X24_TYPELESS            = 60,
    SVGA3D_D32_FLOAT_S8X24_UINT         = 61,
    SVGA3D_R32_FLOAT_X8X24              = 62,
    SVGA3D_R10G10B10A2_UINT             = 65,
@@ -181,8 +182,18 @@ typedef enum SVGA3dSurfaceFormat {
 
    SVGA3D_R8_SNORM                      = 95,
    SVGA3D_R9G9B9E5_SHAREDEXP            = 98,
-   SVGA3D_BC4_UNORM                    = 108,
-   SVGA3D_BC5_UNORM                    = 111,
+   SVGA3D_BC1_TYPELESS                = 101,
+   SVGA3D_BC1_UNORM_SRGB               = 102,
+   SVGA3D_BC2_TYPELESS                = 103,
+   SVGA3D_BC2_UNORM_SRGB               = 104,
+   SVGA3D_BC3_TYPELESS                = 105,
+   SVGA3D_BC3_UNORM_SRGB               = 106,
+   SVGA3D_BC4_TYPELESS                = 107,
+   SVGA3D_BC4_UNORM                   = 108, /* legacy ATI1 */
+   SVGA3D_BC4_SNORM                   = 109,
+   SVGA3D_BC5_TYPELESS                = 110,
+   SVGA3D_BC5_UNORM                   = 111, /* legacy ATI2 */
+   SVGA3D_BC5_SNORM                   = 112,
    SVGA3D_B8G8R8A8_TYPELESS            = 114,
    SVGA3D_B8G8R8A8_UNORM_SRGB          = 115,
    SVGA3D_B8G8R8X8_TYPELESS            = 116,
@@ -207,8 +218,15 @@ typedef enum SVGA3dSurfaceFormat {
    SVGA3D_R16_FLOAT                     = 133,
    SVGA3D_D16_UNORM                     = 134,
    SVGA3D_A8_UNORM                     = 135,
+   SVGA3D_BC1_UNORM                   = 136,
+   SVGA3D_BC2_UNORM                   = 137,
+   SVGA3D_BC3_UNORM                   = 138,
+   SVGA3D_B5G6R5_UNORM                = 139,
+   SVGA3D_B5G5R5A1_UNORM              = 140,
    SVGA3D_B8G8R8A8_UNORM               = 141,
    SVGA3D_B8G8R8X8_UNORM               = 142,
+   SVGA3D_DX_BC4_UNORM                = 143,
+   SVGA3D_DX_BC5_UNORM                = 144,
 
    SVGA3D_FORMAT_MAX
 } SVGA3dSurfaceFormat;

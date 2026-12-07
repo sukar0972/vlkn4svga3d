@@ -237,7 +237,9 @@ void svga3_dx_forget_surface(::Svga3VlknDevice *dev, uint32_t sid)
 static bool isSrgbView(const VlknSurface &surface, SVGA3dSurfaceFormat format)
 {
     const bool srgb = format == SVGA3D_R8G8B8A8_UNORM_SRGB ||
-                      format == SVGA3D_B8G8R8A8_UNORM_SRGB || format == SVGA3D_B8G8R8X8_UNORM_SRGB;
+                      format == SVGA3D_B8G8R8A8_UNORM_SRGB || format == SVGA3D_B8G8R8X8_UNORM_SRGB ||
+                      format == SVGA3D_BC1_UNORM_SRGB || format == SVGA3D_BC2_UNORM_SRGB ||
+                      format == SVGA3D_BC3_UNORM_SRGB;
     return srgb && svga3_format_to_vk(format) == surface.viewFormat(true);
 }
 

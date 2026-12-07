@@ -43,6 +43,8 @@ size_t svga3_format_bytes_per_pixel(SVGA3dSurfaceFormat format) {
             return 1;
 
         case SVGA3D_R5G6B5:
+        case SVGA3D_B5G6R5_UNORM:
+        case SVGA3D_B5G5R5A1_UNORM:
         case SVGA3D_X1R5G5B5:
         case SVGA3D_A1R5G5B5:
         case SVGA3D_A4R4G4B4:
@@ -120,14 +122,29 @@ size_t svga3_format_bytes_per_pixel(SVGA3dSurfaceFormat format) {
             return 16;
 
         case SVGA3D_DXT1:
+        case SVGA3D_BC1_TYPELESS:
+        case SVGA3D_BC1_UNORM:
+        case SVGA3D_BC1_UNORM_SRGB:
+        case SVGA3D_BC4_TYPELESS:
         case SVGA3D_BC4_UNORM:
+        case SVGA3D_DX_BC4_UNORM:
+        case SVGA3D_BC4_SNORM:
             return 8; /* 8 bytes per 4x4 block */
 
         case SVGA3D_DXT2:
         case SVGA3D_DXT3:
         case SVGA3D_DXT4:
         case SVGA3D_DXT5:
+        case SVGA3D_BC2_TYPELESS:
+        case SVGA3D_BC2_UNORM:
+        case SVGA3D_BC2_UNORM_SRGB:
+        case SVGA3D_BC3_TYPELESS:
+        case SVGA3D_BC3_UNORM:
+        case SVGA3D_BC3_UNORM_SRGB:
+        case SVGA3D_BC5_TYPELESS:
         case SVGA3D_BC5_UNORM:
+        case SVGA3D_DX_BC5_UNORM:
+        case SVGA3D_BC5_SNORM:
             return 16; /* 16 bytes per 4x4 block */
 
         default:
@@ -176,8 +193,23 @@ bool svga3_format_is_compressed(SVGA3dSurfaceFormat format) {
         case SVGA3D_DXT3:
         case SVGA3D_DXT4:
         case SVGA3D_DXT5:
+        case SVGA3D_BC1_TYPELESS:
+        case SVGA3D_BC1_UNORM:
+        case SVGA3D_BC1_UNORM_SRGB:
+        case SVGA3D_BC2_TYPELESS:
+        case SVGA3D_BC2_UNORM:
+        case SVGA3D_BC2_UNORM_SRGB:
+        case SVGA3D_BC3_TYPELESS:
+        case SVGA3D_BC3_UNORM:
+        case SVGA3D_BC3_UNORM_SRGB:
+        case SVGA3D_BC4_TYPELESS:
         case SVGA3D_BC4_UNORM:
+        case SVGA3D_DX_BC4_UNORM:
+        case SVGA3D_BC4_SNORM:
+        case SVGA3D_BC5_TYPELESS:
         case SVGA3D_BC5_UNORM:
+        case SVGA3D_DX_BC5_UNORM:
+        case SVGA3D_BC5_SNORM:
             return true;
         default:
             return false;

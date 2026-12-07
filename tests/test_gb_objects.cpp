@@ -537,6 +537,24 @@ int main() {
           &badOffset) == SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF0000FFu);
+    if (d->backend->features().textureCompressionBC) {
+        const Svga3GbDefineSurface compressed{38, 0, SVGA3D_BC1_TYPELESS, 1, 0, 0, {4, 4, 1}};
+        CHECK(packet(d, 1097, compressed) == SVGA3_VLKN_SUCCESS);
+        const std::array<uint32_t, 2> redBlock{0xf800, 0};
+        CHECK(svga3_vlkn_surface_dma_upload(d, 38, 0, nullptr, redBlock.data(), sizeof(redBlock)) ==
+              SVGA3_VLKN_SUCCESS);
+        const uint32_t sampleCompressed[] = {
+            1185, 32, 3, 38, SVGA3D_BC1_UNORM_SRGB, 3, 0, 0, 1, 1, 1149, 12, 0, 2, 3,
+            1199, 44, 2, 0, 0x00030303, 0, 0, 0, 0, 0, 0, 0, 0,
+            1151, 12, 0, 2, 2, 1152, 8, 3, 0, 1200, 4, 2, 1186, 4, 3,
+        };
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, sampleCompressed, sizeof(sampleCompressed), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+        CHECK(host1[8 * 16 + 8] == 0xFFFF0000u);
+        CHECK(packet(d, 1098, Svga3GbSid{38}) == SVGA3_VLKN_SUCCESS);
+    }
+
     if (d->backend->customBorderColors()) {
         uint32_t borderShader[std::size(psSample)];
         std::copy(std::begin(psSample), std::end(psSample), borderShader);

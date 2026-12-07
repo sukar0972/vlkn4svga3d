@@ -233,6 +233,7 @@ Svga3VlknStatus defineSurface(::Svga3VlknDevice *dev, uint32_t sid, uint32_t fla
     if (flags & SVGA3D_SURFACE_HINT_DEPTHSTENCIL) {
         if (format == SVGA3D_R16_TYPELESS) format = SVGA3D_D16_UNORM;
         if (format == SVGA3D_R32_TYPELESS) format = SVGA3D_D32_FLOAT;
+        if (format == SVGA3D_R32G8X24_TYPELESS) format = SVGA3D_D32_FLOAT_S8X24_UINT;
     }
     mips = std::max(mips, 1u);
     if (mips > SVGA3_MAX_MIP_LEVELS || !size.width || !size.height) return SVGA3_VLKN_ERROR_INVALID_PARAM;
