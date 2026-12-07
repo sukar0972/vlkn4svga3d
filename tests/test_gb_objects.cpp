@@ -819,12 +819,11 @@ int main() {
     CHECK(host1[8 * 16 + 8] == 0xFFFF00FFu);
 
     const uint32_t psFrontFace[] = {
-        0x40, 25, 0x04000863, 0x001010f2, 0, 9, 0x03000065, 0x001020f2, 0,
-        0x0f000037, 0x001020f2, 0, 0x0010100a, 0,
+        0x40, 25, 0x04000863, 0x001010f2, 2, 9, 0x03000065, 0x001020f2, 0,
+        0x0f000037, 0x001020f2, 0, 0x0010100a, 2,
         0x00004002, 0, 0x3f800000, 0, 0x3f800000, // green front face
         0x00004002, 0, 0, 0x3f800000, 0x3f800000, // blue back face
         0x0100003e,
-        0x08a92d12, 1, 1, 0, 0, 9, 1, 1, 0, 0, 0, 15, 3, 0,
     };
     memcpy(page(ppnOf(60)) + 2800, psFrontFace, sizeof(psFrontFace));
     const uint32_t faceShaderSetup[] = {

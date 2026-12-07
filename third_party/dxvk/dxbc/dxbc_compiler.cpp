@@ -745,8 +745,10 @@ namespace dxvk {
       bool skipSv = sv == DxbcSystemValue::ClipDistance
                  || sv == DxbcSystemValue::CullDistance;
       
-      if (!skipSv)
+      if (!skipSv) {
         m_vMappings.push_back({ regIdx, regMask, sv });
+        m_vArrayLength = std::max(m_vArrayLength, regIdx + 1);
+      }
     }
   }
   
