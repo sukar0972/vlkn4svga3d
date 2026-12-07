@@ -54,11 +54,11 @@ Svga3VlknStatus defineRasterizer(DxContext &context, const uint8_t *payload, siz
         return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
     memcpy(&wire, payload, size);
     if (wire.fill < 1 || wire.fill > 3 || wire.cull < 1 || wire.cull > 3 ||
-        wire.counterClockwise > 1 || wire.depthClip > 1 || wire.scissor > 1 ||
+        wire.counterClockwise > 1 || wire.provokingLast > 1 || wire.depthClip > 1 || wire.scissor > 1 ||
         !std::isfinite(wire.biasClamp) || !std::isfinite(wire.slopeBias) ||
         !std::isfinite(wire.lineWidth) || wire.lineWidth < 0)
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
-    if (wire.provokingLast || wire.forceSamples || wire.smoothLine || wire.lineStipple)
+    if (wire.forceSamples || wire.smoothLine || wire.lineStipple)
         return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
 
     DxRasterizerState raster;
@@ -74,6 +74,7 @@ Svga3VlknStatus defineRasterizer(DxContext &context, const uint8_t *payload, siz
     state.depthBiasSlopeFactor = wire.slopeBias;
     state.lineWidth = wire.lineWidth ? wire.lineWidth : 1.0f;
     raster.scissorEnabled = wire.scissor;
+    raster.provokingVertexLast = wire.provokingLast;
     return defineState(context.rasterizerStates, wire.id, raster);
 }
 

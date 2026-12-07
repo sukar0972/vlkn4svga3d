@@ -585,6 +585,8 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
     borderFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT;
     VkPhysicalDeviceTransformFeedbackFeaturesEXT feedbackFeatures{};
     feedbackFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT;
+    VkPhysicalDeviceProvokingVertexFeaturesEXT provokingFeatures{};
+    provokingFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT;
     const char *feedbackExtension = VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME;
     const char *borderExtension = VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME;
     bool syncFdFences = false;
@@ -612,6 +614,12 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
                         features.pNext = &borderFeatures;
                         getFeatures(m_physicalDevice, &features);
                         m_customBorderColors = borderFeatures.customBorderColors && borderFeatures.customBorderColorWithoutFormat;
+                    }
+                    if (getFeatures && strcmp(extension.extensionName, VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME) == 0) {
+                        VkPhysicalDeviceFeatures2 features{};
+                        features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+                        features.pNext = &provokingFeatures;
+                        getFeatures(m_physicalDevice, &features);
                     }
                     if (getFeatures && strcmp(extension.extensionName, feedbackExtension) == 0) {
                         VkPhysicalDeviceFeatures2 features{};
@@ -689,6 +697,12 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
         feedbackFeatures.pNext = const_cast<void *>(deviceCreateInfo.pNext);
         deviceCreateInfo.pNext = &feedbackFeatures;
         deviceExtensions.push_back(feedbackExtension);
+    }
+    if (provokingFeatures.provokingVertexLast) {
+        provokingFeatures.pNext = const_cast<void *>(deviceCreateInfo.pNext);
+        deviceCreateInfo.pNext = &provokingFeatures;
+        deviceExtensions.push_back(VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME);
+        m_provokingVertexLast = true;
     }
     if (drawParameters.shaderDrawParameters) {
         drawParameters.pNext = const_cast<void *>(deviceCreateInfo.pNext);

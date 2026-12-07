@@ -174,6 +174,7 @@ struct DxShader {
 struct DxRasterizerState {
     VkPipelineRasterizationStateCreateInfo state{};
     bool scissorEnabled = true;
+    bool provokingVertexLast = false;
 };
 
 struct DxBlendState {

@@ -298,6 +298,7 @@ struct OutputState {
     VkSampleMask samples = UINT32_MAX;
     bool alphaToCoverage = false;
     bool useScissor = true;
+    bool provokingVertexLast = false;
 };
 
 Svga3VlknStatus outputState(const VlknBackend &backend, const DxContext &context, OutputState &output)
@@ -310,9 +311,11 @@ Svga3VlknStatus outputState(const VlknBackend &backend, const DxContext &context
     if (raster != context.rasterizerStates.end()) {
         output.raster = raster->second.state;
         output.useScissor = raster->second.scissorEnabled;
+        output.provokingVertexLast = raster->second.provokingVertexLast;
     }
     const auto &features = backend.features();
-    if ((output.raster.depthClampEnable && !features.depthClamp) ||
+    if ((output.provokingVertexLast && !backend.provokingVertexLast()) ||
+        (output.raster.depthClampEnable && !features.depthClamp) ||
         (output.raster.polygonMode != VK_POLYGON_MODE_FILL && !features.fillModeNonSolid) ||
         (output.raster.depthBiasClamp && !features.depthBiasClamp) ||
         (output.raster.lineWidth != 1.0f && (!features.wideLines ||
@@ -578,7 +581,7 @@ std::vector<uint64_t> pipelineKey(const DxContext &context, bool ps, bool gs,
         colors.mask, colors.count, depth.surface ? uint32_t(depth.surface->vkFormat()) : 0,
         topology, restart, output.samples, output.alphaToCoverage, raster.rasterizerDiscardEnable,
         raster.depthClampEnable, raster.polygonMode, raster.cullMode, raster.frontFace,
-        raster.depthBiasEnable, lineWidth,
+        raster.depthBiasEnable, lineWidth, output.provokingVertexLast,
         zs.depthTestEnable, zs.depthWriteEnable, zs.depthCompareOp, zs.stencilTestEnable,
         zs.front.failOp, zs.front.passOp, zs.front.depthFailOp, zs.front.compareOp,
         zs.back.failOp, zs.back.passOp, zs.back.depthFailOp, zs.back.compareOp,
@@ -733,7 +736,12 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
     pipeline.pVertexInputState = &vertex;
     pipeline.pInputAssemblyState = &assembly;
     pipeline.pViewportState = &vp;
-    pipeline.pRasterizationState = &output.raster;
+    VkPipelineRasterizationProvokingVertexStateCreateInfoEXT provoking{};
+    provoking.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT;
+    provoking.provokingVertexMode = VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;
+    auto raster = output.raster;
+    if (output.provokingVertexLast) raster.pNext = &provoking;
+    pipeline.pRasterizationState = &raster;
     pipeline.pMultisampleState = &multisample;
     pipeline.pColorBlendState = &blend;
     pipeline.pDepthStencilState = depth.surface ? &depth.state : nullptr;

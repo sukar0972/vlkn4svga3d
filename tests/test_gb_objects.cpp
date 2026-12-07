@@ -811,6 +811,35 @@ int main() {
     }
     CHECK(packet(d, 1098, Svga3GbSid{27}) == SVGA3_VLKN_SUCCESS);
 
+    if (d->backend->provokingVertexLast()) {
+        const Svga3GbDefineSurface vertexColors{37, 0, SVGA3D_BUFFER, 1, 0, 0, {12, 1, 1}};
+        CHECK(packet(d, 1097, vertexColors) == SVGA3_VLKN_SUCCESS);
+        const uint8_t flatColors[] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255};
+        CHECK(svga3_vlkn_surface_dma_upload(d, 37, 0, nullptr, flatColors, sizeof(flatColors)) ==
+              SVGA3_VLKN_SUCCESS);
+        const uint32_t psFlat[] = {
+            0x40, 14, 0x03000862, 0x001010f2, 1,
+            0x03000065, 0x001020f2, 0, 0x05000036, 0x001020f2, 0, 0x00101e46, 1, 0x0100003e,
+            0x08a92d12, 1, 1, 0, 1, 0, 15, 3, 0, 0, 0, 15, 3, 0,
+        };
+        memcpy(page(ppnOf(60)) + 1728, vsInstance, sizeof(vsInstance));
+        memcpy(page(ppnOf(60)) + 2800, psFlat, sizeof(psFlat));
+        const uint32_t drawFlat[] = {
+            1201, 12, 10, 1, sizeof(vsInstance), 1203, 16, 4, 10, 18, 1728,
+            1201, 12, 11, 2, sizeof(psFlat), 1203, 16, 4, 11, 18, 2800, 1150, 8, 10, 1, 1150, 8, 11, 2,
+            1191, 52, 2, 0, 0, 122, 0, 0, 0, 1, 0, SVGA3D_R8G8B8A8_UNORM, 0, 0, 1,
+            1157, 4, 2, 1158, 16, 1, 37, 4, 0,
+            1197, 32, 2, 0x01000103, 0, 0, 0, 1, 0x3f800000, 0, 1164, 4, 2,
+            1152, 8, 3, 0,
+            1198, 4, 2, 1157, 4, 1, 1192, 4, 2, 1150, 8, 5, 1, 1202, 4, 10, 1202, 4, 11,
+        };
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, drawFlat, sizeof(drawFlat), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+        CHECK(host1[8 * 16 + 8] == 0xFF0000FFu);
+        CHECK(packet(d, 1098, Svga3GbSid{37}) == SVGA3_VLKN_SUCCESS);
+    }
+
     VkFormatProperties integerColor{};
     d->backend->dispatch().vkGetPhysicalDeviceFormatProperties(d->backend->physicalDevice(),
         VK_FORMAT_A2B10G10R10_UINT_PACK32, &integerColor);
