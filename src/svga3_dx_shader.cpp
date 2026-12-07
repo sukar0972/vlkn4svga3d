@@ -98,6 +98,8 @@ Svga3VlknStatus compileDxShader(const uint32_t *words, size_t count, uint32_t ty
         dxvk::DxbcReader reader(reinterpret_cast<const char *>(container.data()), container.size() * 4);
         const dxvk::DxbcModule module(reader);
         dxvk::DxbcModuleInfo info{};
+        // Share an iteration limit across nested loops in each invocation.
+        info.options.loopBudget = 4096;
         dxvk::DxbcXfbInfo feedback{};
         if (streamOutput) {
             const auto outputs = module.osgn();

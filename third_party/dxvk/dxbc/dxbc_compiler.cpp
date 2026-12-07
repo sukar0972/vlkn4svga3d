@@ -4396,13 +4396,34 @@ namespace dxvk {
     m_module.opBranch(block.b_loop.labelHeader);
     m_module.opLabel (block.b_loop.labelHeader);
     
+    uint32_t budget = 0;
+    uint32_t hasBudget = 0;
+    if (m_moduleInfo.options.loopBudget) {
+      const auto uintType = m_module.defIntType(32, 0);
+      if (!m_loopBudgetVar) {
+        const auto ptrType = m_module.defPointerType(uintType, spv::StorageClassPrivate);
+        m_loopBudgetVar = m_module.newVarInit(ptrType, spv::StorageClassPrivate,
+          m_module.constu32(m_moduleInfo.options.loopBudget));
+      }
+      budget = m_module.opLoad(uintType, m_loopBudgetVar);
+      hasBudget = m_module.opINotEqual(m_module.defBoolType(), budget, m_module.constu32(0));
+    }
+
     m_module.opLoopMerge(
       block.b_loop.labelBreak,
       block.b_loop.labelContinue,
       spv::LoopControlMaskNone);
-    
-    m_module.opBranch(block.b_loop.labelBegin);
-    m_module.opLabel (block.b_loop.labelBegin);
+
+    if (hasBudget)
+      m_module.opBranchConditional(hasBudget, block.b_loop.labelBegin, block.b_loop.labelBreak);
+    else
+      m_module.opBranch(block.b_loop.labelBegin);
+
+    m_module.opLabel(block.b_loop.labelBegin);
+    if (hasBudget) {
+      const auto remaining = m_module.opISub(m_module.defIntType(32, 0), budget, m_module.constu32(1));
+      m_module.opStore(m_loopBudgetVar, remaining);
+    }
   }
   
   

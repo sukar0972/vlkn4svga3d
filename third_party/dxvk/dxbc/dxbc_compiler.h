@@ -408,6 +408,7 @@ namespace dxvk {
   private:
     
     DxbcModuleInfo      m_moduleInfo;
+    uint32_t            m_loopBudgetVar = 0;
     DxbcProgramInfo     m_programInfo;
     SpirvModule         m_module;
     

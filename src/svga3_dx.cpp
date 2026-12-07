@@ -619,7 +619,8 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             const uint32_t *entry = signature + 4 + i * 5;
             const bool uintOutput = type == 2 && i >= signature[1] && entry[3] == 1;
             if (entry[0] >= 32 || entry[2] != 15 || (entry[3] != 3 && !uintOutput) || entry[4] ||
-                (entry[1] && (entry[1] != 1 || type == 2 || (type == 1 && i < signature[1]))))
+                (entry[1] && (entry[1] != 1 || (type == 2 && i >= signature[1]) ||
+                              (type == 1 && i < signature[1]))))
                 return false;
         }
     }
@@ -629,8 +630,9 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
     uint32_t samplers = 0, temps = 0, immediateVectors = 0;
     bool position = false, executable = false;
     uint32_t geometryOutput = 0, geometryMaxVertices = 0, geometryEmits = 0;
-    std::array<bool, 16> sawElse{};
-    size_t ifDepth = 0;
+    enum class Flow { If, Else, Loop };
+    std::array<Flow, 16> flow{};
+    size_t flowDepth = 0, loopDepth = 0;
     auto sourceWords = [&](const uint32_t *src, size_t available) -> size_t {
         if (!available) return 0;
         const uint32_t operand = src[0] & 0x7fffffffu;
@@ -663,6 +665,12 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
         if (operand == 0x00004002 && available >= 5 + extra) return 5 + extra;
         return 0;
     };
+    auto destination = [&](const uint32_t *operand) {
+        const uint32_t kind = operand[0] & ~0xf0u;
+        return (operand[0] & 0xf0u) &&
+               ((kind == 0x00100002 && operand[1] < temps) ||
+                (kind == 0x00102002 && operand[1] < 32 && (outputs & (1u << operand[1]))));
+    };
     for (size_t i = 2; i < code[1];) {
         const uint32_t token = code[i];
         if (token == (53 | 3u << 11)) { // immediate constant buffer
@@ -688,7 +696,7 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             ins[1] == 0x00107000 && ins[2] < resources.size() && (ins[3] == 0x5555 || ins[3] == 0x4444) &&
             !resources[ins[2]]) {
             resources[ins[2]] = true;
-        } else if (op == 90 && type == 2 && length == 3 && ins[1] == 0x00106000 &&
+        } else if (op == 90 && type != 3 && length == 3 && ins[1] == 0x00106000 &&
                    ins[2] < 16 && !(samplers & (1u << ins[2]))) {
             samplers |= 1u << ins[2];
         } else if ((op == 69 || op == 72 || op == 74) && type == 2) {
@@ -719,6 +727,9 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
         } else if (((op == 95 && type == 1) || (op == (98 | 2u << 11) && type == 2)) &&
                    length == 3 && ins[1] == 0x001010f2 && ins[2] < 32) {
             inputs |= 1u << ins[2];
+        } else if ((op == (99 | 2u << 11) || op == (100 | 2u << 11)) && type == 2 &&
+                   length == 4 && ins[1] == 0x001010f2 && ins[2] < 32 && ins[3] == 1) {
+            inputs |= 1u << ins[2];
         } else if (type == 3 && opcode == 93 && length == 1) {
             if (inputVertices || (op != (93 | 2u << 11) && op != (93 | 3u << 11))) return false;
             inputVertices = op >> 11;
@@ -744,12 +755,22 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             temps = ins[1];
         } else if ((op & ~(1u << 11)) == 106 && length == 1) {
             // Refactoring is permitted without additional device features.
+        } else if (op == 77) { // sincos, either result may be null
+            if (length < 6) return false;
+            size_t offset = 1;
+            for (size_t result = 0; result < 2; ++result) {
+                if (offset >= length) return false;
+                if (ins[offset] == 0x0000d000) {
+                    ++offset;
+                } else {
+                    if (length - offset < 2 || !destination(ins + offset)) return false;
+                    offset += 2;
+                }
+            }
+            if (offset == length || sourceWords(ins + offset, length - offset) != length - offset)
+                return false;
         } else if (const size_t operands = dxAluSourceCount(op & ~(1u << 13))) {
-            if (length < 5 || !(ins[1] & 0xf0u)) return false;
-            const uint32_t operandType = ins[1] & ~0xf0u;
-            const bool dest = (operandType == 0x00100002 && ins[2] < temps) ||
-                              (operandType == 0x00102002 && ins[2] < 32 && (outputs & (1u << ins[2])));
-            if (!dest) return false;
+            if (length < 5 || !destination(ins + 1)) return false;
             size_t offset = 3;
             for (size_t arg = 0; arg < operands; ++arg) {
                 const size_t consumed = sourceWords(ins + offset, length - offset);
@@ -758,22 +779,36 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             }
             if (offset != length) return false;
         } else if ((op & ~(1u << 18)) == 31) { // if
-            if (ifDepth == sawElse.size() || length < 2 || sourceWords(ins + 1, length - 1) != length - 1)
+            if (flowDepth == flow.size() || length < 2 || sourceWords(ins + 1, length - 1) != length - 1)
                 return false;
-            sawElse[ifDepth++] = false;
+            flow[flowDepth++] = Flow::If;
         } else if (op == 18 && length == 1) { // else
-            if (!ifDepth || sawElse[ifDepth - 1]) return false;
-            sawElse[ifDepth - 1] = true;
+            if (!flowDepth || flow[flowDepth - 1] != Flow::If) return false;
+            flow[flowDepth - 1] = Flow::Else;
         } else if (op == 21 && length == 1) { // endif
-            if (!ifDepth) return false;
-            --ifDepth;
+            if (!flowDepth || flow[flowDepth - 1] == Flow::Loop) return false;
+            --flowDepth;
+        } else if (op == 48 && length == 1 && type != 3) { // loop
+            if (flowDepth == flow.size()) return false;
+            flow[flowDepth++] = Flow::Loop;
+            ++loopDepth;
+        } else if (op == 22 && length == 1) { // endloop
+            if (!flowDepth || flow[flowDepth - 1] != Flow::Loop) return false;
+            --flowDepth;
+            --loopDepth;
+        } else if ((op == 2 || op == 7) && length == 1) { // break, continue
+            if (!loopDepth) return false;
+        } else if (opcode == 3 || opcode == 8) { // conditional break or continue
+            if (!loopDepth || (op & ~(0x7ffu | (1u << 18))) || length < 2 ||
+                sourceWords(ins + 1, length - 1) != length - 1) return false;
+        } else if (op == 58 && length == 1) { // nop
         } else if ((op & ~(1u << 18)) == 13 && type == 2) { // discard
             if (length < 2 || sourceWords(ins + 1, length - 1) != length - 1)
                 return false;
         } else if (type == 3 && (op == 9 || op == 19 || op == 20) && length == 1) {
             if (op != 9 && ++geometryEmits > geometryMaxVertices) return false;
         } else if (op == 62 && length == 1 && i + 1 == code[1]) {
-            if (ifDepth) return false;
+            if (flowDepth) return false;
             if (type == 3)
                 return position && inputVertices && geometryOutput && geometryMaxVertices &&
                        __builtin_popcount(outputs) <= 31 &&

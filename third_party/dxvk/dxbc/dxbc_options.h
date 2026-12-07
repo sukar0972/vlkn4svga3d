@@ -16,6 +16,8 @@ namespace dxvk {
   using DxbcFloatControlFlags = Flags<DxbcFloatControlFlag>;
 
   struct DxbcOptions {
+    uint32_t loopBudget = 0;
+
     // Clamp oDepth in fragment shaders if the depth
     // clip device feature is not supported
     bool useDepthClipWorkaround = false;
