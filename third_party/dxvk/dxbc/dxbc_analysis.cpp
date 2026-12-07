@@ -33,8 +33,8 @@ namespace dxvk {
         
         if (ins.dst[operandId].type == DxbcOperandType::UnorderedAccessView) {
           const uint32_t registerId = ins.dst[operandId].idx[0].offset;
-          m_analysis->uavInfos[registerId].accessAtomicOp = true;
-          m_analysis->uavInfos[registerId].accessFlags |= VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+          m_analysis->uavInfos.at(registerId).accessAtomicOp = true;
+          m_analysis->uavInfos.at(registerId).accessFlags |= VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
         }
       } break;
       
@@ -56,30 +56,30 @@ namespace dxvk {
 
         if (ins.src[operandId].type == DxbcOperandType::UnorderedAccessView) {
           const uint32_t registerId = ins.src[operandId].idx[0].offset;
-          m_analysis->uavInfos[registerId].accessFlags |= VK_ACCESS_SHADER_READ_BIT;
-          m_analysis->uavInfos[registerId].sparseFeedback |= sparseFeedback;
+          m_analysis->uavInfos.at(registerId).accessFlags |= VK_ACCESS_SHADER_READ_BIT;
+          m_analysis->uavInfos.at(registerId).sparseFeedback |= sparseFeedback;
         } else if (ins.src[operandId].type == DxbcOperandType::Resource) {
           const uint32_t registerId = ins.src[operandId].idx[0].offset;
-          m_analysis->srvInfos[registerId].sparseFeedback |= sparseFeedback;
+          m_analysis->srvInfos.at(registerId).sparseFeedback |= sparseFeedback;
         }
       } break;
         
       case DxbcInstClass::BufferStore: {
         if (ins.dst[0].type == DxbcOperandType::UnorderedAccessView) {
           const uint32_t registerId = ins.dst[0].idx[0].offset;
-          m_analysis->uavInfos[registerId].accessFlags |= VK_ACCESS_SHADER_WRITE_BIT;
+          m_analysis->uavInfos.at(registerId).accessFlags |= VK_ACCESS_SHADER_WRITE_BIT;
         }
       } break;
 
       case DxbcInstClass::TypedUavLoad: {
         const uint32_t registerId = ins.src[1].idx[0].offset;
-        m_analysis->uavInfos[registerId].accessTypedLoad = true;
-        m_analysis->uavInfos[registerId].accessFlags |= VK_ACCESS_SHADER_READ_BIT;
+        m_analysis->uavInfos.at(registerId).accessTypedLoad = true;
+        m_analysis->uavInfos.at(registerId).accessFlags |= VK_ACCESS_SHADER_READ_BIT;
       } break;
       
       case DxbcInstClass::TypedUavStore: {
         const uint32_t registerId = ins.dst[0].idx[0].offset;
-        m_analysis->uavInfos[registerId].accessFlags |= VK_ACCESS_SHADER_WRITE_BIT;
+        m_analysis->uavInfos.at(registerId).accessFlags |= VK_ACCESS_SHADER_WRITE_BIT;
       } break;
       
       default:
@@ -89,7 +89,7 @@ namespace dxvk {
     for (uint32_t i = 0; i < ins.dstCount; i++) {
       if (ins.dst[i].type == DxbcOperandType::IndexableTemp) {
         uint32_t index = ins.dst[i].idx[0].offset;
-        m_analysis->xRegMasks[index] |= ins.dst[i].mask;
+        m_analysis->xRegMasks.at(index) |= ins.dst[i].mask;
       }
     }
   }

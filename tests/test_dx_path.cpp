@@ -36,6 +36,15 @@ int main() {
     CHECK(svga3_vlkn::compileDxShader(pixelShader, shaderWords - 1, 2, shader) == SVGA3_VLKN_ERROR_SHADER_TRANSLATION);
     CHECK(shader.stage == VK_SHADER_STAGE_FRAGMENT_BIT);
 
+    // mov o0.xyzw, x4096[0].xyzw, with no matching declaration.
+    const uint32_t invalidTemp[] = {
+        0x40, 12, 0x03000065, 0x001020f2, 0,
+        0x06000036, 0x001020f2, 0, 0x00203e46, 4096, 0,
+        0x0100003e,
+    };
+    CHECK(svga3_vlkn::compileDxShader(invalidTemp, std::size(invalidTemp), 2, shader) ==
+          SVGA3_VLKN_ERROR_SHADER_TRANSLATION);
+
     Svga3VlknConfig cfg{};
     cfg.forceMockBackend = true;
     cfg.maxContexts = 2;
@@ -46,7 +55,18 @@ int main() {
     // Literal wire opcodes ensure the fixtures do not mirror invented constants.
     CHECK(packet(d, 1143, &cid, 4) == SVGA3_VLKN_SUCCESS);
     CHECK(d->dxContexts.empty());
+    struct {
+        SVGA3dCmdDefineSurface command;
+        SVGA3dSize mip;
+    } surface{};
+    surface.command.sid = 1;
+    surface.command.format = SVGA3D_R32G32B32A32_FLOAT;
+    surface.command.face[0].numMipLevels = 1;
+    surface.mip = {4, 4, 1};
+    CHECK(packet(d, SVGA_3D_CMD_SURFACE_DEFINE, &surface, sizeof(surface)) ==
+          SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT);
     CHECK(svga3_vlkn_device_set_guest_backed(d, true) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, SVGA_3D_CMD_SURFACE_DEFINE, &surface, sizeof(surface)) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1143, &cid, 4) == SVGA3_VLKN_SUCCESS);
     CHECK(d->dxContexts.count(cid) == 1);
     CHECK(d->contextMgr->getContext(cid) != nullptr);

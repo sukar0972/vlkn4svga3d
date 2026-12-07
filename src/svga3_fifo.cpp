@@ -6,6 +6,7 @@
 #include "svga3_dx.h"
 #include "svga3_gb.h"
 #include "svga3_fifo_framing.h"
+#include "../data/svga3d_reference.h"
 #include <algorithm>
 #include <cstring>
 #include <iostream>
@@ -53,6 +54,9 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                 return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
             }
             const auto *pCmd = reinterpret_cast<const SVGA3dCmdDefineSurface*>(payload);
+            if (!dev->guestBacked && !svga3d_to_vk_format(pCmd->format) &&
+                svga3_format_to_vk(pCmd->format) != VK_FORMAT_UNDEFINED)
+                return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
             size_t offset = sizeof(SVGA3dCmdDefineSurface);
 
             uint32_t numFaces = (pCmd->surfaceFlags & SVGA3D_SURFACE_CUBEMAP) ? 6 : 1;
@@ -783,6 +787,9 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                 return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
             }
             const auto *pCmd = reinterpret_cast<const SVGA3dCmdDefineSurface_v2*>(payload);
+            if (!dev->guestBacked && !svga3d_to_vk_format(pCmd->format) &&
+                svga3_format_to_vk(pCmd->format) != VK_FORMAT_UNDEFINED)
+                return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
             size_t offset = sizeof(SVGA3dCmdDefineSurface_v2);
 
             uint32_t numFaces = (pCmd->surfaceFlags & SVGA3D_SURFACE_CUBEMAP) ? 6 : 1;

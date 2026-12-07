@@ -1016,8 +1016,8 @@ namespace dxvk {
     spv::ImageFormat imageFormat = spv::ImageFormatUnknown;
     
     if (isUav) {
-      if ((m_analysis->uavInfos[registerId].accessAtomicOp)
-       || (m_analysis->uavInfos[registerId].accessTypedLoad
+      if ((m_analysis->uavInfos.at(registerId).accessAtomicOp)
+       || (m_analysis->uavInfos.at(registerId).accessTypedLoad
         && !m_moduleInfo.options.supportsTypedUavLoadR32))
         imageFormat = getScalarImageFormat(sampledType);
     }
@@ -1101,7 +1101,7 @@ namespace dxvk {
       binding.descriptorType = resourceType == DxbcResourceDim::Buffer
         ? VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER
         : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-      binding.access = m_analysis->uavInfos[registerId].accessFlags;
+      binding.access = m_analysis->uavInfos.at(registerId).accessFlags;
 
       if (!(binding.access & VK_ACCESS_SHADER_WRITE_BIT))
         m_module.decorate(varId, spv::DecorationNonWritable);
@@ -1161,8 +1161,8 @@ namespace dxvk {
     
     // Test whether we should use a raw SSBO for this resource
     bool hasSparseFeedback = isUav
-      ? m_analysis->uavInfos[registerId].sparseFeedback
-      : m_analysis->srvInfos[registerId].sparseFeedback;
+      ? m_analysis->uavInfos.at(registerId).sparseFeedback
+      : m_analysis->srvInfos.at(registerId).sparseFeedback;
 
     bool useRawSsbo = m_moduleInfo.options.minSsboAlignment <= resAlign && !hasSparseFeedback;
     
@@ -1240,7 +1240,7 @@ namespace dxvk {
     binding.viewType = VK_IMAGE_VIEW_TYPE_MAX_ENUM;
     binding.resourceBinding = bindingId;
     binding.access = isUav
-      ? m_analysis->uavInfos[registerId].accessFlags
+      ? m_analysis->uavInfos.at(registerId).accessFlags
       : VkAccessFlags(VK_ACCESS_SHADER_READ_BIT);
 
     if (useRawSsbo || isUav) {
@@ -1274,6 +1274,9 @@ namespace dxvk {
     
     const uint32_t regId = ins.dst[0].idx[0].offset;
     
+    if (regId >= 4096)
+      throw DxvkError("DxbcCompiler: Invalid shared memory register");
+
     if (regId >= m_gRegs.size())
       m_gRegs.resize(regId + 1);
     
@@ -8041,9 +8044,13 @@ namespace dxvk {
     //    (1) element index (relative)
     const uint32_t regId = operand.idx[0].offset;
     
+    const auto& reg = m_xRegs.at(regId);
+    if (!reg.varId)
+      throw DxvkError("DxbcCompiler: Undeclared indexable temporary register");
+
     DxbcRegisterInfo info;
     info.type.ctype   = DxbcScalarType::Float32;
-    info.type.ccount  = m_xRegs[regId].ccount;
+    info.type.ccount  = reg.ccount;
     info.type.alength = 0;
     info.sclass       = spv::StorageClassPrivate;
     
@@ -8052,7 +8059,7 @@ namespace dxvk {
     result.type.ccount = info.type.ccount;
     result.id = m_module.opAccessChain(
       getPointerTypeId(info),
-      m_xRegs.at(regId).varId,
+      reg.varId,
       1, &vectorId.id);
 
     return result;
@@ -8070,7 +8077,7 @@ namespace dxvk {
     // For any ROV with write access, we must ensure that
     // availability operations happen within the locked scope.
     if (flags.test(DxbcUavFlag::RasterizerOrdered)
-     && (m_analysis->uavInfos[registerId].accessFlags & VK_ACCESS_SHADER_WRITE_BIT)) {
+     && (m_analysis->uavInfos.at(registerId).accessFlags & VK_ACCESS_SHADER_WRITE_BIT)) {
       m_hasGloballyCoherentUav = true;
       m_hasRasterizerOrderedUav = true;
       return spv::ScopeQueueFamily;
@@ -8079,7 +8086,7 @@ namespace dxvk {
     // Ignore any resources that can't both be read and written in
     // the current shader, explicit availability/visibility operands
     // are not useful in that case.
-    if (m_analysis->uavInfos[registerId].accessFlags != (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT))
+    if (m_analysis->uavInfos.at(registerId).accessFlags != (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT))
       return 0;
 
     // If the globally coherent flag is set, the resource must be
