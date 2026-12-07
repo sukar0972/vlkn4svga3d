@@ -672,16 +672,14 @@ Svga3VlknStatus VlknSurface::ensureVolumeImage() {
 
         return status;
     }
-    m_backend->dispatch().vkDestroyImageView(m_backend->device(), oldView, nullptr);
-    for (auto &view : m_rtViews) m_backend->dispatch().vkDestroyImageView(m_backend->device(), view.second, nullptr);
+    std::vector<VkImageView> views{oldView};
+    for (const auto &entry : m_rtViews) views.push_back(entry.second);
+    for (const auto &entry : m_sampledViews) views.push_back(entry.second);
+    views.insert(views.end(), m_previousSampledViews.begin(), m_previousSampledViews.end());
     m_rtViews.clear();
-    for (const auto &entry : m_sampledViews)
-        m_backend->dispatch().vkDestroyImageView(m_backend->device(), entry.second, nullptr);
     m_sampledViews.clear();
-    for (auto view:m_previousSampledViews) m_backend->dispatch().vkDestroyImageView(m_backend->device(),view,nullptr);
     m_previousSampledViews.clear();
-    m_backend->dispatch().vkDestroyImage(m_backend->device(), oldImage, nullptr);
-    m_backend->freeMemory(oldMemory);
+    m_backend->retireImage(oldImage, oldMemory, std::move(views));
 
     return status;
 }

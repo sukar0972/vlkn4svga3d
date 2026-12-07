@@ -33,6 +33,7 @@ struct DrawObjects {
     VkFramebuffer framebuffer{};
     VkPipeline pipeline{};
     bool ownsPipeline = true;
+    bool ownsFramebuffer = true;
     VkDescriptorSetLayout descriptorLayout{};
     VkDescriptorSet descriptors{};
 
@@ -42,7 +43,7 @@ struct DrawObjects {
     {
         const auto &vk = backend.dispatch();
         const VkDevice device = backend.device();
-        if (framebuffer) vk.vkDestroyFramebuffer(device, framebuffer, nullptr);
+        if (framebuffer && ownsFramebuffer) vk.vkDestroyFramebuffer(device, framebuffer, nullptr);
         if (ownsPipeline) {
             if (pipeline) vk.vkDestroyPipeline(device, pipeline, nullptr);
             if (renderPass) vk.vkDestroyRenderPass(device, renderPass, nullptr);
@@ -704,6 +705,11 @@ Svga3VlknStatus createFramebuffer(DrawObjects &objects, const ColorAttachments &
     info.width = colors.extent.width;
     info.height = colors.extent.height;
     info.layers = 1;
+    if (!objects.ownsPipeline) {
+        objects.ownsFramebuffer = false;
+        objects.framebuffer = objects.backend.getDxFramebuffer(info);
+        return objects.framebuffer ? SVGA3_VLKN_SUCCESS : SVGA3_VLKN_ERROR_PIPELINE_CREATION;
+    }
     return objects.backend.dispatch().vkCreateFramebuffer(objects.backend.device(), &info, nullptr,
         &objects.framebuffer) == VK_SUCCESS ? SVGA3_VLKN_SUCCESS : SVGA3_VLKN_ERROR_PIPELINE_CREATION;
 }
@@ -1113,7 +1119,8 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     backend.retireDrawPipeline(objects.ownsPipeline ? objects.pipeline : VK_NULL_HANDLE,
                                objects.ownsPipeline ? objects.layout : VK_NULL_HANDLE,
                                objects.ownsPipeline ? objects.renderPass : VK_NULL_HANDLE,
-                               objects.framebuffer, objects.descriptors, pushLayout);
+                               objects.ownsFramebuffer ? objects.framebuffer : VK_NULL_HANDLE,
+                               objects.descriptors, pushLayout);
     for (auto *sampler : descriptors.samplers) {
         if (sampler) sampler->serial = backend.recordingSerial();
     }

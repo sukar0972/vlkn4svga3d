@@ -328,6 +328,7 @@ int main() {
     CHECK(d->dxContexts.at(4).drawPipelines.back().pipeline == pipeline);
 
     CHECK(d->backend->performanceCounters()->queueSubmissions == 0);
+    CHECK(d->backend->performanceCounters()->dxFramebufferCreations == 1);
     d->backend->enablePerformanceCounters(false);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF00FF00u);

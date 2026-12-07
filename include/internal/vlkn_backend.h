@@ -36,6 +36,7 @@ struct PerformanceCounters {
     uint64_t queueSubmissions = 0;
     uint64_t queueWaitNanoseconds = 0;
     uint64_t identicalShaderDefinitions = 0;
+    uint64_t dxFramebufferCreations = 0;
 };
 
 struct GraphicsDrawState {
@@ -142,6 +143,8 @@ public:
      * none is, the last submitted one) completes; at once if that has. */
     void retireFramebuffer(VkFramebuffer framebuffer);
     Svga3VlknStatus prepareDxDraw();
+    VkFramebuffer getDxFramebuffer(const VkFramebufferCreateInfo &info);
+    void invalidateDxFramebufferViews(const std::vector<VkImageView> &views);
     void retireCachedPipeline(VkPipeline pipeline, VkPipelineLayout layout,
                               VkRenderPass renderPass, uint64_t serial, VkDescriptorSetLayout pushLayout);
     void retireDxSampler(VkSampler sampler, uint64_t serial);
@@ -404,6 +407,13 @@ private:
         uint32_t clearFlags;
     };
     std::vector<RenderPassEntry> m_renderPasses;
+    struct DxFramebuffer {
+        VkRenderPass renderPass;
+        std::array<VkImageView, 9> views;
+        uint32_t width, height;
+        VkFramebuffer handle;
+    };
+    std::vector<DxFramebuffer> m_dxFramebuffers;
     std::mutex m_mutex;
 
     /* Aggregate device resource budgets (see vlkn_resource_budgets.h). */

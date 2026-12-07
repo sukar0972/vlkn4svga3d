@@ -3,6 +3,8 @@
  */
 
 #include "vlkn_backend.h"
+#include <algorithm>
+#include <iterator>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -128,6 +130,9 @@ void VlknBackend::shutdown() {
     }
     cleanupRetiredBuffers(true);
     cleanupRetiredObjects(true);
+    for (const auto &framebuffer : m_dxFramebuffers)
+        m_dispatch.vkDestroyFramebuffer(m_device, framebuffer.handle, nullptr);
+    m_dxFramebuffers.clear();
     releaseFramebufferImport();
 
     for (auto &rp : m_renderPasses) {
@@ -281,10 +286,58 @@ Svga3VlknStatus VlknBackend::prepareDxDraw()
     return SVGA3_VLKN_SUCCESS;
 }
 
+VkFramebuffer VlknBackend::getDxFramebuffer(const VkFramebufferCreateInfo &info)
+{
+    std::array<VkImageView, 9> views{};
+    if (info.attachmentCount > views.size()) return VK_NULL_HANDLE;
+    std::copy_n(info.pAttachments, info.attachmentCount, views.begin());
+    auto found = std::find_if(m_dxFramebuffers.begin(), m_dxFramebuffers.end(), [&](const auto &entry) {
+        return entry.renderPass == info.renderPass && entry.views == views &&
+               entry.width == info.width && entry.height == info.height;
+    });
+    if (found != m_dxFramebuffers.end()) {
+        const auto handle = found->handle;
+        std::rotate(found, std::next(found), m_dxFramebuffers.end());
+        return handle;
+    }
+    constexpr size_t maxFramebuffers = 32;
+    m_dxFramebuffers.reserve(maxFramebuffers);
+    VkFramebuffer handle = VK_NULL_HANDLE;
+    if (m_dispatch.vkCreateFramebuffer(m_device, &info, nullptr, &handle) != VK_SUCCESS)
+        return VK_NULL_HANDLE;
+    if (m_dxFramebuffers.size() == maxFramebuffers) {
+        retireFramebuffer(m_dxFramebuffers.front().handle);
+        m_dxFramebuffers.erase(m_dxFramebuffers.begin());
+    }
+    m_dxFramebuffers.push_back({info.renderPass, views, info.width, info.height, handle});
+    if (m_measurePerformance) ++m_performanceCounters.dxFramebufferCreations;
+    return handle;
+}
+
+void VlknBackend::invalidateDxFramebufferViews(const std::vector<VkImageView> &views)
+{
+    auto first = std::remove_if(m_dxFramebuffers.begin(), m_dxFramebuffers.end(), [&](const auto &entry) {
+        for (const auto view : views) {
+            if (view && std::find(entry.views.begin(), entry.views.end(), view) != entry.views.end()) {
+                retireFramebuffer(entry.handle);
+                return true;
+            }
+        }
+        return false;
+    });
+    m_dxFramebuffers.erase(first, m_dxFramebuffers.end());
+}
+
 void VlknBackend::retireCachedPipeline(VkPipeline pipeline, VkPipelineLayout layout,
                                        VkRenderPass renderPass, uint64_t serial, VkDescriptorSetLayout pushLayout)
 {
     if (!pipeline) return;
+    auto first = std::remove_if(m_dxFramebuffers.begin(), m_dxFramebuffers.end(), [&](const auto &entry) {
+        if (entry.renderPass != renderPass) return false;
+        retireFramebuffer(entry.handle);
+        return true;
+    });
+    m_dxFramebuffers.erase(first, m_dxFramebuffers.end());
     if (serial <= m_completedSubmissionSerial) {
         m_dispatch.vkDestroyPipeline(m_device, pipeline, nullptr);
         m_dispatch.vkDestroyPipelineLayout(m_device, layout, nullptr);
@@ -315,7 +368,8 @@ void VlknBackend::retireDrawPipeline(VkPipeline pipeline, VkPipelineLayout layou
     std::lock_guard<std::mutex> lock(m_mutex);
     std::vector<VkDescriptorSet> sets;
     if (set) sets.push_back(set);
-    m_retiredObjects.push_back({framebuffer, std::move(sets), m_recordingSerial, pipeline, layout, renderPass, {}, pushLayout});
+    if (framebuffer || set || pipeline || layout || renderPass || pushLayout)
+        m_retiredObjects.push_back({framebuffer, std::move(sets), m_recordingSerial, pipeline, layout, renderPass, {}, pushLayout});
     ++m_recordedDxDraws;
 }
 
@@ -1476,6 +1530,7 @@ void VlknBackend::retireBuffer(VkBuffer buffer, VkDeviceMemory memory, void *map
 
 void VlknBackend::retireImage(VkImage image, VkDeviceMemory memory, std::vector<VkImageView> views,
                               size_t budgetBytes) {
+    invalidateDxFramebufferViews(views);
     if (budgetBytes) m_budgets.chargeSurfaceBytes(budgetBytes);
     {
         std::lock_guard<std::mutex> lock(m_mutex);
