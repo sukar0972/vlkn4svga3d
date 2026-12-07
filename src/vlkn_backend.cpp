@@ -1212,15 +1212,12 @@ void VlknBackend::setGraphicsDrawState(VkCommandBuffer commands, const GraphicsD
         m_dispatch.vkCmdSetViewport(commands, 0, 1, &state.viewport);
     if (first || memcmp(&state.scissor, &old.scissor, sizeof(state.scissor)))
         m_dispatch.vkCmdSetScissor(commands, 0, 1, &state.scissor);
-    if (first || state.blendColor != old.blendColor) {
-        const uint32_t color = state.blendColor;
-        const float values[4] = {float((color >> 16) & 255) / 255,
-            float((color >> 8) & 255) / 255, float(color & 255) / 255, float(color >> 24) / 255};
-        m_dispatch.vkCmdSetBlendConstants(commands, values);
-    }
+    if (first || state.blendConstants != old.blendConstants)
+        m_dispatch.vkCmdSetBlendConstants(commands, state.blendConstants.data());
     if (first || memcmp(&state.constantBias, &old.constantBias, sizeof(float)) ||
-        memcmp(&state.slopeBias, &old.slopeBias, sizeof(float)))
-        m_dispatch.vkCmdSetDepthBias(commands, state.constantBias, 0, state.slopeBias);
+        memcmp(&state.slopeBias, &old.slopeBias, sizeof(float)) ||
+        memcmp(&state.biasClamp, &old.biasClamp, sizeof(float)))
+        m_dispatch.vkCmdSetDepthBias(commands, state.constantBias, state.biasClamp, state.slopeBias);
     const PFN_vkCmdSetStencilReference setters[] = {m_dispatch.vkCmdSetStencilReference,
         m_dispatch.vkCmdSetStencilCompareMask, m_dispatch.vkCmdSetStencilWriteMask};
     for (size_t i = 0; i < state.stencil.size(); ++i) {

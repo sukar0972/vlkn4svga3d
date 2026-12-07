@@ -3334,7 +3334,9 @@ Svga3VlknStatus VlknContext::draw(SVGA3dPrimitiveType primitiveType,
     /* BLENDCOLOR is packed ARGB. Record it per draw so queued draws retain
      * their own constants without creating a pipeline for every color. */
     GraphicsDrawState drawState{};
-    drawState.blendColor = renderState(SVGA3D_RS_BLENDCOLOR);
+    const uint32_t blendColor = renderState(SVGA3D_RS_BLENDCOLOR);
+    drawState.blendConstants = {float((blendColor >> 16) & 255) / 255, float((blendColor >> 8) & 255) / 255,
+                                float(blendColor & 255) / 255, float(blendColor >> 24) / 255};
     drawState.constantBias = constantBias;
     drawState.slopeBias = slopeBias;
 

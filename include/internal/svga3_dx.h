@@ -25,7 +25,9 @@
 #define SVGA_3D_CMD_DX_SET_INDEX_BUFFER 1159
 #define SVGA_3D_CMD_DX_SET_TOPOLOGY 1160
 #define SVGA_3D_CMD_DX_SET_RENDER_TARGETS 1161
+#define SVGA_3D_CMD_DX_SET_BLEND_STATE 1162
 #define SVGA_3D_CMD_DX_SET_DEPTH_STENCIL_STATE 1163
+#define SVGA_3D_CMD_DX_SET_RASTERIZER_STATE 1164
 #define SVGA_3D_CMD_DX_SET_VIEWPORTS 1174
 #define SVGA_3D_CMD_DX_SET_SCISSOR_RECTS 1175
 #define SVGA_3D_CMD_DX_CLEAR_RENDER_TARGET_VIEW 1176
@@ -43,8 +45,13 @@
 #define SVGA_3D_CMD_DX_DESTROY_DEPTH_STENCIL_VIEW 1190
 #define SVGA_3D_CMD_DX_DEFINE_ELEMENT_LAYOUT 1191
 #define SVGA_3D_CMD_DX_DESTROY_ELEMENT_LAYOUT 1192
+#define SVGA_3D_CMD_DX_DEFINE_BLEND_STATE 1193
+#define SVGA_3D_CMD_DX_DESTROY_BLEND_STATE 1194
 #define SVGA_3D_CMD_DX_DEFINE_DEPTH_STENCIL_STATE 1195
 #define SVGA_3D_CMD_DX_DESTROY_DEPTH_STENCIL_STATE 1196
+#define SVGA_3D_CMD_DX_DEFINE_RASTERIZER_STATE 1197
+#define SVGA_3D_CMD_DX_DESTROY_RASTERIZER_STATE 1198
+#define SVGA_3D_CMD_DX_DEFINE_RASTERIZER_STATE_V2 1288
 #define SVGA_3D_CMD_DX_DEFINE_SHADER 1201
 #define SVGA_3D_CMD_DX_DESTROY_SHADER 1202
 #define SVGA_3D_CMD_DX_BIND_SHADER 1203
@@ -110,7 +117,24 @@ struct DxShader {
     DxShaderCode code;
 };
 
+struct DxRasterizerState {
+    VkPipelineRasterizationStateCreateInfo state{};
+    bool scissorEnabled = true;
+};
+
+struct DxBlendState {
+    std::array<VkPipelineColorBlendAttachmentState, 8> targets{};
+    bool alphaToCoverage = false;
+};
+
 struct DxContext {
+    std::unordered_map<uint32_t, DxRasterizerState> rasterizerStates;
+    std::unordered_map<uint32_t, DxBlendState> blendStates;
+    uint32_t rasterizerState = SVGA3D_INVALID_ID;
+    uint32_t blendState = SVGA3D_INVALID_ID;
+    std::array<float, 4> blendFactor{};
+    uint32_t sampleMask = UINT32_MAX;
+
     std::unordered_map<uint32_t, DxShader> shaders;
     std::array<uint32_t, 2> activeShaders{SVGA3D_INVALID_ID, SVGA3D_INVALID_ID};
     std::unordered_map<uint32_t, std::vector<DxInputElement>> inputLayouts;
@@ -148,6 +172,8 @@ static_assert(sizeof(DxViewport) == 24);
 static_assert(sizeof(DxScissorRect) == 16);
 
 
+Svga3VlknStatus svga3_dx_render_state(DxContext &context, uint32_t cmd,
+                                     const uint8_t *payload, size_t size);
 Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
                              const DxDraw &draw);
 Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,

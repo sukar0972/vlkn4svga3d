@@ -41,8 +41,8 @@ struct PerformanceCounters {
 struct GraphicsDrawState {
     VkViewport viewport{};
     VkRect2D scissor{};
-    uint32_t blendColor = 0;
-    float constantBias = 0, slopeBias = 0;
+    std::array<float, 4> blendConstants{};
+    float constantBias = 0, slopeBias = 0, biasClamp = 0;
     std::array<std::array<uint32_t, 2>, 3> stencil{};
 };
 

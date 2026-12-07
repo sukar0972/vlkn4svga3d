@@ -669,6 +669,16 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
         if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
         return status;
     }
+    if (cmd == SVGA_3D_CMD_DX_SET_BLEND_STATE || cmd == SVGA_3D_CMD_DX_DEFINE_BLEND_STATE ||
+        cmd == SVGA_3D_CMD_DX_DESTROY_BLEND_STATE || cmd == SVGA_3D_CMD_DX_SET_RASTERIZER_STATE ||
+        cmd == SVGA_3D_CMD_DX_DEFINE_RASTERIZER_STATE || cmd == SVGA_3D_CMD_DX_DEFINE_RASTERIZER_STATE_V2 ||
+        cmd == SVGA_3D_CMD_DX_DESTROY_RASTERIZER_STATE) {
+        auto context = dev->dxContexts.find(dxContext);
+        if (context == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        const auto status = svga3_dx_render_state(context->second, cmd, payload, payloadSize);
+        if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
+        return status;
+    }
     if (cmd == SVGA_3D_CMD_DX_DEFINE_SHADER_RESOURCE_VIEW || cmd == SVGA_3D_CMD_DX_DESTROY_SHADER_RESOURCE_VIEW ||
         cmd == SVGA_3D_CMD_DX_SET_SHADER_RESOURCES || cmd == SVGA_3D_CMD_DX_GEN_MIPS) {
         auto context = dev->dxContexts.find(dxContext);

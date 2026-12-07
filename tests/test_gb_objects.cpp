@@ -216,6 +216,25 @@ int main() {
     CHECK(host1[8 * 16 + 8] == 0xFF00FF00u);
     CHECK(packet(d, 1098, Svga3GbSid{21}) == SVGA3_VLKN_SUCCESS);
 
+    const uint32_t blendSetup[28] = {1193, 104, 1, 0, 0x01020201, 0x0f010102, 0};
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, blendSetup, sizeof(blendSetup), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    const uint32_t blendDraw[] = {
+        1162, 24, 1, 0, 0, 0, 0, UINT32_MAX,
+        1197, 32, 1, 0x00000103, 0, 0, 0, 0x00000101, 0x3f800000, 0,
+        1164, 4, 1,
+        1175, 20, 0, 8, 0, 16, 16,
+        1176, 20, 5, 0x3f800000, 0, 0, 0x3f800000,
+        1152, 8, 3, 0,
+        1194, 4, 1,
+        1198, 4, 1,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, blendDraw, sizeof(blendDraw), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0xFFFFFF00u);
+    CHECK(host1[8 * 16 + 7] == 0xFFFF0000u);
+
     CHECK(packet(d, 1098, Svga3GbSid{19}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{18}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{19}) == SVGA3_VLKN_SUCCESS);

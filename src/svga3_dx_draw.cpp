@@ -162,10 +162,46 @@ static Svga3VlknStatus depthInput(::Svga3VlknDevice *dev, const DxContext &conte
     return SVGA3_VLKN_SUCCESS;
 }
 
+struct OutputState {
+    VkPipelineRasterizationStateCreateInfo raster{};
+    VkPipelineColorBlendAttachmentState blend{};
+    VkSampleMask samples = UINT32_MAX;
+    bool alphaToCoverage = false;
+    bool useScissor = true;
+};
+
+Svga3VlknStatus outputState(const VlknBackend &backend, const DxContext &context, OutputState &output)
+{
+    output.raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+    output.raster.lineWidth = 1.0f;
+    output.blend.colorWriteMask = 0xf;
+    output.samples = context.sampleMask;
+    const auto raster = context.rasterizerStates.find(context.rasterizerState);
+    if (raster != context.rasterizerStates.end()) {
+        output.raster = raster->second.state;
+        output.useScissor = raster->second.scissorEnabled;
+    }
+    const auto &features = backend.features();
+    if ((output.raster.depthClampEnable && !features.depthClamp) ||
+        (output.raster.polygonMode != VK_POLYGON_MODE_FILL && !features.fillModeNonSolid) ||
+        (output.raster.depthBiasClamp && !features.depthBiasClamp) ||
+        (output.raster.lineWidth != 1.0f && (!features.wideLines ||
+            output.raster.lineWidth < backend.properties().limits.lineWidthRange[0] ||
+            output.raster.lineWidth > backend.properties().limits.lineWidthRange[1])))
+        return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+
+    const auto blend = context.blendStates.find(context.blendState);
+    if (blend != context.blendStates.end()) {
+        output.blend = blend->second.targets[0];
+        output.alphaToCoverage = blend->second.alphaToCoverage;
+    }
+    return SVGA3_VLKN_SUCCESS;
+}
+
 Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, const DxShaderCode &ps,
                                VkFormat format, VkImageView imageView, VkExtent2D extent,
                                VkPrimitiveTopology topology, const InputState &input,
-                               const DepthAttachment &depth)
+                               const DepthAttachment &depth, const OutputState &output)
 {
     const auto &vk = objects.backend.dispatch();
     const auto device = objects.backend.device();
@@ -250,18 +286,15 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
     VkPipelineViewportStateCreateInfo vp{};
     vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
     vp.viewportCount = vp.scissorCount = 1;
-    VkPipelineRasterizationStateCreateInfo raster{};
-    raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-    raster.lineWidth = 1.0f;
     VkPipelineMultisampleStateCreateInfo multisample{};
     multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
     multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-    VkPipelineColorBlendAttachmentState blendAttachment{};
-    blendAttachment.colorWriteMask = 0xf;
+    multisample.pSampleMask = &output.samples;
+    multisample.alphaToCoverageEnable = output.alphaToCoverage;
     VkPipelineColorBlendStateCreateInfo blend{};
     blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
     blend.attachmentCount = 1;
-    blend.pAttachments = &blendAttachment;
+    blend.pAttachments = &output.blend;
     const VkDynamicState dynamicStates[] = {
         VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
         VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
@@ -278,7 +311,7 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
     pipeline.pVertexInputState = &vertex;
     pipeline.pInputAssemblyState = &assembly;
     pipeline.pViewportState = &vp;
-    pipeline.pRasterizationState = &raster;
+    pipeline.pRasterizationState = &output.raster;
     pipeline.pMultisampleState = &multisample;
     pipeline.pColorBlendState = &blend;
     pipeline.pDepthStencilState = &depth.state;
@@ -350,8 +383,17 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
     DepthAttachment depth;
     status = depthInput(dev, context, extent, depth);
     if (status != SVGA3_VLKN_SUCCESS) return status;
+    OutputState output;
+    status = outputState(backend, context, output);
+    if (status != SVGA3_VLKN_SUCCESS) return status;
+    if (output.blend.blendEnable) {
+        VkFormatProperties properties{};
+        backend.dispatch().vkGetPhysicalDeviceFormatProperties(backend.physicalDevice(), surface->vkFormat(), &properties);
+        if (!(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT))
+            return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
+    }
     VkRect2D scissor{{0, 0}, extent};
-    if (context.scissorCount) {
+    if (output.useScissor && context.scissorCount) {
         const auto &rect = context.scissors[0];
         const int32_t l = std::clamp(rect.left, 0, int32_t(extent.width));
         const int32_t t = std::clamp(rect.top, 0, int32_t(extent.height));
@@ -363,7 +405,7 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
     const VkImageView view = surface->getRenderTargetView(color->second.mip, color->second.firstLayer);
     if (!view) return SVGA3_VLKN_ERROR_PIPELINE_CREATION;
     DrawObjects objects{backend};
-    status = createPipeline(objects, *vs, *ps, surface->vkFormat(), view, extent, topology, input, depth);
+    status = createPipeline(objects, *vs, *ps, surface->vkFormat(), view, extent, topology, input, depth, output);
     if (status != SVGA3_VLKN_SUCCESS) return status;
 
     dev->contextMgr->endAllRenderPasses();
@@ -387,6 +429,10 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
     GraphicsDrawState state{};
     state.viewport = viewport;
     state.scissor = scissor;
+    state.blendConstants = context.blendFactor;
+    state.constantBias = output.raster.depthBiasConstantFactor;
+    state.slopeBias = output.raster.depthBiasSlopeFactor;
+    state.biasClamp = output.raster.depthBiasClamp;
     state.stencil[0] = {depth.state.front.reference, depth.state.back.reference};
     state.stencil[1] = {depth.state.front.compareMask, depth.state.back.compareMask};
     state.stencil[2] = {depth.state.front.writeMask, depth.state.back.writeMask};
