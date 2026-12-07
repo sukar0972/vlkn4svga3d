@@ -257,7 +257,8 @@ public:
                          uint32_t srcMip = 0,
                          uint32_t srcFace = 0,
                          uint32_t dstMip = 0,
-                         uint32_t dstFace = 0);
+                         uint32_t dstFace = 0,
+                         bool deferCompletion = false);
 
     Svga3VlknStatus stretchBlt(uint32_t srcSid,
                                uint32_t dstSid,

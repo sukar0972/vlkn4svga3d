@@ -750,6 +750,27 @@ int main() {
     svga3_vlkn_device_wait_idle(d);
     CHECK((fb[9 * 32 + 9] & 0x00FFFFFF) == 0x123456);
     CHECK((fb[31 * 32 + 31] & 0x00FFFFFF) == (mip0[31 * 32 + 31] & 0x00FFFFFF));
+    const Svga3GbDefineSurface screenCopy{28, 0, SVGA3D_A8R8G8B8, 1, 0, 0, {32, 32, 1}};
+    CHECK(packet(d, 1097, screenCopy) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1126, Svga3GbBindScreenTarget{0, {28, 0, 0}}) == SVGA3_VLKN_SUCCESS);
+    struct {
+        SVGA3dCmdSurfaceCopy header;
+        SVGA3dCopyBox box;
+    } copyToScreen{{{10, 0, 0}, {28, 0, 0}}, {0, 0, 0, 32, 32, 1, 0, 0, 0}};
+    CHECK(svga3_vlkn_device_wait_idle(d) == SVGA3_VLKN_SUCCESS);
+    d->backend->enablePerformanceCounters(true);
+    d->backend->resetPerformanceCounters();
+    std::fill(fb.begin(), fb.end(), 0);
+    CHECK(packet(d, SVGA_3D_CMD_SURFACE_COPY, copyToScreen) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->backend->performanceCounters()->queueSubmissions == 0);
+    CHECK(packet(d, 1127, Svga3GbUpdateScreenTarget{0, 0, 0, 32, 32}) == SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_device_wait_idle(d) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->backend->performanceCounters()->queueSubmissions == 1);
+    d->backend->enablePerformanceCounters(false);
+    CHECK((fb[9 * 32 + 9] & 0x00FFFFFF) == 0x123456);
+    CHECK(packet(d, 1098, Svga3GbSid{28}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1126, Svga3GbBindScreenTarget{0, {10, 0, 0}}) == SVGA3_VLKN_SUCCESS);
+
     /* Unbinding and updating blanks the target (vmwgfx plane disable). */
     CHECK(packet(d, 1126, Svga3GbBindScreenTarget{0, {SVGA3D_INVALID_ID, 0, 0}}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1127, Svga3GbUpdateScreenTarget{0, 0, 0, 32, 32}) == SVGA3_VLKN_SUCCESS);

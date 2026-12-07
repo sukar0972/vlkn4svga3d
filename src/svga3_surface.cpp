@@ -1885,7 +1885,8 @@ Svga3VlknStatus VlknSurfaceManager::copy(uint32_t srcSid,
                                         uint32_t srcMip,
                                         uint32_t srcFace,
                                         uint32_t dstMip,
-                                        uint32_t dstFace)
+                                        uint32_t dstFace,
+                                        bool deferCompletion)
 {
     VlknSurface *src = getSurface(srcSid);
     VlknSurface *dst = getSurface(dstSid);
@@ -2104,7 +2105,7 @@ Svga3VlknStatus VlknSurfaceManager::copy(uint32_t srcSid,
     }
 
     /* The destination's contents changed: invalidate its readback cache. */
-    if (m_batchImageTransfers && numBoxes == 1 && src != dst && src->image() && dst->image() &&
+    if ((m_batchImageTransfers || deferCompletion) && numBoxes == 1 && src != dst && src->image() && dst->image() &&
         !(src->buffer() && dst->buffer()))
         return SVGA3_VLKN_SUCCESS;
     return m_backend->flushCommandBuffer();

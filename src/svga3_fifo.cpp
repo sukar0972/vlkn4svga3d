@@ -112,9 +112,17 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
             offset += numBoxes * sizeof(SVGA3dCopyBox);
 
             if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
+            // A copy into the primary screen target is usually followed by a
+            // screen update. Let that update submit both transfers together.
+            const bool screenCopy = dev->guestBacked && std::any_of(dev->screenTargets.begin(),
+                dev->screenTargets.end(), [&](const auto &entry) {
+                    const auto &target = entry.second;
+                    return target.bound && !target.xRoot && !target.yRoot && target.sid == pCmd->dest.sid &&
+                           target.face == pCmd->dest.face && target.mip == pCmd->dest.mipmap;
+                });
             Svga3VlknStatus st = dev->surfaceMgr->copy(pCmd->src.sid, pCmd->dest.sid, boxes, numBoxes,
                                                        pCmd->src.mipmap, pCmd->src.face,
-                                                       pCmd->dest.mipmap, pCmd->dest.face);
+                                                       pCmd->dest.mipmap, pCmd->dest.face, screenCopy);
             *bytesRead = offset;
             return st;
         }
