@@ -42,20 +42,34 @@ int main() {
     const uint32_t mob[] = {3, 7, 0, 0};
     CHECK(packet(d, 1093, mob, sizeof(mob)) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1145, bind, sizeof(bind)) == SVGA3_VLKN_SUCCESS);
-    CHECK(d->dxContexts.at(cid) == 3);
+    CHECK(d->dxContexts.at(cid).mobid == 3);
     const uint32_t restore[] = {second, 3, 1};
     size_t read = 123;
     CHECK(svga3_vlkn::svga3_dx_dispatch(d, 1145, (const uint8_t*)restore,
                                        sizeof(restore), &read) == SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND);
     CHECK(read == 0);
-    CHECK(d->dxContexts.at(second) == SVGA3D_INVALID_ID);
+    CHECK(d->dxContexts.at(second).mobid == SVGA3D_INVALID_ID);
     bind[1] = SVGA3D_INVALID_ID;
     CHECK(packet(d, 1145, bind, sizeof(bind)) == SVGA3_VLKN_SUCCESS);
-    CHECK(d->dxContexts.at(cid) == SVGA3D_INVALID_ID);
+    CHECK(d->dxContexts.at(cid).mobid == SVGA3D_INVALID_ID);
     bind[1] = 3;
     CHECK(packet(d, 1145, bind, sizeof(bind)) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, &mob[0], 4) == SVGA3_VLKN_SUCCESS);
-    CHECK(d->dxContexts.at(cid) == SVGA3D_INVALID_ID);
+    CHECK(d->dxContexts.at(cid).mobid == SVGA3D_INVALID_ID);
+    uint32_t batch[] = {1160, 4, 5, 1160, 4, 99, 1160, 4, 3};
+    size_t offset = 0;
+    CHECK(svga3_vlkn_command_buffer_execute(d, cid, batch, sizeof(batch), &offset) ==
+          SVGA3_VLKN_ERROR_INVALID_PARAM);
+    CHECK(offset == 12);
+    CHECK(d->dxContexts.at(cid).topology == 5);
+    CHECK(d->dxContexts.at(second).topology == 0);
+    CHECK(svga3_vlkn_command_buffer_execute(d, second, batch + 6, 12, &offset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(offset == 12);
+    CHECK(d->dxContexts.at(second).topology == 3);
+    CHECK(svga3_vlkn_command_buffer_execute(d, third, batch, sizeof(batch), &offset) ==
+          SVGA3_VLKN_ERROR_NOT_FOUND);
+    CHECK(offset == 0);
     CHECK(packet(d, 1144, &cid, 4) == SVGA3_VLKN_SUCCESS);
     CHECK(d->contextMgr->getContext(cid) != nullptr);
     CHECK(packet(d, 1144, &cid, 4) == SVGA3_VLKN_ERROR_NOT_FOUND);

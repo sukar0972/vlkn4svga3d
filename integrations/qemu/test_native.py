@@ -22,12 +22,12 @@ def packet(command, *values):
 
 
 class TestMachine:
-    def __init__(self, binary, directory, kernel=None):
+    def __init__(self, binary, directory, kernel=None, dx=False):
         self.log = open(directory / 'qemu.log', 'w')
         args = [
             binary, '-machine', 'q35', '-accel', 'tcg', '-m', '64',
             '-nodefaults', '-display', 'none', '-S',
-            '-device', 'vmware-svga,vlkn=on,addr=02.0',
+            '-device', 'vmware-svga,vlkn=on,addr=02.0' + (',vlkn-dx=on' if dx else ''),
             '-qtest', f'unix:{directory}/qtest.sock,server=on,wait=off',
             '-qmp', f'unix:{directory}/qmp.sock,server=on,wait=off',
         ]
@@ -154,6 +154,40 @@ class TestMachine:
         self.log.close()
 
 
+def test_command_buffers(binary, directory):
+    machine = TestMachine(binary, directory, dx=True)
+    try:
+        machine.configure()
+        header, commands = 0x100000, 0x101000
+
+        def submit(data, queue=0, flags=0, cid=0, pointer=commands):
+            machine.write(commands, data)
+            machine.write(header, dwords(0, 0, 0, 0, flags, len(data), pointer, 0, 0, cid, *([0] * 6)))
+            machine.reg(49, 0)
+            machine.reg(48, header | queue)
+            return struct.unpack('<II', machine.read(header, 8))
+
+        machine.qt('outl 0xc008 0xffffffff')
+        assert submit(packet(1143, 7)) == (6, 0)                     # queue stopped
+        assert int(machine.qt('inl 0xc008'), 0) & 0x10
+        machine.qt('outl 0xc008 0xffffffff')
+        assert submit(dwords(1, 1, 0), queue=0x3f, flags=1) == (1, 0)         # start queue
+        assert not int(machine.qt('inl 0xc008'), 0) & 0x08
+        assert submit(packet(1143, 7)) == (1, 0)
+        assert int(machine.qt('inl 0xc008'), 0) & 0x08
+        assert submit(packet(1160, 5), flags=2, cid=7) == (1, 0)
+        assert submit(packet(1160, 5), flags=2, cid=8) == (3, 0)
+        assert submit(packet(1160, 3) + packet(1160, 99), flags=2, cid=7) == (3, 12)
+        assert submit(dwords(1160, 4), flags=2, cid=7) == (3, 0)
+        assert submit(packet(1160, 5), flags=4) == (4, 0)            # MOB transport unimplemented
+        assert submit(packet(1160, 5), pointer=0xd0000000) == (4, 0)  # Unmapped address rejected
+        assert submit(packet(1144, 7)) == (1, 0)
+        assert submit(dwords(1, 0, 0), queue=0x3f) == (1, 0)         # stop queue
+        print('Native QEMU physical command buffers and DX context routing: PASS')
+    finally:
+        machine.close()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('qemu')
@@ -168,6 +202,10 @@ def main():
         machine = TestMachine(os.path.abspath(args.qemu), directory)
         try:
             size = machine.configure()
+            machine.write(0x100000, dwords(0) * 16)
+            machine.reg(49, 0)
+            machine.reg(48, 0x10003f)
+            assert machine.read(0x100000, 8) == dwords(0, 0), 'command transport enabled by default'
             wire = packet(1040, 1, 1 << 6, 2, 1, 0, 0, 0, 0, 0, 16, 16, 1)
             wire += packet(1045, 1)
             wire += packet(1050, 1, 2, 1, 0, 0)
@@ -266,6 +304,8 @@ def main():
         assert '[Vulkan Validation ERROR]' not in log and '[Vulkan Validation WARN]' not in log, str(path)
     result = json.loads((output / 'result.json').read_text())
     result['passed'] = True
+    with tempfile.TemporaryDirectory(prefix='vlkn-cb-') as temp:
+        test_command_buffers(os.path.abspath(args.qemu), pathlib.Path(temp))
     (output / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
 
 

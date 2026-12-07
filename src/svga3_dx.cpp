@@ -29,7 +29,7 @@ static Svga3VlknStatus copyBuffer(::Svga3VlknDevice *dev, const SVGA3dCmdDXBuffe
 
 Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
                                 const uint8_t *payload, size_t payloadSize,
-                                size_t *bytesRead) {
+                                size_t *bytesRead, uint32_t dxContext) {
     if (!dev || !bytesRead || (!payload && payloadSize))
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
     *bytesRead = 0;
@@ -43,6 +43,18 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
         if (status == SVGA3_VLKN_SUCCESS) *bytesRead = sizeof(copy);
         return status;
     }
+    if (cmd == SVGA_3D_CMD_DX_SET_TOPOLOGY) {
+        uint32_t topology;
+        if (payloadSize != sizeof(topology)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        auto context = dev->dxContexts.find(dxContext);
+        if (context == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        memcpy(&topology, payload, sizeof(topology));
+        if (topology < SVGA3D_PRIMITIVE_TRIANGLELIST || topology > 10)
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        context->second.topology = topology;
+        *bytesRead = sizeof(topology);
+        return SVGA3_VLKN_SUCCESS;
+    }
     if (cmd == SVGA_3D_CMD_DX_BIND_CONTEXT) {
         SVGA3dCmdDXBindContext bind;
         if (payloadSize != sizeof(bind))
@@ -55,7 +67,7 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
             // Context state restoration requires the DX pipeline state.
             if (bind.validContents) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
         }
-        context->second = bind.mobid;
+        context->second.mobid = bind.mobid;
         *bytesRead = sizeof(bind);
         return SVGA3_VLKN_SUCCESS;
     }
@@ -70,7 +82,7 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
         if (dev->dxContexts.count(cid)) return SVGA3_VLKN_ERROR_ALREADY_EXISTS;
         if (dev->dxContexts.size() >= dev->dxContextLimit)
             return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
-        try { dev->dxContexts.emplace(cid, SVGA3D_MOBID_INVALID); }
+        try { dev->dxContexts.try_emplace(cid); }
         catch (const std::bad_alloc &) { return SVGA3_VLKN_ERROR_OUT_OF_MEMORY; }
     } else if (!dev->dxContexts.erase(cid)) {
         return SVGA3_VLKN_ERROR_NOT_FOUND;

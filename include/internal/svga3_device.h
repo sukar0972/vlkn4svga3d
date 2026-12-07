@@ -43,7 +43,11 @@ struct Svga3VlknDevice {
     std::unique_ptr<svga3_vlkn::VlknContextManager> contextMgr;
     std::unique_ptr<svga3_vlkn::GuestMemoryManager> guestMem;
 
-    std::unordered_map<uint32_t, uint32_t> dxContexts;  // cid -> bound MOB
+    struct DxContext {
+        uint32_t mobid = SVGA3D_INVALID_ID;
+        uint32_t topology = SVGA3D_PRIMITIVE_INVALID;
+    };
+    std::unordered_map<uint32_t, DxContext> dxContexts;
     size_t dxContextLimit = 256;
     bool asyncFences = false;  // FENCE submits; the host reports completion
     bool guestBacked = false;  // GB commands are rejected unless advertised
@@ -73,7 +77,7 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                                   uint32_t cmd,
                                   const uint8_t *payload,
                                   size_t payloadSize,
-                                  size_t *bytesRead);
+                                  size_t *bytesRead, uint32_t dxContext = SVGA3D_INVALID_ID);
 
 /* Present rendered client window surfaces to framebuffer */
 Svga3VlknStatus svga3_vlkn_present_client_surfaces(Svga3VlknDevice *dev, const char *reason);

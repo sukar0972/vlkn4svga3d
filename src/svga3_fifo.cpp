@@ -32,7 +32,7 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                                   uint32_t cmd,
                                   const uint8_t *payload,
                                   size_t payloadSize,
-                                  size_t *bytesRead)
+                                  size_t *bytesRead, uint32_t dxContext)
 {
     *bytesRead = 0;
 
@@ -946,7 +946,7 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                 return svga3_gb_dispatch(dev, cmd, payload, payloadSize, bytesRead);
             }
             if (cmd >= SVGA_3D_CMD_DX_BASE && cmd < SVGA_3D_CMD_DX_MAX) {
-                return svga3_dx_dispatch(dev, cmd, payload, payloadSize, bytesRead);
+                return svga3_dx_dispatch(dev, cmd, payload, payloadSize, bytesRead, dxContext);
             }
             if (cmd >= SVGA_3D_CMD_BASE && cmd < SVGA_3D_CMD_FUTURE_MAX) {
                 /* Skip unrecognized 3D command gracefully when bounded by header */
@@ -979,15 +979,17 @@ Svga3VlknStatus svga3_vlkn_fifo_packet_size(const void *buffer, size_t available
     return SVGA3_VLKN_SUCCESS;
 }
 
-Svga3VlknStatus svga3_vlkn_fifo_execute(Svga3VlknDevice *dev,
-                                        const void *commandBuffer,
-                                        size_t bufferSizeBytes,
-                                        size_t *bytesConsumed)
+static Svga3VlknStatus executeCommands(Svga3VlknDevice *dev, const void *commandBuffer,
+                                      size_t bufferSizeBytes, size_t *bytesConsumed,
+                                      uint32_t dxContext, bool strict)
 {
     if (bytesConsumed) *bytesConsumed = 0;
     if (!dev || !commandBuffer || bufferSizeBytes < sizeof(uint32_t))
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
+    if (strict && !dev->guestBacked) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+    if (dxContext != SVGA3D_INVALID_ID && !dev->dxContexts.count(dxContext))
+        return SVGA3_VLKN_ERROR_NOT_FOUND;
     const uint8_t *ptr = reinterpret_cast<const uint8_t*>(commandBuffer);
     size_t remaining = bufferSizeBytes;
     size_t totalConsumed = 0;
@@ -1018,7 +1020,7 @@ Svga3VlknStatus svga3_vlkn_fifo_execute(Svga3VlknDevice *dev,
             st = SVGA3_VLKN_SUCCESS;
         } else {
             try {
-                st = svga3_vlkn::processFifoPacket(dev, cmd, ptr + headerBytes, payloadSize, &packetRead);
+                st = svga3_vlkn::processFifoPacket(dev, cmd, ptr + headerBytes, payloadSize, &packetRead, dxContext);
             } catch (const std::bad_alloc &) {
                 st = SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
             }
@@ -1031,9 +1033,9 @@ Svga3VlknStatus svga3_vlkn_fifo_execute(Svga3VlknDevice *dev,
         totalConsumed += packetBytes;
         dev->stats.totalCommandsProcessed++;
         const bool isDx = (cmd >= SVGA_3D_CMD_DX_BASE && cmd < SVGA_3D_CMD_DX_MAX);
-        const bool skipUnsupported = (st == SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND) && (!is3D || isDx);
+        const bool skipUnsupported = !strict && (st == SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND) && (!is3D || isDx);
         if (st != SVGA3_VLKN_SUCCESS && !skipUnsupported) {
-            if (bytesConsumed) *bytesConsumed = totalConsumed;
+            if (bytesConsumed) *bytesConsumed = strict ? totalConsumed - packetBytes : totalConsumed;
             return st;
         }
     }
@@ -1044,6 +1046,18 @@ Svga3VlknStatus svga3_vlkn_fifo_execute(Svga3VlknDevice *dev,
 
     if (bytesConsumed) *bytesConsumed = totalConsumed;
     return SVGA3_VLKN_SUCCESS;
+}
+
+Svga3VlknStatus svga3_vlkn_fifo_execute(Svga3VlknDevice *dev, const void *commandBuffer,
+                                        size_t bufferSizeBytes, size_t *bytesConsumed)
+{
+    return executeCommands(dev, commandBuffer, bufferSizeBytes, bytesConsumed, SVGA3D_INVALID_ID, false);
+}
+
+Svga3VlknStatus svga3_vlkn_command_buffer_execute(Svga3VlknDevice *dev, uint32_t dxContext,
+                                                  const void *commands, size_t bytes, size_t *errorOffset)
+{
+    return executeCommands(dev, commands, bytes, errorOffset, dxContext, true);
 }
 
 } // extern "C"

@@ -25,6 +25,8 @@
 
 /* Guest-backed object registers and capability (VMware svga_reg.h). */
 #define VLKN_CAP_GBOBJECTS                 0x08000000u
+#define VLKN_REG_COMMAND_LOW               48
+#define VLKN_REG_COMMAND_HIGH              49
 #define VLKN_REG_MAX_PRIMARY_MEM           50
 #define VLKN_REG_SUGGESTED_GBOBJECT_MEM_KB 51
 #define VLKN_REG_DEV_CAP                   52
@@ -33,6 +35,22 @@
 #define VLKN_REG_MOB_MAX_SIZE              57
 #define VLKN_CMD_DEFINE_GB_SCREENTARGET    1124
 #define VLKN_SCREENTARGET_MAX              8192
+
+/* vmwgfx/device_include/svga_reg.h: physical command buffer transport. */
+enum {
+    VLKN_CB_CONTEXT_MASK = 0x3f,
+    VLKN_CB_DEVICE_CONTEXT = 0x3f,
+    VLKN_CB_FLAG_NO_IRQ = 1 << 0,
+    VLKN_CB_FLAG_DX_CONTEXT = 1 << 1,
+    VLKN_CB_COMPLETED = 1,
+    VLKN_CB_COMMAND_ERROR = 3,
+    VLKN_CB_HEADER_ERROR = 4,
+    VLKN_CB_SUBMISSION_ERROR = 6,
+    VLKN_IRQ_COMMAND_BUFFER = 1 << 3,
+    VLKN_IRQ_COMMAND_ERROR = 1 << 4,
+    VLKN_DC_START_STOP_CONTEXT = 1,
+    VLKN_DC_PREEMPT = 2,
+};
 
 struct VlknSvga {
     Svga3VlknDevice *device;
@@ -66,6 +84,8 @@ struct VlknSvga {
      * SVGA_REG_DEV_CAP and scans out through screen targets. */
     bool guest_backed;
     uint32_t dev_cap_index;
+    uint32_t command_high;
+    bool command_context_enabled;
     /* Screen targets are shown from a host-owned buffer, not guest VRAM:
      * the guest keeps its own buffers in VRAM (vmwgfx places its front
      * buffer at offset 0), and real screen targets never scan VRAM out. */
@@ -261,9 +281,18 @@ void vlkn_svga_irq_ack(VlknSvga *s, uint32_t flags)
     update_irq(s);
 }
 
+static void submit_command_buffer(VlknSvga *s, uint32_t low);
+
 void vlkn_svga_reg_write(VlknSvga *s, uint32_t reg, uint32_t value)
 {
     if (!s) return;
+    if (reg == VLKN_REG_COMMAND_HIGH || reg == VLKN_REG_COMMAND_LOW) {
+        if (s->guest_backed) {
+            if (reg == VLKN_REG_COMMAND_HIGH) s->command_high = value;
+            else submit_command_buffer(s, value);
+        }
+        return;
+    }
     if (reg == VLKN_REG_DEV_CAP) {
         s->dev_cap_index = value;
         return;
@@ -339,6 +368,8 @@ void vlkn_svga_reset(VlknSvga *s)
     s->screen_active = false;
     s->gmrfb_defined = false;
     s->dev_cap_index = 0;
+    s->command_high = 0;
+    s->command_context_enabled = false;
     /* The console's next mode is VRAM-backed again; keep the old buffer
      * alive until vlkn_svga_free, since the current surface may still use it. */
     s->scanout_width = s->scanout_height = 0;
@@ -611,6 +642,89 @@ static bool is_screen_command(uint32_t cmd)
            cmd == SVGA_CMD_ANNOTATION_COPY;
 }
 
+static int execute_packet(VlknSvga *s, uint8_t *fifo, const uint8_t *packet,
+                          size_t packet_size, uint32_t dx_context, bool command_buffer)
+{
+    uint32_t cmd = ldl_le_p(packet);
+    if (is_screen_command(cmd)) {
+        screen_command(s, cmd, packet, packet_size);
+        return (int)packet_size;
+    }
+    /* The primary screen target becomes the console mode before the library
+     * presents into VRAM. Body: stid, width, height, xRoot, yRoot, ... */
+    uint32_t primary_width = 0, primary_height = 0;   /* applied once accepted */
+    if (s->guest_backed && cmd == VLKN_CMD_DEFINE_GB_SCREENTARGET) {
+        /* Validate the whole body first; a primary target the console cannot
+         * show is dropped so the renderer never presents to a stale mode. */
+        if (packet_size < 8 + 7 * 4 || ldl_le_p(packet + 4) < 7 * 4) {
+            return command_buffer ? -1 : (int)packet_size;
+        }
+        const uint32_t stid = ldl_le_p(packet + 8), width = ldl_le_p(packet + 12);
+        const uint32_t height = ldl_le_p(packet + 16);
+        const int32_t x = (int32_t)ldl_le_p(packet + 20), y = (int32_t)ldl_le_p(packet + 24);
+        if (stid == 0) {
+            if (x != 0 || y != 0 || !width || !height ||
+                width > VLKN_SCREENTARGET_MAX || height > VLKN_SCREENTARGET_MAX ||
+                (uint64_t)width * height * 4 > memory_region_size(s->vram)) {
+                error_report_once("SVGA3D: unsupported primary screen target %ux%u at %d,%d",
+                                  width, height, x, y);
+                return command_buffer ? -1 : (int)packet_size;
+            }
+            primary_width = width;
+            primary_height = height;
+        }
+    }
+    if (vlkn_svga_owns_display(s)) {
+        const uint32_t pitch = s->scanout_width * 4;
+        if (svga3_vlkn_device_set_framebuffer(s->device, s->scanout_mem, 0,
+                (size_t)pitch * s->scanout_height, s->scanout_width, s->scanout_height,
+                pitch, 32) != SVGA3_VLKN_SUCCESS ||
+            svga3_vlkn_device_set_vram(s->device, memory_region_get_ram_ptr(s->vram),
+                pci_get_bar_addr(s->pci, 1), memory_region_size(s->vram)) != SVGA3_VLKN_SUCCESS) {
+            return -1;
+        }
+    } else {
+        DisplaySurface *surface = qemu_console_surface(s->console);
+        if (!surface) {
+            return -1;
+        }
+        uint32_t width = surface_width(surface), height = surface_height(surface);
+        if (svga3_vlkn_device_set_framebuffer(s->device,
+                memory_region_get_ram_ptr(s->vram), pci_get_bar_addr(s->pci, 1),
+                memory_region_size(s->vram), width, height,
+                surface_stride(surface), surface_bits_per_pixel(surface)) != SVGA3_VLKN_SUCCESS ||
+            svga3_vlkn_device_set_vram(s->device, NULL, 0, 0) != SVGA3_VLKN_SUCCESS) {
+            return -1;
+        }
+    }
+    size_t consumed = 0;
+    Svga3VlknStatus status = command_buffer ?
+        svga3_vlkn_command_buffer_execute(s->device, dx_context, packet, packet_size, &consumed) :
+        svga3_vlkn_fifo_execute(s->device, packet, packet_size, &consumed);
+    if (status != SVGA3_VLKN_SUCCESS) {
+        error_report_once("SVGA3D command %u failed: %d", cmd, status);
+    } else if (primary_width) {
+        s->screen_width = primary_width;
+        s->screen_height = primary_height;
+        show_screen_target(s, primary_width, primary_height);
+    }
+    if (cmd == SVGA_CMD_FENCE) {
+        if (status != SVGA3_VLKN_SUCCESS || consumed != packet_size) {
+            return -1;
+        }
+        if (s->async_fences) {
+            queue_fence(s, ldl_le_p(packet + 4));
+        } else if (fifo) {
+            stl_le_p(fifo + SVGA_FIFO_FENCE * 4, ldl_le_p(packet + 4));
+        }
+    }
+    if (command_buffer && status != SVGA3_VLKN_SUCCESS) return -1;
+    if (consumed == 0 || consumed > packet_size) {
+        return -1;
+    }
+    return (int)consumed;
+}
+
 int vlkn_svga_dispatch(VlknSvga *s, uint8_t *fifo, uint32_t min,
                        uint32_t max, uint32_t next, uint32_t stop)
 {
@@ -645,81 +759,83 @@ int vlkn_svga_dispatch(VlknSvga *s, uint8_t *fifo, uint32_t min,
     if (packet_size < 4 || ldl_le_p(packet) != cmd) {
         return -1;   /* rewritten while being copied */
     }
-    if (is_screen_command(cmd)) {
-        screen_command(s, cmd, packet, packet_size);
-        return (int)packet_size;
+    return execute_packet(s, fifo, packet, packet_size, SVGA3D_INVALID_ID, false);
+}
+
+static bool execute_device_command(VlknSvga *s, const uint8_t *commands, uint32_t length)
+{
+    /* The transport executes synchronously, so PREEMPT has no queued work. */
+    if (length != 12) return false;
+    uint32_t command = ldl_le_p(commands);
+    uint32_t first = ldl_le_p(commands + 4);
+    uint32_t second = ldl_le_p(commands + 8);
+    if (command == VLKN_DC_START_STOP_CONTEXT && first <= 1 && second == 0) {
+        s->command_context_enabled = first != 0;
+        return true;
     }
-    /* The primary screen target becomes the console mode before the library
-     * presents into VRAM. Body: stid, width, height, xRoot, yRoot, ... */
-    uint32_t primary_width = 0, primary_height = 0;   /* applied once accepted */
-    if (s->guest_backed && cmd == VLKN_CMD_DEFINE_GB_SCREENTARGET) {
-        /* Validate the whole body first; a primary target the console cannot
-         * show is dropped so the renderer never presents to a stale mode. */
-        if (packet_size < 8 + 7 * 4 || ldl_le_p(packet + 4) < 7 * 4) {
-            return (int)packet_size;
-        }
-        const uint32_t stid = ldl_le_p(packet + 8), width = ldl_le_p(packet + 12);
-        const uint32_t height = ldl_le_p(packet + 16);
-        const int32_t x = (int32_t)ldl_le_p(packet + 20), y = (int32_t)ldl_le_p(packet + 24);
-        if (stid == 0) {
-            if (x != 0 || y != 0 || !width || !height ||
-                width > VLKN_SCREENTARGET_MAX || height > VLKN_SCREENTARGET_MAX ||
-                (uint64_t)width * height * 4 > memory_region_size(s->vram)) {
-                error_report_once("SVGA3D: unsupported primary screen target %ux%u at %d,%d",
-                                  width, height, x, y);
-                return (int)packet_size;
+    return command == VLKN_DC_PREEMPT && first == 0 && second <= 1;
+}
+
+static void submit_command_buffer(VlknSvga *s, uint32_t low)
+{
+    uint32_t context = low & VLKN_CB_CONTEXT_MASK;
+    uint64_t address = ((uint64_t)s->command_high << 32) | (low & ~VLKN_CB_CONTEXT_MASK);
+    uint8_t header[64];
+    if (!guest_read(s, address, header, sizeof(header))) return;
+
+    uint32_t flags = ldl_le_p(header + 16);
+    uint32_t length = ldl_le_p(header + 20);
+    uint64_t commands_address = ldq_le_p(header + 24);
+    uint32_t offset = ldl_le_p(header + 32);
+    uint32_t dx_context = (flags & VLKN_CB_FLAG_DX_CONTEXT) ?
+        ldl_le_p(header + 36) : SVGA3D_INVALID_ID;
+    uint32_t status = VLKN_CB_HEADER_ERROR;
+
+    /* Only physical buffers in queue 0 and the device context are supported. */
+    if (!ldl_le_p(header) && !(flags & ~(VLKN_CB_FLAG_NO_IRQ | VLKN_CB_FLAG_DX_CONTEXT)) &&
+        length && length <= 512 * KiB && !(length & 3) && !offset &&
+        !(commands_address & 3) && !ldq_le_p(header + 40) &&
+        !ldq_le_p(header + 48) && !ldq_le_p(header + 56) &&
+        (!(flags & VLKN_CB_FLAG_DX_CONTEXT) || dx_context != SVGA3D_INVALID_ID)) {
+        if ((context == 0 && s->command_context_enabled) ||
+            (context == VLKN_CB_DEVICE_CONTEXT && !(flags & VLKN_CB_FLAG_DX_CONTEXT))) {
+            g_autofree uint8_t *commands = g_malloc(length);
+            if (guest_read(s, commands_address, commands, length)) {
+                status = VLKN_CB_COMMAND_ERROR;
+                if (context == VLKN_CB_DEVICE_CONTEXT) {
+                    if (execute_device_command(s, commands, length)) status = VLKN_CB_COMPLETED;
+                } else {
+                    while (offset < length) {
+                        size_t packet_size;
+                        if (svga3_vlkn_fifo_packet_size(commands + offset, length - offset,
+                                                       &packet_size) != SVGA3_VLKN_SUCCESS ||
+                            execute_packet(s, (uint8_t *)s->fifo, commands + offset, packet_size,
+                                           dx_context, true) != (int)packet_size) {
+                            break;
+                        }
+                        offset += packet_size;
+                    }
+                    if (offset == length) status = VLKN_CB_COMPLETED;
+                    if (svga3_vlkn_device_submit(s->device) != SVGA3_VLKN_SUCCESS)
+                        status = VLKN_CB_SUBMISSION_ERROR;
+                    vlkn_svga_deliver_presents(s);
+                }
             }
-            primary_width = width;
-            primary_height = height;
-        }
-    }
-    if (vlkn_svga_owns_display(s)) {
-        const uint32_t pitch = s->scanout_width * 4;
-        if (svga3_vlkn_device_set_framebuffer(s->device, s->scanout_mem, 0,
-                (size_t)pitch * s->scanout_height, s->scanout_width, s->scanout_height,
-                pitch, 32) != SVGA3_VLKN_SUCCESS ||
-            svga3_vlkn_device_set_vram(s->device, memory_region_get_ram_ptr(s->vram),
-                pci_get_bar_addr(s->pci, 1), memory_region_size(s->vram)) != SVGA3_VLKN_SUCCESS) {
-            return -1;
-        }
-    } else {
-        DisplaySurface *surface = qemu_console_surface(s->console);
-        if (!surface) {
-            return -1;
-        }
-        uint32_t width = surface_width(surface), height = surface_height(surface);
-        if (svga3_vlkn_device_set_framebuffer(s->device,
-                memory_region_get_ram_ptr(s->vram), pci_get_bar_addr(s->pci, 1),
-                memory_region_size(s->vram), width, height,
-                surface_stride(surface), surface_bits_per_pixel(surface)) != SVGA3_VLKN_SUCCESS ||
-            svga3_vlkn_device_set_vram(s->device, NULL, 0, 0) != SVGA3_VLKN_SUCCESS) {
-            return -1;
-        }
-    }
-    size_t consumed = 0;
-    Svga3VlknStatus status = svga3_vlkn_fifo_execute(s->device, packet,
-                                                   packet_size, &consumed);
-    if (status != SVGA3_VLKN_SUCCESS) {
-        error_report_once("SVGA3D command %u failed: %d", cmd, status);
-    } else if (primary_width) {
-        s->screen_width = primary_width;
-        s->screen_height = primary_height;
-        show_screen_target(s, primary_width, primary_height);
-    }
-    if (cmd == SVGA_CMD_FENCE) {
-        if (status != SVGA3_VLKN_SUCCESS || consumed != packet_size) {
-            return -1;
-        }
-        if (s->async_fences) {
-            queue_fence(s, ldl_le_p(packet + 4));
         } else {
-            stl_le_p(fifo + SVGA_FIFO_FENCE * 4, ldl_le_p(packet + 4));
+            status = VLKN_CB_SUBMISSION_ERROR;
         }
     }
-    if (consumed == 0 || consumed > packet_size) {
-        return -1;
-    }
-    return (int)consumed;
+
+    uint32_t completion;
+    stl_le_p(&completion, status == VLKN_CB_COMMAND_ERROR ? offset : 0);
+    if (!guest_write(s, address + 4, &completion, sizeof(completion))) return;
+
+    /* The guest may poll status from another vCPU before the interrupt. */
+    smp_wmb();
+    stl_le_p(&completion, status);
+    if (!guest_write(s, address, &completion, sizeof(completion))) return;
+    if (status != VLKN_CB_COMPLETED) raise_irq(s, VLKN_IRQ_COMMAND_ERROR);
+    else if (!(flags & VLKN_CB_FLAG_NO_IRQ)) raise_irq(s, VLKN_IRQ_COMMAND_BUFFER);
 }
 
 void vlkn_svga_submit(VlknSvga *s, uint8_t *fifo, uint32_t min)
