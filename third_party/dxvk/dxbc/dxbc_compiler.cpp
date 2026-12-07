@@ -46,13 +46,8 @@ namespace dxvk {
       }
     }
     
-    // Set the memory model. This is the same for all shaders.
-    m_module.enableCapability(
-      spv::CapabilityVulkanMemoryModel);
-
-    m_module.setMemoryModel(
-      spv::AddressingModelLogical,
-      spv::MemoryModelVulkan);
+    // The renderer targets Vulkan 1.1 without the Vulkan memory model extension.
+    m_module.setMemoryModel(spv::AddressingModelLogical, spv::MemoryModelGLSL450);
     
     // Make sure our interface registers are clear
     for (uint32_t i = 0; i < DxbcMaxInterfaceRegs; i++) {
@@ -6263,6 +6258,7 @@ namespace dxvk {
         }
         
         if (m_vs.builtinBaseVertex == 0) {
+          m_module.enableCapability(spv::CapabilityDrawParameters);
           m_vs.builtinBaseVertex = emitNewBuiltinVariable({
             { DxbcScalarType::Uint32, 1, 0 },
             spv::StorageClassInput },
@@ -6291,6 +6287,7 @@ namespace dxvk {
         }
           
         if (m_vs.builtinBaseInstance == 0) {
+          m_module.enableCapability(spv::CapabilityDrawParameters);
           m_vs.builtinBaseInstance = emitNewBuiltinVariable({
             { DxbcScalarType::Uint32, 1, 0 },
             spv::StorageClassInput },
@@ -6859,10 +6856,11 @@ namespace dxvk {
   
   
   void DxbcCompiler::emitVsInit() {
-    m_module.enableCapability(spv::CapabilityClipDistance);
-    m_module.enableCapability(spv::CapabilityCullDistance);
-    m_module.enableCapability(spv::CapabilityDrawParameters);
-    
+    if (m_analysis->clipCullOut.numClipPlanes)
+      m_module.enableCapability(spv::CapabilityClipDistance);
+    if (m_analysis->clipCullOut.numCullPlanes)
+      m_module.enableCapability(spv::CapabilityCullDistance);
+
     // Standard input array
     emitDclInputArray(0);
     

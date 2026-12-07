@@ -7,12 +7,17 @@
 #ifndef SVGA3_DX_H
 #define SVGA3_DX_H
 #include "svga3_vlkn.h"
+#include "svga3_dx_shader.h"
 #include <array>
 #include <unordered_map>
 #define SVGA_3D_CMD_DX_BASE 1143
 #define SVGA_3D_CMD_DX_DEFINE_CONTEXT 1143
 #define SVGA_3D_CMD_DX_DESTROY_CONTEXT 1144
 #define SVGA_3D_CMD_DX_BIND_CONTEXT 1145
+#define SVGA_3D_CMD_DX_SET_SHADER 1150
+#define SVGA_3D_CMD_DX_DRAW 1152
+#define SVGA_3D_CMD_DX_SET_INPUT_LAYOUT 1157
+#define SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS 1158
 #define SVGA_3D_CMD_DX_SET_TOPOLOGY 1160
 #define SVGA_3D_CMD_DX_SET_RENDER_TARGETS 1161
 #define SVGA_3D_CMD_DX_SET_VIEWPORTS 1174
@@ -21,6 +26,11 @@
 #define SVGA_3D_CMD_DX_PRED_COPY_REGION 1178
 #define SVGA_3D_CMD_DX_DEFINE_RENDER_TARGET_VIEW 1187
 #define SVGA_3D_CMD_DX_DESTROY_RENDER_TARGET_VIEW 1188
+#define SVGA_3D_CMD_DX_DEFINE_ELEMENT_LAYOUT 1191
+#define SVGA_3D_CMD_DX_DESTROY_ELEMENT_LAYOUT 1192
+#define SVGA_3D_CMD_DX_DEFINE_SHADER 1201
+#define SVGA_3D_CMD_DX_DESTROY_SHADER 1202
+#define SVGA_3D_CMD_DX_BIND_SHADER 1203
 #define SVGA_3D_CMD_DX_BUFFER_COPY 1209
 // Upper bound covers the current extended protocol, including later DX opcodes.
 #define SVGA_3D_CMD_DX_MAX 1304
@@ -46,7 +56,27 @@ struct DxRenderTargetView {
     uint32_t sid, mip, firstLayer, layerCount;
 };
 
+struct DxInputElement {
+    uint32_t slot, offset, format, classification, stepRate, location;
+};
+
+struct DxVertexBuffer {
+    uint32_t sid = SVGA3D_INVALID_ID;
+    uint32_t stride = 0, offset = 0;
+};
+
+struct DxShader {
+    uint32_t type, bytes;
+    DxShaderCode code;
+};
+
 struct DxContext {
+    std::unordered_map<uint32_t, DxShader> shaders;
+    std::array<uint32_t, 2> activeShaders{SVGA3D_INVALID_ID, SVGA3D_INVALID_ID};
+    std::unordered_map<uint32_t, std::vector<DxInputElement>> inputLayouts;
+    std::array<DxVertexBuffer, 32> vertexBuffers{};
+    uint32_t inputLayout = SVGA3D_INVALID_ID;
+
     static constexpr size_t maxRenderTargetViews = 4096;
     std::unordered_map<uint32_t, DxRenderTargetView> renderTargetViews;
     std::array<uint32_t, 8> renderTargets;
@@ -65,6 +95,8 @@ static_assert(sizeof(DxViewport) == 24);
 static_assert(sizeof(DxScissorRect) == 16);
 
 
+Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
+                             uint32_t count, uint32_t first);
 Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
                                 const uint8_t *payload, size_t payloadSize,
                                 size_t *bytesRead, uint32_t dxContext = SVGA3D_INVALID_ID);

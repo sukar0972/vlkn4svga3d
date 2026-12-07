@@ -185,6 +185,161 @@ static Svga3VlknStatus renderTargetCommand(::Svga3VlknDevice *dev, DxContext &co
     }
 }
 
+// Until the general DXBC instruction validator is available, only admit the
+// straight-line vertex and pixel programs that the initial draw path supports.
+static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t type)
+{
+    if (count < 2 || code[1] < 3 || code[1] > count || code[1] > 256) return false;
+    const size_t codeWords = code[1];
+    if (count != codeWords) {
+        if (count - codeWords < 4 || code[codeWords] != 0x08a92d12) return false;
+        const uint32_t *signature = code + codeWords;
+        const uint64_t entries = uint64_t(signature[1]) + signature[2] + signature[3];
+        if (signature[3] || entries > 33 || count - codeWords != 4 + entries * 5) return false;
+        for (size_t i = 0; i < entries; ++i) {
+            const uint32_t *entry = signature + 4 + i * 5;
+            if (entry[0] >= 32 || entry[2] != 15 || entry[3] != 3 || entry[4] ||
+                (entry[1] && (type != 1 || i < signature[1] || entry[1] != 1)))
+                return false;
+        }
+    }
+    uint32_t inputs = 0, outputs = 0;
+    bool position = false;
+    for (size_t i = 2; i < code[1];) {
+        const uint32_t token = code[i];
+        const size_t length = token >> 24;
+        const uint32_t op = token & 0x00FFFFFF;
+        if (!length || length > code[1] - i) return false;
+
+        const uint32_t *ins = code + i;
+        if (op == 95 && type == 1 && length == 3 && ins[1] == 0x001010f2 && ins[2] < 32) {
+            inputs |= 1u << ins[2];
+        } else if (op == 103 && type == 1 && length == 4 && ins[1] == 0x001020f2 &&
+                   ins[2] < 32 && ins[3] == 1) {
+            outputs |= 1u << ins[2];
+            position = true;
+        } else if (op == 101 && type == 2 && length == 3 && ins[1] == 0x001020f2 && ins[2] == 0) {
+            outputs = 1;
+        } else if (op == 54 && length >= 5 && ins[1] == 0x001020f2 &&
+                   ins[2] < 32 && (outputs & (1u << ins[2]))) {
+            if (length == 5 && ins[3] == 0x00101e46) {
+                if (ins[4] >= 32 || !(inputs & (1u << ins[4]))) return false;
+            } else if (length != 8 || ins[3] != 0x00004002) {
+                return false;
+            }
+        } else if (op == 62 && length == 1 && i + 1 == code[1]) {
+            return type == 1 ? position : outputs != 0;
+        } else {
+            return false;
+        }
+        i += length;
+    }
+    return false;
+}
+
+static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
+                                    uint32_t cmd, const uint8_t *data, size_t size)
+{
+    if (cmd == SVGA_3D_CMD_DX_BIND_SHADER) {
+        uint32_t bind[4];
+        if (size != sizeof(bind)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        memcpy(bind, data, size);
+        const auto shader = context.shaders.find(bind[1]);
+        if (shader == context.shaders.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        if (bind[2] == SVGA3D_INVALID_ID) {
+            shader->second.code = {};
+            return SVGA3_VLKN_SUCCESS;
+        }
+        std::vector<uint32_t> words(shader->second.bytes / sizeof(uint32_t));
+        auto status = dev->guestMem->readGuest(GuestMemoryManager::mobPtr(bind[2], bind[3]),
+                                               words.data(), shader->second.bytes);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+        if (!supportedGuestShader(words.data(), words.size(), shader->second.type))
+            return SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER;
+        return compileDxShader(words.data(), words.size(), shader->second.type, shader->second.code);
+    }
+
+    uint32_t fields[3];
+    const size_t expected = cmd == SVGA_3D_CMD_DX_DEFINE_SHADER ? 12 :
+                            cmd == SVGA_3D_CMD_DX_SET_SHADER ? 8 : 4;
+    if (size != expected) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+    memcpy(fields, data, size);
+    const uint32_t id = fields[0];
+    if (cmd == SVGA_3D_CMD_DX_DESTROY_SHADER) {
+        if (!context.shaders.erase(id)) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        for (auto &active : context.activeShaders) {
+            if (active == id) active = SVGA3D_INVALID_ID;
+        }
+        return SVGA3_VLKN_SUCCESS;
+    }
+
+    const uint32_t type = fields[1];
+    if (!type || type > context.activeShaders.size()) return SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER;
+    if (cmd == SVGA_3D_CMD_DX_SET_SHADER) {
+        auto shader = context.shaders.find(id);
+        if (id != SVGA3D_INVALID_ID && (shader == context.shaders.end() || shader->second.type != type))
+            return SVGA3_VLKN_ERROR_NOT_FOUND;
+        context.activeShaders[type - 1] = id;
+        return SVGA3_VLKN_SUCCESS;
+    }
+
+    if (id == SVGA3D_INVALID_ID || fields[2] < 8 || fields[2] > 4096 || fields[2] % 4)
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    if (context.shaders.count(id)) return SVGA3_VLKN_ERROR_ALREADY_EXISTS;
+    if (context.shaders.size() >= 256) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+    context.shaders.emplace(id, DxShader{type, fields[2], {}});
+    return SVGA3_VLKN_SUCCESS;
+}
+
+static Svga3VlknStatus inputCommand(DxContext &context, uint32_t cmd, const uint8_t *data, size_t size)
+{
+    uint32_t id;
+    if (size < sizeof(id)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+    memcpy(&id, data, sizeof(id));
+    const auto *tail = data + sizeof(id);
+    const size_t bytes = size - sizeof(id);
+    switch (cmd) {
+    case SVGA_3D_CMD_DX_DEFINE_ELEMENT_LAYOUT: {
+        const size_t count = bytes / sizeof(DxInputElement);
+        if (bytes % sizeof(DxInputElement) || count > 32 || id == SVGA3D_INVALID_ID)
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        if (context.inputLayouts.count(id)) return SVGA3_VLKN_ERROR_ALREADY_EXISTS;
+        if (context.inputLayouts.size() >= 256) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+        std::vector<DxInputElement> elements(count);
+        if (bytes) memcpy(elements.data(), tail, bytes);
+        uint32_t locations = 0;
+        for (const auto &element : elements) {
+            if (element.slot >= context.vertexBuffers.size() || element.location >= 32 ||
+                element.classification || (locations & (1u << element.location)))
+                return SVGA3_VLKN_ERROR_INVALID_PARAM;
+            locations |= 1u << element.location;
+        }
+        context.inputLayouts.emplace(id, std::move(elements));
+        return SVGA3_VLKN_SUCCESS;
+    }
+    case SVGA_3D_CMD_DX_DESTROY_ELEMENT_LAYOUT:
+        if (bytes) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        if (!context.inputLayouts.erase(id)) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        if (context.inputLayout == id) context.inputLayout = SVGA3D_INVALID_ID;
+        return SVGA3_VLKN_SUCCESS;
+    case SVGA_3D_CMD_DX_SET_INPUT_LAYOUT:
+        if (bytes) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        if (id != SVGA3D_INVALID_ID && !context.inputLayouts.count(id)) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        context.inputLayout = id;
+        return SVGA3_VLKN_SUCCESS;
+    case SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS: {
+        const size_t count = bytes / sizeof(DxVertexBuffer);
+        if (bytes % sizeof(DxVertexBuffer) || id >= context.vertexBuffers.size() ||
+            count > context.vertexBuffers.size() - id)
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        memcpy(context.vertexBuffers.data() + id, tail, bytes);
+        return SVGA3_VLKN_SUCCESS;
+    }
+    default:
+        return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+    }
+}
+
 Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
                                 const uint8_t *payload, size_t payloadSize,
                                 size_t *bytesRead, uint32_t dxContext) {
@@ -238,6 +393,35 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
         auto context = dev->dxContexts.find(dxContext);
         if (context == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
         const auto status = renderTargetCommand(dev, context->second, cmd, payload, payloadSize);
+        if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
+        return status;
+    }
+    if (cmd == SVGA_3D_CMD_DX_BIND_SHADER || cmd == SVGA_3D_CMD_DX_DEFINE_SHADER ||
+        cmd == SVGA_3D_CMD_DX_DESTROY_SHADER || cmd == SVGA_3D_CMD_DX_SET_SHADER) {
+        if (cmd == SVGA_3D_CMD_DX_BIND_SHADER) {
+            if (payloadSize != 16) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+            memcpy(&dxContext, payload, sizeof(dxContext));
+        }
+        auto context = dev->dxContexts.find(dxContext);
+        if (context == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        const auto status = shaderCommand(dev, context->second, cmd, payload, payloadSize);
+        if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
+        return status;
+    }
+    if (cmd == SVGA_3D_CMD_DX_DEFINE_ELEMENT_LAYOUT || cmd == SVGA_3D_CMD_DX_DESTROY_ELEMENT_LAYOUT ||
+        cmd == SVGA_3D_CMD_DX_SET_INPUT_LAYOUT || cmd == SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS ||
+        cmd == SVGA_3D_CMD_DX_DRAW) {
+        auto context = dev->dxContexts.find(dxContext);
+        if (context == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        Svga3VlknStatus status;
+        if (cmd == SVGA_3D_CMD_DX_DRAW) {
+            uint32_t draw[2];
+            if (payloadSize != sizeof(draw)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+            memcpy(draw, payload, sizeof(draw));
+            status = svga3_dx_draw(dev, context->second, draw[0], draw[1]);
+        } else {
+            status = inputCommand(context->second, cmd, payload, payloadSize);
+        }
         if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
         return status;
     }

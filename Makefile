@@ -58,6 +58,7 @@ VLKN_OBJS = \
     $(BUILD_DIR)/svga3_context.o \
     $(BUILD_DIR)/svga3_fifo.o \
     $(BUILD_DIR)/svga3_dx.o \
+    $(BUILD_DIR)/svga3_dx_draw.o \
     $(BUILD_DIR)/svga3_dx_shader.o \
     $(DXVK_DXBC_OBJS) \
     $(DXVK_SPIRV_OBJS) \
@@ -142,6 +143,9 @@ $(BUILD_DIR)/svga3_fifo.o: src/svga3_fifo.cpp include/internal/svga3_device.h in
 	$(CXX) $(CXXFLAGS) $(INCLUDES_VLKN) -c $< -o $@
 
 $(BUILD_DIR)/svga3_dx.o: src/svga3_dx.cpp include/internal/svga3_dx.h include/internal/svga3_device.h | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES_VLKN) -c $< -o $@
+
+$(BUILD_DIR)/svga3_dx_draw.o: src/svga3_dx_draw.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(INCLUDES_VLKN) -c $< -o $@
 
 $(BUILD_DIR)/svga3_dx_shader.o: src/svga3_dx_shader.cpp | $(BUILD_DIR)

@@ -4,6 +4,7 @@
  * Opcodes are literal wire numbers from VMware's svga3d_cmd.h. */
 #include "svga3_device.h"
 #include "svga3_gb.h"
+#include "validation_check.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -94,7 +95,7 @@ int main() {
     CHECK(host1 == mip1);
 
     /* DX region copy selects the source subresource rather than mip zero. */
-    const Svga3GbDefineSurface copyTarget{18, 0, SVGA3D_A8R8G8B8, 1, 0, 0, {16, 16, 1}};
+    const Svga3GbDefineSurface copyTarget{18, SVGA3D_SURFACE_HINT_RENDERTARGET, SVGA3D_A8R8G8B8, 1, 0, 0, {16, 16, 1}};
     CHECK(packet(d, 1097, copyTarget) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1143, uint32_t{4}) == SVGA3_VLKN_SUCCESS);
     uint32_t region[] = {1178, 52, 18, 0, 10, 1, 0, 0, 0, 16, 16, 1, 0, 0, 0};
@@ -117,6 +118,50 @@ int main() {
           SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(std::all_of(host1.begin(), host1.end(), [](uint32_t pixel) { return pixel == 0xFFFF0000u; }));
+    // Real DX draw: pass through a MOB-backed vertex buffer and draw green.
+    const uint32_t vs[] = {
+        0x10040, 15, 0x0300005f, 0x001010f2, 0,
+        0x04000067, 0x001020f2, 0, 1,
+        0x05000036, 0x001020f2, 0, 0x00101e46, 0, 0x0100003e,
+        0x08a92d12, 1, 1, 0, 0, 0, 15, 3, 0, 0, 1, 15, 3, 0,
+    };
+    const uint32_t psGreen[] = {
+        0x40, 14, 0x03000065, 0x001020f2, 0,
+        0x08000036, 0x001020f2, 0, 0x00004002, 0, 0x3f800000, 0, 0x3f800000,
+        0x0100003e,
+        0x08a92d12, 0, 1, 0, 0, 0, 15, 3, 0,
+    };
+    constexpr float triangle[] = {-1, -1, 0, 1, 1, -1, 0, 1, 0, 1, 0, 1};
+    memcpy(page(ppnOf(60)), vs, sizeof(vs));
+    memcpy(page(ppnOf(60)) + 256, psGreen, sizeof(psGreen));
+    memcpy(page(ppnOf(61)), triangle, sizeof(triangle));
+    CHECK(packet(d, 1135, Svga3GbDefineMob64{18, SVGA3D_MOBFMT_PT64_0, ppnOf(60), 4096}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1135, Svga3GbDefineMob64{19, SVGA3D_MOBFMT_PT64_0, ppnOf(61), 4096}) == SVGA3_VLKN_SUCCESS);
+    const Svga3GbDefineSurface vertices{19, 0, SVGA3D_BUFFER, 1, 0, 0, {sizeof(triangle), 1, 1}};
+    CHECK(packet(d, 1097, vertices) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1099, Svga3GbBindSurface{19, 19}) == SVGA3_VLKN_SUCCESS);
+    const uint32_t setupDraw[] = {
+        1201, 12, 1, 1, sizeof(vs), 1201, 12, 2, 2, sizeof(psGreen),
+        1203, 16, 4, 1, 18, 0, 1203, 16, 4, 2, 18, 256,
+        1150, 8, 1, 1, 1150, 8, 2, 2,
+        1191, 28, 1, 0, 0, 122, 0, 0, 0,
+        1157, 4, 1, 1158, 16, 0, 19, 16, 0, 1160, 4, 1,
+        1174, 28, 0, 0, 0, 0x41800000, 0x41800000, 0, 0x3f800000,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, setupDraw, sizeof(setupDraw), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    const uint32_t truncatedDraw[] = {1152, 8, 3, 1};
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, truncatedDraw, sizeof(truncatedDraw), &badOffset) ==
+          SVGA3_VLKN_ERROR_INVALID_PARAM);
+    const uint32_t draw[] = {1152, 8, 3, 0};
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, draw, sizeof(draw), &badOffset) == SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0xFF00FF00u);
+    CHECK(host1[0] == 0xFFFF0000u);
+    CHECK(packet(d, 1098, Svga3GbSid{19}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1094, Svga3GbMobId{18}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1094, Svga3GbMobId{19}) == SVGA3_VLKN_SUCCESS);
+
     CHECK(packet(d, 1097, copyTarget) == SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, colorCommands + 13, 28, &badOffset) ==
           SVGA3_VLKN_ERROR_NOT_FOUND);
@@ -366,6 +411,7 @@ int main() {
     CHECK(svga3_vlkn_device_reset(d) == SVGA3_VLKN_SUCCESS);
     CHECK(!d->guestMem->hasMob(1) && d->gbShaders.empty() && d->screenTargets.empty());
 
+    CHECK(finishValidation(d));
     svga3_vlkn_device_destroy(d);
     printf("guest-backed objects: %s\n", failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
