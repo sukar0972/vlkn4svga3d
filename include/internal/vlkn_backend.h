@@ -126,6 +126,9 @@ public:
     /* Destroyed once the command buffer currently being recorded (or, when
      * none is, the last submitted one) completes; at once if that has. */
     void retireFramebuffer(VkFramebuffer framebuffer);
+    Svga3VlknStatus prepareDxDraw();
+    void retireDrawPipeline(VkPipeline pipeline, VkPipelineLayout layout,
+                            VkRenderPass renderPass, VkFramebuffer framebuffer);
     void retireDescriptorSets(std::vector<VkDescriptorSet> sets);
     /* Serial of the command buffer the next recorded command will join. */
     uint64_t nextCommandSerial() const { return m_cmdBufferRecording ? m_recordingSerial : m_recordingSerial + 1; }
@@ -326,8 +329,12 @@ private:
         VkFramebuffer framebuffer;
         std::vector<VkDescriptorSet> sets;
         uint64_t serial;
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        VkPipelineLayout layout = VK_NULL_HANDLE;
+        VkRenderPass renderPass = VK_NULL_HANDLE;
     };
     std::vector<RetiredObjects> m_retiredObjects;
+    uint32_t m_recordedDxDraws = 0;
     void cleanupRetiredObjects(bool forceAll);
 
     VkDescriptorPool m_descriptorPool;

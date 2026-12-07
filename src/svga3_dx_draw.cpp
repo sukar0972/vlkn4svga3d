@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 namespace svga3_vlkn {
 namespace {
@@ -164,7 +165,6 @@ static Svga3VlknStatus depthInput(::Svga3VlknDevice *dev, const DxContext &conte
 Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, const DxShaderCode &ps,
                                VkFormat format, VkImageView imageView, VkExtent2D extent,
                                VkPrimitiveTopology topology, const InputState &input,
-                               const VkViewport &viewport, const VkRect2D &scissor,
                                const DepthAttachment &depth)
 {
     const auto &vk = objects.backend.dispatch();
@@ -250,8 +250,6 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
     VkPipelineViewportStateCreateInfo vp{};
     vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
     vp.viewportCount = vp.scissorCount = 1;
-    vp.pViewports = &viewport;
-    vp.pScissors = &scissor;
     VkPipelineRasterizationStateCreateInfo raster{};
     raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
     raster.lineWidth = 1.0f;
@@ -264,6 +262,15 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
     blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
     blend.attachmentCount = 1;
     blend.pAttachments = &blendAttachment;
+    const VkDynamicState dynamicStates[] = {
+        VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
+        VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
+        VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE,
+    };
+    VkPipelineDynamicStateCreateInfo dynamic{};
+    dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+    dynamic.dynamicStateCount = uint32_t(std::size(dynamicStates));
+    dynamic.pDynamicStates = dynamicStates;
     VkGraphicsPipelineCreateInfo pipeline{};
     pipeline.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
     pipeline.stageCount = 2;
@@ -275,6 +282,7 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
     pipeline.pMultisampleState = &multisample;
     pipeline.pColorBlendState = &blend;
     pipeline.pDepthStencilState = &depth.state;
+    pipeline.pDynamicState = &dynamic;
     pipeline.layout = objects.layout;
     pipeline.renderPass = objects.renderPass;
     return vk.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipeline, nullptr, &objects.pipeline) == VK_SUCCESS ?
@@ -355,21 +363,34 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
     const VkImageView view = surface->getRenderTargetView(color->second.mip, color->second.firstLayer);
     if (!view) return SVGA3_VLKN_ERROR_PIPELINE_CREATION;
     DrawObjects objects{backend};
-    status = createPipeline(objects, *vs, *ps, surface->vkFormat(), view, extent, topology, input, viewport, scissor, depth);
+    status = createPipeline(objects, *vs, *ps, surface->vkFormat(), view, extent, topology, input, depth);
     if (status != SVGA3_VLKN_SUCCESS) return status;
 
     dev->contextMgr->endAllRenderPasses();
+    status = backend.prepareDxDraw();
+    if (status != SVGA3_VLKN_SUCCESS) return status;
     const VkCommandBuffer cb = backend.getActiveCommandBuffer();
     if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    // Register ownership before recording commands that reference the handles.
+    backend.retireDrawPipeline(objects.pipeline, objects.layout, objects.renderPass, objects.framebuffer);
+    const VkPipeline pipeline = std::exchange(objects.pipeline, VK_NULL_HANDLE);
+    const VkPipelineLayout layout = std::exchange(objects.layout, VK_NULL_HANDLE);
+    VkRenderPassBeginInfo begin{};
+    begin.renderPass = std::exchange(objects.renderPass, VK_NULL_HANDLE);
+    begin.framebuffer = std::exchange(objects.framebuffer, VK_NULL_HANDLE);
     surface->transitionLayout(cb, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     if (depth.surface) depth.surface->transitionLayout(cb, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-    VkRenderPassBeginInfo begin{};
     begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    begin.renderPass = objects.renderPass;
-    begin.framebuffer = objects.framebuffer;
     begin.renderArea = {{0, 0}, extent};
     backend.cmdBeginRenderPass(cb, &begin, VK_SUBPASS_CONTENTS_INLINE);
-    backend.bindGraphicsPipeline(cb, objects.pipeline);
+    backend.bindGraphicsPipeline(cb, pipeline);
+    GraphicsDrawState state{};
+    state.viewport = viewport;
+    state.scissor = scissor;
+    state.stencil[0] = {depth.state.front.reference, depth.state.back.reference};
+    state.stencil[1] = {depth.state.front.compareMask, depth.state.back.compareMask};
+    state.stencil[2] = {depth.state.front.writeMask, depth.state.back.writeMask};
+    backend.setGraphicsDrawState(cb, state);
     const auto &vk = backend.dispatch();
     for (const auto &binding : input.bindings) {
         auto *buffer = input.surfaces[binding.binding];
@@ -380,7 +401,7 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
     }
     if (ps->pushConstantBytes) {
         std::array<uint32_t, 32> zeros{};
-        vk.vkCmdPushConstants(cb, objects.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+        vk.vkCmdPushConstants(cb, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                               ps->pushConstantBytes, zeros.data());
     }
     if (draw.indexed) {
@@ -391,6 +412,6 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
         vk.vkCmdDraw(cb, draw.count, draw.instances, draw.first, draw.firstInstance);
     }
     backend.cmdEndRenderPass(cb);
-    return backend.flushCommandBuffer();
+    return SVGA3_VLKN_SUCCESS;
 }
 }

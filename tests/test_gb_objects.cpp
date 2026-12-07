@@ -156,7 +156,11 @@ int main() {
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, truncatedDraw, sizeof(truncatedDraw), &badOffset) ==
           SVGA3_VLKN_ERROR_INVALID_PARAM);
     const uint32_t draw[] = {1152, 8, 3, 0};
+    d->backend->enablePerformanceCounters(true);
+    d->backend->resetPerformanceCounters();
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, draw, sizeof(draw), &badOffset) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->backend->performanceCounters()->queueSubmissions == 0);
+    d->backend->enablePerformanceCounters(false);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF00FF00u);
     CHECK(host1[0] == 0xFFFF0000u);

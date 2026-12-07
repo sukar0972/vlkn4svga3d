@@ -271,6 +271,24 @@ void VlknBackend::retireFramebuffer(VkFramebuffer framebuffer) {
     if (m_recordingSerial <= m_completedSubmissionSerial) cleanupRetiredObjects(false);
 }
 
+Svga3VlknStatus VlknBackend::prepareDxDraw()
+{
+    // Bound transient pipelines retained by a single command buffer. The
+    // submission ring in turn bounds the number of batches in flight.
+    constexpr uint32_t maxDrawsPerBatch = 64;
+    if (m_cmdBufferRecording && m_recordedDxDraws >= maxDrawsPerBatch)
+        return submitCommandBuffer();
+    return SVGA3_VLKN_SUCCESS;
+}
+
+void VlknBackend::retireDrawPipeline(VkPipeline pipeline, VkPipelineLayout layout,
+                                     VkRenderPass renderPass, VkFramebuffer framebuffer)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_retiredObjects.push_back({framebuffer, {}, m_recordingSerial, pipeline, layout, renderPass});
+    ++m_recordedDxDraws;
+}
+
 void VlknBackend::retireDescriptorSets(std::vector<VkDescriptorSet> sets) {
     if (sets.empty()) return;
     {
@@ -286,6 +304,9 @@ void VlknBackend::cleanupRetiredObjects(bool forceAll) {
         if (!forceAll && it->serial > m_completedSubmissionSerial) { ++it; continue; }
         if (it->framebuffer && m_dispatch.vkDestroyFramebuffer)
             m_dispatch.vkDestroyFramebuffer(m_device, it->framebuffer, nullptr);
+        if (it->pipeline) m_dispatch.vkDestroyPipeline(m_device, it->pipeline, nullptr);
+        if (it->layout) m_dispatch.vkDestroyPipelineLayout(m_device, it->layout, nullptr);
+        if (it->renderPass) m_dispatch.vkDestroyRenderPass(m_device, it->renderPass, nullptr);
         if (!it->sets.empty() && m_dispatch.vkFreeDescriptorSets)
             m_dispatch.vkFreeDescriptorSets(m_device, m_descriptorPool, uint32_t(it->sets.size()), it->sets.data());
         it = m_retiredObjects.erase(it);
@@ -1162,6 +1183,7 @@ VkCommandBuffer VlknBackend::getActiveCommandBuffer() {
         m_cmdBufferRecording = true;
         m_boundGraphicsPipeline = VK_NULL_HANDLE;
         m_graphicsDrawStateValid = false;
+        m_recordedDxDraws = 0;
         ++m_recordingSerial;
         if (m_activeQueryPool != VK_NULL_HANDLE && !m_activeQueryFailed) {
             m_activeQuerySlot = (m_activeQuerySlot == UINT32_MAX) ? 0 : (m_activeQuerySlot + 1);
