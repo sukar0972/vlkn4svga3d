@@ -518,23 +518,33 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
     size_t ifDepth = 0;
     auto sourceWords = [&](const uint32_t *src, size_t available) -> size_t {
         if (!available) return 0;
-        switch (src[0] & ~0xff0u) {
-        case 0x00100006: // temporary register with four-component swizzle
-            return available >= 2 && src[1] < temps ? 2 : 0;
-        case 0x00101006: // shader input
-            return available >= 2 && src[1] < 32 && (inputs & (1u << src[1])) ? 2 : 0;
-        case 0x00201006: // geometry shader input with immediate vertex and register indices
-            return available >= 3 && type == 3 && src[1] < inputVertices &&
-                   src[2] < 32 && (inputs & (1u << src[2])) ? 3 : 0;
-        case 0x00208006: // constant buffer with immediate vector index
-            return available >= 3 && src[1] < constants.size() && src[2] < constants[src[1]] ? 3 : 0;
-        case 0x00004001: // scalar literal
-            return available >= 2 && src[0] == 0x00004001 ? 2 : 0;
-        case 0x00004002: // literal vector
-            return available >= 5 && src[0] == 0x00004002 ? 5 : 0;
-        default:
-            return 0;
+        const uint32_t operand = src[0] & 0x7fffffffu;
+        const size_t extra = src[0] >> 31;
+        if (extra && (available < 2 || (src[1] & ~0xc0u) != 1)) return 0;
+        const auto *indices = src + 1 + extra;
+        const uint32_t components = operand & 0xfffu;
+        const bool swizzle = (components & 0xfu) == 6;
+        const bool single = (components & ~0x30u) == 10;
+        if (swizzle || single) {
+            switch (operand & ~0xfffu) {
+            case 0x00100000: // temporary register
+                return available >= 2 + extra && indices[0] < temps ? 2 + extra : 0;
+            case 0x00101000: // shader input
+                return available >= 2 + extra && indices[0] < 32 &&
+                       (inputs & (1u << indices[0])) ? 2 + extra : 0;
+            case 0x00201000: // geometry input with immediate vertex and register indices
+                return available >= 3 + extra && type == 3 && indices[0] < inputVertices &&
+                       indices[1] < 32 && (inputs & (1u << indices[1])) ? 3 + extra : 0;
+            case 0x00208000: // constant buffer with immediate vector index
+                return available >= 3 + extra && indices[0] < constants.size() &&
+                       indices[1] < constants[indices[0]] ? 3 + extra : 0;
+            default:
+                return 0;
+            }
         }
+        if (operand == 0x00004001 && available >= 2 + extra) return 2 + extra;
+        if (operand == 0x00004002 && available >= 5 + extra) return 5 + extra;
+        return 0;
     };
     for (size_t i = 2; i < code[1];) {
         const uint32_t token = code[i];
@@ -597,7 +607,7 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             temps = ins[1];
         } else if (op == 106 && length == 1) {
             // Global declaration with no optional features enabled.
-        } else if (const size_t operands = dxAluSourceCount(op)) {
+        } else if (const size_t operands = dxAluSourceCount(op & ~(1u << 13))) {
             if (length < 5 || !(ins[1] & 0xf0u)) return false;
             const uint32_t operandType = ins[1] & ~0xf0u;
             const bool dest = (operandType == 0x00100002 && ins[2] < temps) ||
