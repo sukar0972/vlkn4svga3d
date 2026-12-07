@@ -469,6 +469,24 @@ static Svga3VlknStatus depthStateCommand(DxContext &context, uint32_t cmd,
     return SVGA3_VLKN_SUCCESS;
 }
 
+static size_t dxAluSourceCount(uint32_t opcode)
+{
+    switch (opcode) {
+    case 25: case 26: case 47: case 54: // exp, frc, log, mov
+    case 64: case 65: case 66: case 67: // round
+    case 68: case 75: case 129:          // rsq, sqrt, rcp
+        return 1;
+    case 0: case 14: case 15: case 16: case 17: // add, div, dot products
+    case 24: case 29: case 49: case 57:         // float comparisons
+    case 51: case 52: case 56:                  // min, max, mul
+        return 2;
+    case 50: case 55: // mad, movc
+        return 3;
+    default:
+        return 0;
+    }
+}
+
 // Until the general DXBC instruction validator is available, only admit the
 // straight-line vertex and pixel programs that the initial draw path supports.
 static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t type)
@@ -494,12 +512,12 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
     bool position = false;
     auto sourceWords = [&](const uint32_t *src, size_t available) -> size_t {
         if (!available) return 0;
-        switch (src[0]) {
-        case 0x00100e46: // temporary register with four-component swizzle
+        switch (src[0] & ~0xff0u) {
+        case 0x00100006: // temporary register with four-component swizzle
             return available >= 2 && src[1] < temps ? 2 : 0;
-        case 0x00101e46: // shader input
+        case 0x00101006: // shader input
             return available >= 2 && src[1] < 32 && (inputs & (1u << src[1])) ? 2 : 0;
-        case 0x00208e46: // constant buffer with immediate vector index
+        case 0x00208006: // constant buffer with immediate vector index
             return available >= 3 && src[1] < constants.size() && src[2] < constants[src[1]] ? 3 : 0;
         case 0x00004002: // literal vector
             return available >= 5 ? 5 : 0;
@@ -543,12 +561,12 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             temps = ins[1];
         } else if (op == 106 && length == 1) {
             // Global declaration with no optional features enabled.
-        } else if (op == 54 || op == 0 || op == 14 || op == 50 || op == 51 || op == 52 || op == 56) {
-            if (length < 5) return false;
-            const bool dest = (ins[1] == 0x001000f2 && ins[2] < temps) ||
-                              (ins[1] == 0x001020f2 && ins[2] < 32 && (outputs & (1u << ins[2])));
+        } else if (const size_t operands = dxAluSourceCount(op)) {
+            if (length < 5 || !(ins[1] & 0xf0u)) return false;
+            const uint32_t operandType = ins[1] & ~0xf0u;
+            const bool dest = (operandType == 0x00100002 && ins[2] < temps) ||
+                              (operandType == 0x00102002 && ins[2] < 32 && (outputs & (1u << ins[2])));
             if (!dest) return false;
-            const size_t operands = op == 54 ? 1 : op == 50 ? 3 : 2;
             size_t offset = 3;
             for (size_t arg = 0; arg < operands; ++arg) {
                 const size_t consumed = sourceWords(ins + offset, length - offset);
