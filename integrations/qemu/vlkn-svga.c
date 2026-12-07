@@ -46,6 +46,7 @@
 #define VLKN_REG_SCREENTARGET_MAX_HEIGHT   56
 #define VLKN_REG_MOB_MAX_SIZE              57
 #define VLKN_CMD_DEFINE_GB_SCREENTARGET    1124
+#define VLKN_CMD_DESTROY_GB_SCREENTARGET   1125
 #define VLKN_CMD_DX_DESTROY_CONTEXT        1144
 #define VLKN_SCREENTARGET_MAX              8192
 
@@ -106,6 +107,7 @@ struct VlknSvga {
      * the guest keeps its own buffers in VRAM (vmwgfx places its front
      * buffer at offset 0), and real screen targets never scan VRAM out. */
     void *scanout_mem;
+    pixman_image_t *scanout_image;
     size_t scanout_size;
     uint32_t scanout_width, scanout_height;
 };
@@ -450,6 +452,37 @@ VlknSvga *vlkn_svga_new(PCIDevice *pci, QemuConsole *console,
     return s;
 }
 
+static void free_scanout_pixels(pixman_image_t *image, void *pixels)
+{
+    (void)image;
+    qemu_vfree(pixels);
+}
+
+/* Drop the GPU's reference before detaching the console. Display listeners
+ * can retain a Pixman reference after the console switches surfaces. */
+static bool release_scanout(VlknSvga *s, bool show_vram)
+{
+    if (!s->scanout_image) return true;
+    const uint32_t width = s->scanout_width, height = s->scanout_height;
+    void *vram = memory_region_get_ram_ptr(s->vram);
+    if (svga3_vlkn_device_set_framebuffer(s->device, vram, pci_get_bar_addr(s->pci, 1),
+            memory_region_size(s->vram), width, height, width * 4, 32) != SVGA3_VLKN_SUCCESS)
+        return false;
+
+    DisplaySurface *current = qemu_console_surface(s->console);
+    if (current && current->image == s->scanout_image) {
+        DisplaySurface *replacement = show_vram ?
+            qemu_create_displaysurface_from(width, height, PIXMAN_x8r8g8b8, width * 4, vram) : NULL;
+        dpy_gfx_replace_surface(s->console, replacement);
+    }
+    pixman_image_unref(s->scanout_image);
+    s->scanout_image = NULL;
+    s->scanout_mem = NULL;
+    s->scanout_width = s->scanout_height = 0;
+    s->scanout_size = 0;
+    return true;
+}
+
 void vlkn_svga_free(VlknSvga *s)
 {
     if (!s) {
@@ -458,10 +491,14 @@ void vlkn_svga_free(VlknSvga *s)
     discard_fences(s);
     if (s->fence_rearm) timer_free(s->fence_rearm);
     migrate_del_blocker(&s->migration_blocker);
-    const bool idle = svga3_vlkn_device_wait_idle(s->device) == SVGA3_VLKN_SUCCESS;
+    if (!release_scanout(s, false)) {
+        /* Keep the renderer's Pixman reference if a timed-out submission
+         * may still access the import. The console can detach independently. */
+        DisplaySurface *current = qemu_console_surface(s->console);
+        if (current && current->image == s->scanout_image)
+            dpy_gfx_replace_surface(s->console, NULL);
+    }
     svga3_vlkn_device_destroy(s->device);
-    /* A timed-out submission may still reference the imported scanout. */
-    if (idle && s->scanout_mem) qemu_vfree(s->scanout_mem);
     g_free(s);
 }
 
@@ -473,15 +510,13 @@ void vlkn_svga_reset(VlknSvga *s)
     s->dev_cap_index = 0;
     s->command_high = 0;
     s->command_context_enabled = false;
-    /* The console's next mode is VRAM-backed again; keep the old buffer
-     * alive until vlkn_svga_free, since the current surface may still use it. */
-    s->scanout_width = s->scanout_height = 0;
     discard_fences(s);
     if (s->fence_rearm) timer_del(s->fence_rearm);
     s->irq_mask = s->irq_status = 0;
     s->has_completed_fence = false;
     update_irq(s);
-    if (svga3_vlkn_device_reset(s->device) == SVGA3_VLKN_SUCCESS) {
+    if (svga3_vlkn_device_reset(s->device) == SVGA3_VLKN_SUCCESS &&
+        release_scanout(s, true)) {
         s->fence_fault = false;
     } else {
         fence_fault(s, "reset failed; restart QEMU to recreate the Vulkan device");
@@ -516,22 +551,23 @@ static bool show_screen_target(VlknSvga *s, uint32_t width, uint32_t height)
     memset(mem, 0, bytes);
     /* Complete writes into the old scanout and release its Vulkan import
      * before replacing the console surface and freeing the allocation. */
-    if (svga3_vlkn_device_finish_presents(s->device) != SVGA3_VLKN_SUCCESS ||
-        svga3_vlkn_device_set_framebuffer(s->device, mem, 0, bytes, width, height, width * 4, 32) !=
+    if (svga3_vlkn_device_set_framebuffer(s->device, mem, 0, bytes, width, height, width * 4, 32) !=
             SVGA3_VLKN_SUCCESS) {
         qemu_vfree(mem);
         return false;
     }
     DisplaySurface *ds = qemu_create_displaysurface_from(width, height, PIXMAN_x8r8g8b8,
                                                          width * 4, mem);
+    pixman_image_set_destroy_function(ds->image, free_scanout_pixels, mem);
+    pixman_image_t *old_image = s->scanout_image;
+    s->scanout_image = pixman_image_ref(ds->image);
     dpy_gfx_replace_surface(s->console, ds);
-    if (s->scanout_mem) {
-        qemu_vfree(s->scanout_mem);
-    }
+    if (old_image) pixman_image_unref(old_image);
     s->scanout_mem = mem;
     s->scanout_size = bytes;
     s->scanout_width = width;
     s->scanout_height = height;
+    s->screen_active = false;
     dpy_gfx_update_full(s->console);
     return true;
 }
@@ -684,6 +720,7 @@ static bool screen_command(VlknSvga *s, uint32_t cmd, const uint8_t *p, size_t s
     }
     switch (cmd) {
     case SVGA_CMD_DEFINE_SCREEN: {
+        if (vlkn_svga_owns_display(s)) return false;
         const uint32_t id = W(2), flags = W(3), width = W(4), height = W(5);
         const uint32_t gmr = W(8), offset = W(9), pitch = W(10);
         if (id != 0) {
@@ -848,6 +885,12 @@ static int execute_packet(VlknSvga *s, uint8_t *fifo, const uint8_t *packet,
         } else {
             error_report_once("SVGA3D command %u failed: %d", failed, status);
         }
+    } else if (s->guest_backed && cmd == VLKN_CMD_DESTROY_GB_SCREENTARGET &&
+               packet_size >= 12 && ldl_le_p(packet + 8) == 0) {
+        if (!release_scanout(s, true)) {
+            fence_fault(s, "could not release the primary screen target");
+            return -1;
+        }
     } else if (primary_width) {
         if (!show_screen_target(s, primary_width, primary_height)) {
             return -1;
@@ -927,7 +970,8 @@ static bool execute_device_command(VlknSvga *s, const uint8_t *commands, uint32_
 static bool batchable_command(uint32_t cmd)
 {
     return cmd >= SVGA_3D_CMD_BASE && cmd < SVGA_3D_CMD_FUTURE_MAX &&
-           cmd != VLKN_CMD_DEFINE_GB_SCREENTARGET && cmd != VLKN_CMD_DX_DESTROY_CONTEXT;
+           cmd != VLKN_CMD_DEFINE_GB_SCREENTARGET && cmd != VLKN_CMD_DESTROY_GB_SCREENTARGET &&
+           cmd != VLKN_CMD_DX_DESTROY_CONTEXT;
 }
 
 static void submit_command_buffer(VlknSvga *s, uint32_t low)

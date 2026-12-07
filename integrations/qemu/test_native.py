@@ -261,10 +261,27 @@ def test_command_buffers(binary, directory):
                 assert data[row * stride:row * stride + width * 3] == rgb * width
         # The first target's GPU contents survive unbinding and replacing the scanout allocation.
         machine.write(0x103000, bytes(4096))
-        machine.submit(packet(1104, 1) + dwords(30, 111), start)
+        start = machine.submit(packet(1104, 1) + dwords(30, 111), start)
         assert machine.wait_read(0xf0000018, dwords(111)) == dwords(111)
         assert machine.read(0x103000, 4096) == dwords(0xffdb9753) * 1024
-        print('Native QEMU command buffers, DX context routing and screen-target resize: PASS')
+        # Legacy size writes cannot replace an active GB scanout.
+        machine.reg(2, 32)
+        machine.reg(3, 24)
+        start = machine.submit(dwords(30, 112), start)
+        assert machine.wait_read(0xf0000018, dwords(112)) == dwords(112)
+        machine.command('screendump', {'filename': str(screenshot)})
+        assert screenshot.read_bytes().startswith(b'P6\n19 11\n255\n')
+
+        # Destroy inside a mixed command buffer, then check the next legacy
+        # FIFO dispatch resizes the VRAM scanout to the requested mode.
+        assert submit(dwords(1, 1, 0), queue=0x3f) == (1, 0)
+        assert submit(packet(1125, 0) + dwords(30, 113)) == (1, 0)
+        assert machine.wait_read(0xf0000018, dwords(113)) == dwords(113)
+        machine.submit(dwords(30, 114), start)
+        assert machine.wait_read(0xf0000018, dwords(114)) == dwords(114)
+        machine.command('screendump', {'filename': str(screenshot)})
+        assert screenshot.read_bytes().startswith(b'P6\n32 24\n255\n')
+        print('Native QEMU command buffers, DX context routing and screen-target ownership: PASS')
     finally:
         machine.close()
     log = (directory / 'qemu.log').read_text()
