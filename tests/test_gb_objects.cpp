@@ -783,6 +783,34 @@ int main() {
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFFFF00FFu);
 
+    const uint32_t psFrontFace[] = {
+        0x40, 25, 0x04000863, 0x001010f2, 0, 9, 0x03000065, 0x001020f2, 0,
+        0x0f000037, 0x001020f2, 0, 0x0010100a, 0,
+        0x00004002, 0, 0x3f800000, 0, 0x3f800000, // green front face
+        0x00004002, 0, 0, 0x3f800000, 0x3f800000, // blue back face
+        0x0100003e,
+        0x08a92d12, 1, 1, 0, 0, 9, 1, 1, 0, 0, 0, 15, 3, 0,
+    };
+    memcpy(page(ppnOf(60)) + 2800, psFrontFace, sizeof(psFrontFace));
+    const uint32_t faceShaderSetup[] = {
+        1201, 12, 12, 2, sizeof(psFrontFace), 1203, 16, 4, 12, 18, 2800, 1150, 8, 12, 2,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, faceShaderSetup, sizeof(faceShaderSetup), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    for (uint32_t counterClockwise : {1u, 0u}) {
+        const uint32_t faceDraw[] = {
+            1197, 32, 3, 0x00000103 | (counterClockwise << 16), 0, 0, 0, 1, 0x3f800000, 0,
+            1164, 4, 3, 1152, 8, 3, 0, 1198, 4, 3,
+        };
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, faceDraw, sizeof(faceDraw), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+        CHECK(host1[8 * 16 + 8] == (counterClockwise ? 0xFF00FF00u : 0xFF0000FFu));
+    }
+    const uint32_t releaseFaceShader[] = {1150, 8, 6, 2, 1202, 4, 12};
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, releaseFaceShader, sizeof(releaseFaceShader), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+
     if (d->backend->hasTransformFeedback()) {
         const Svga3GbDefineSurface feedback{25, svga3_vlkn::VlknSurface::streamOutputFlag, SVGA3D_BUFFER,
                                             1, 0, 0, {128, 1, 1}};
