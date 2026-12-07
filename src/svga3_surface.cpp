@@ -2490,10 +2490,20 @@ Svga3VlknStatus VlknSurfaceManager::finishPresents(GuestMemoryManager *guestMem,
     return SVGA3_VLKN_SUCCESS;
 }
 
-Svga3VlknStatus VlknSurfaceManager::generateMipmaps(uint32_t sid, SVGA3dTextureFilter filter) {
+Svga3VlknStatus VlknSurfaceManager::generateMipmaps(uint32_t sid, SVGA3dTextureFilter filter,
+                                                     uint32_t firstMip, uint32_t mipCount,
+                                                     uint32_t firstLayer, uint32_t layerCount)
+{
     VlknSurface *surf = getSurface(sid);
     if (!surf) return SVGA3_VLKN_ERROR_NOT_FOUND;
-    if (surf->mipLevels() <= 1) return SVGA3_VLKN_SUCCESS;
+    if (firstMip >= surf->mipLevels() || firstLayer >= surf->arrayLayers())
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    if (mipCount == VK_REMAINING_MIP_LEVELS) mipCount = surf->mipLevels() - firstMip;
+    if (layerCount == VK_REMAINING_ARRAY_LAYERS) layerCount = surf->arrayLayers() - firstLayer;
+    if (!mipCount || mipCount > surf->mipLevels() - firstMip ||
+        !layerCount || layerCount > surf->arrayLayers() - firstLayer)
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    if (mipCount == 1) return SVGA3_VLKN_SUCCESS;
     /* Buffer surfaces have no VkImage; blitting would null-deref. */
     if (surf->image() == VK_NULL_HANDLE) return SVGA3_VLKN_ERROR_INVALID_PARAM;
 
@@ -2510,8 +2520,8 @@ Svga3VlknStatus VlknSurfaceManager::generateMipmaps(uint32_t sid, SVGA3dTextureF
     surf->transitionLayout(cb, VK_IMAGE_LAYOUT_GENERAL);
     VkFilter vkFilt = (filter == SVGA3D_TEX_FILTER_NEAREST) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
 
-    for (uint32_t i = 1; i < surf->mipLevels(); ++i) {
-        if (i > 1) surf->transitionLayout(cb, VK_IMAGE_LAYOUT_GENERAL);
+    for (uint32_t i = firstMip + 1; i < firstMip + mipCount; ++i) {
+        if (i > firstMip + 1) surf->transitionLayout(cb, VK_IMAGE_LAYOUT_GENERAL);
         const SurfaceMipLevel *prevMip = surf->getMipInfo(i - 1);
         const SurfaceMipLevel *curMip = surf->getMipInfo(i);
         if (!prevMip || !curMip) break;
@@ -2519,15 +2529,15 @@ Svga3VlknStatus VlknSurfaceManager::generateMipmaps(uint32_t sid, SVGA3dTextureF
         VkImageBlit blit = {};
         blit.srcSubresource.aspectMask = surf->isDepthStencil() ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
         blit.srcSubresource.mipLevel = i - 1;
-        blit.srcSubresource.baseArrayLayer = 0;
-        blit.srcSubresource.layerCount = surf->arrayLayers();
+        blit.srcSubresource.baseArrayLayer = firstLayer;
+        blit.srcSubresource.layerCount = layerCount;
         blit.srcOffsets[0] = { 0, 0, 0 };
         blit.srcOffsets[1] = { (int32_t)prevMip->width, (int32_t)prevMip->height, (int32_t)prevMip->depth };
 
         blit.dstSubresource.aspectMask = surf->isDepthStencil() ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
         blit.dstSubresource.mipLevel = i;
-        blit.dstSubresource.baseArrayLayer = 0;
-        blit.dstSubresource.layerCount = surf->arrayLayers();
+        blit.dstSubresource.baseArrayLayer = firstLayer;
+        blit.dstSubresource.layerCount = layerCount;
         blit.dstOffsets[0] = { 0, 0, 0 };
         blit.dstOffsets[1] = { (int32_t)curMip->width, (int32_t)curMip->height, (int32_t)curMip->depth };
 

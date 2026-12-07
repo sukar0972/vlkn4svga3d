@@ -232,6 +232,34 @@ int main() {
     CHECK(packet(d, 1144, uint32_t{4}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1098, Svga3GbSid{18}) == SVGA3_VLKN_SUCCESS);
 
+    // GenMips takes its base level from the shader resource view.
+    const Svga3GbDefineSurface mipSurface{22, 0, SVGA3D_A8R8G8B8, 3, 0, 0, {8, 8, 1}};
+    CHECK(packet(d, 1097, mipSurface) == SVGA3_VLKN_SUCCESS);
+    const std::vector<uint32_t> mipBase(8 * 8, 0xFFFF0000u), mipSource(4 * 4, 0xFF0000FFu);
+    CHECK(svga3_vlkn_surface_dma_upload(d, 22, 0, nullptr, mipBase.data(), 8 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_upload(d, 22, 1, nullptr, mipSource.data(), 4 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1143, uint32_t{4}) == SVGA3_VLKN_SUCCESS);
+    const uint32_t mipsCommands[] = {
+        1185, 32, 3, 22, SVGA3D_A8R8G8B8, 3, 1, 0, 2, 1,
+        1149, 12, 0, 2, 3,
+        1181, 4, 3,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, mipsCommands, sizeof(mipsCommands), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(4).shaderResources[1][0] == 3);
+    std::vector<uint32_t> mipDest(2 * 2);
+    CHECK(svga3_vlkn_surface_dma_download(d, 22, 2, nullptr, mipDest.data(), 2 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(mipDest == std::vector<uint32_t>(4, 0xFF0000FFu));
+    mipDest.resize(8 * 8);
+    CHECK(svga3_vlkn_surface_dma_download(d, 22, 0, nullptr, mipDest.data(), 8 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(mipDest == mipBase);
+    const uint32_t destroySrv[] = {1186, 4, 3};
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, destroySrv, sizeof(destroySrv), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(4).shaderResources[1][0] == SVGA3D_INVALID_ID);
+    CHECK(packet(d, 1144, uint32_t{4}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1098, Svga3GbSid{22}) == SVGA3_VLKN_SUCCESS);
+
     /* Partial UPDATE_GB_IMAGE: only the 4x4 box at (8,8) changes. */
     for (uint32_t y = 8; y < 12; ++y)
         for (uint32_t x = 8; x < 12; ++x) {

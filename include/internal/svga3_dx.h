@@ -14,6 +14,7 @@
 #define SVGA_3D_CMD_DX_DEFINE_CONTEXT 1143
 #define SVGA_3D_CMD_DX_DESTROY_CONTEXT 1144
 #define SVGA_3D_CMD_DX_BIND_CONTEXT 1145
+#define SVGA_3D_CMD_DX_SET_SHADER_RESOURCES 1149
 #define SVGA_3D_CMD_DX_SET_SHADER 1150
 #define SVGA_3D_CMD_DX_DRAW 1152
 #define SVGA_3D_CMD_DX_DRAW_INDEXED 1153
@@ -30,6 +31,9 @@
 #define SVGA_3D_CMD_DX_CLEAR_RENDER_TARGET_VIEW 1176
 #define SVGA_3D_CMD_DX_CLEAR_DEPTH_STENCIL_VIEW 1177
 #define SVGA_3D_CMD_DX_PRED_COPY_REGION 1178
+#define SVGA_3D_CMD_DX_GEN_MIPS 1181
+#define SVGA_3D_CMD_DX_DEFINE_SHADER_RESOURCE_VIEW 1185
+#define SVGA_3D_CMD_DX_DESTROY_SHADER_RESOURCE_VIEW 1186
 #define SVGA_3D_CMD_DX_DEFINE_RENDER_TARGET_VIEW 1187
 #define SVGA_3D_CMD_DX_DESTROY_RENDER_TARGET_VIEW 1188
 #define SVGA_3D_CMD_DX_DEFINE_DEPTH_STENCIL_VIEW 1189
@@ -64,6 +68,10 @@ struct DxScissorRect {
 
 struct DxRenderTargetView {
     uint32_t sid, mip, firstLayer, layerCount;
+};
+
+struct DxShaderResourceView {
+    uint32_t sid, firstMip, mipCount, firstLayer, layerCount;
 };
 
 struct DxDepthStencilView {
@@ -116,7 +124,14 @@ struct DxContext {
     uint32_t depthStencilState = SVGA3D_INVALID_ID;
     uint32_t stencilReference = 0;
 
-    DxContext() { renderTargets.fill(SVGA3D_INVALID_ID); }
+    std::unordered_map<uint32_t, DxShaderResourceView> shaderResourceViews;
+    std::array<std::array<uint32_t, 128>, 6> shaderResources;
+
+    DxContext()
+    {
+        renderTargets.fill(SVGA3D_INVALID_ID);
+        for (auto &stage : shaderResources) stage.fill(SVGA3D_INVALID_ID);
+    }
 
     uint32_t mobid = SVGA3D_INVALID_ID;
     uint32_t topology = SVGA3D_PRIMITIVE_INVALID;

@@ -95,6 +95,9 @@ void svga3_dx_forget_surface(::Svga3VlknDevice *dev, uint32_t sid)
         for (auto &[id, view] : context.depthStencilViews) {
             if (view.target.sid == sid) view.target.sid = SVGA3D_INVALID_ID;
         }
+        for (auto &[id, view] : context.shaderResourceViews) {
+            if (view.sid == sid) view.sid = SVGA3D_INVALID_ID;
+        }
     }
 }
 
@@ -268,6 +271,80 @@ static Svga3VlknStatus depthViewCommand(::Svga3VlknDevice *dev, DxContext &conte
     const VkClearDepthStencilValue value{clear.depth, uint32_t(clear.stencil) & 255};
     dev->backend->dispatch().vkCmdClearDepthStencilImage(cb, surface->image(), layout, &value, 1, &range);
     return SVGA3_VLKN_SUCCESS;
+}
+
+static Svga3VlknStatus shaderResourceCommand(::Svga3VlknDevice *dev, DxContext &context,
+                                             uint32_t cmd, const uint8_t *data, size_t size)
+{
+    uint32_t id;
+    if (size < sizeof(id)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+    memcpy(&id, data, sizeof(id));
+    auto &views = context.shaderResourceViews;
+    switch (cmd) {
+    case SVGA_3D_CMD_DX_DEFINE_SHADER_RESOURCE_VIEW: {
+        struct Define {
+            uint32_t id, sid, format, dimension, firstMip, firstLayer, mipCount, layerCount;
+        } define;
+        if (size != sizeof(define)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        memcpy(&define, data, size);
+        constexpr uint32_t texture1D = 2, textureCube = 5;
+        if (define.dimension < texture1D || define.dimension > textureCube)
+            return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+        const auto *surface = dev->surfaceMgr->getSurface(define.sid);
+        if (!surface) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        if (id == SVGA3D_INVALID_ID || !surface->image() || define.format != surface->svgaFormat() ||
+            !define.mipCount || uint64_t(define.firstMip) + define.mipCount > surface->mipLevels() ||
+            !define.layerCount || uint64_t(define.firstLayer) + define.layerCount > surface->arrayLayers())
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        if (views.count(id)) return SVGA3_VLKN_ERROR_ALREADY_EXISTS;
+        if (views.size() >= 4096) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+        views.emplace(id, DxShaderResourceView{
+            define.sid, define.firstMip, define.mipCount, define.firstLayer, define.layerCount
+        });
+        return SVGA3_VLKN_SUCCESS;
+    }
+    case SVGA_3D_CMD_DX_DESTROY_SHADER_RESOURCE_VIEW:
+        if (size != sizeof(id)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        if (!views.erase(id)) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        for (auto &stage : context.shaderResources) {
+            for (auto &slot : stage) {
+                if (slot == id) slot = SVGA3D_INVALID_ID;
+            }
+        }
+        return SVGA3_VLKN_SUCCESS;
+    case SVGA_3D_CMD_DX_SET_SHADER_RESOURCES: {
+        if (size < 2 * sizeof(id) || size % sizeof(id)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        uint32_t type;
+        memcpy(&type, data + sizeof(id), sizeof(id));
+        if (!type || type > context.shaderResources.size()) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        auto &stage = context.shaderResources[type - 1];
+        const size_t count = size / sizeof(id) - 2;
+        if (id >= stage.size() || count > stage.size() - id) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        auto updated = stage;
+        memcpy(updated.data() + id, data + 2 * sizeof(id), count * sizeof(id));
+        for (size_t i = 0; i < count; ++i) {
+            const uint32_t viewId = updated[id + i];
+            if (viewId == SVGA3D_INVALID_ID) continue;
+            auto view = views.find(viewId);
+            if (view == views.end() || view->second.sid == SVGA3D_INVALID_ID)
+                return SVGA3_VLKN_ERROR_NOT_FOUND;
+        }
+        stage = updated;
+        return SVGA3_VLKN_SUCCESS;
+    }
+    case SVGA_3D_CMD_DX_GEN_MIPS: {
+        if (size != sizeof(id)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        const auto view = views.find(id);
+        if (view == views.end() || view->second.sid == SVGA3D_INVALID_ID)
+            return SVGA3_VLKN_ERROR_NOT_FOUND;
+        const auto &image = view->second;
+        return dev->surfaceMgr->generateMipmaps(image.sid, SVGA3D_TEX_FILTER_LINEAR,
+                                                image.firstMip, image.mipCount,
+                                                image.firstLayer, image.layerCount);
+    }
+    default:
+        return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+    }
 }
 
 static Svga3VlknStatus depthStateCommand(DxContext &context, uint32_t cmd,
@@ -558,6 +635,14 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
         const auto status = cmd == SVGA_3D_CMD_DX_SET_VIEWPORTS ?
             setRasterAreas(payload, payloadSize, context.viewports, context.viewportCount, validViewport) :
             setRasterAreas(payload, payloadSize, context.scissors, context.scissorCount, validScissor);
+        if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
+        return status;
+    }
+    if (cmd == SVGA_3D_CMD_DX_DEFINE_SHADER_RESOURCE_VIEW || cmd == SVGA_3D_CMD_DX_DESTROY_SHADER_RESOURCE_VIEW ||
+        cmd == SVGA_3D_CMD_DX_SET_SHADER_RESOURCES || cmd == SVGA_3D_CMD_DX_GEN_MIPS) {
+        auto context = dev->dxContexts.find(dxContext);
+        if (context == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        const auto status = shaderResourceCommand(dev, context->second, cmd, payload, payloadSize);
         if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
         return status;
     }
