@@ -41,6 +41,7 @@
 #define VLKN_REG_SCREENTARGET_MAX_HEIGHT   56
 #define VLKN_REG_MOB_MAX_SIZE              57
 #define VLKN_CMD_DEFINE_GB_SCREENTARGET    1124
+#define VLKN_CMD_DX_DESTROY_CONTEXT        1144
 #define VLKN_SCREENTARGET_MAX              8192
 
 /* vmwgfx/device_include/svga_reg.h: physical command buffer transport. */
@@ -684,9 +685,11 @@ static bool is_screen_command(uint32_t cmd)
 }
 
 static int execute_packet(VlknSvga *s, uint8_t *fifo, const uint8_t *packet,
-                          size_t packet_size, uint32_t dx_context, bool command_buffer)
+                          size_t packet_size, uint32_t dx_context, size_t *error_offset)
 {
-    uint32_t cmd = ldl_le_p(packet);
+    const bool command_buffer = error_offset != NULL;
+    if (error_offset) *error_offset = 0;
+    const uint32_t cmd = ldl_le_p(packet);
     if (is_screen_command(cmd)) {
         screen_command(s, cmd, packet, packet_size);
         return (int)packet_size;
@@ -743,10 +746,17 @@ static int execute_packet(VlknSvga *s, uint8_t *fifo, const uint8_t *packet,
         svga3_vlkn_command_buffer_execute(s->device, dx_context, packet, packet_size, &consumed) :
         svga3_vlkn_fifo_execute(s->device, packet, packet_size, &consumed);
     if (status != SVGA3_VLKN_SUCCESS) {
+        uint32_t failed = cmd;
+        if (command_buffer && consumed < packet_size) {
+            *error_offset = consumed;
+            if (packet_size - consumed >= sizeof(failed)) {
+                failed = ldl_le_p(packet + consumed);
+            }
+        }
         if (g_getenv("SVGA3_VLKN_TRACE_FIFO")) {
-            error_report("SVGA3D command %u failed: %d", cmd, status);
+            error_report("SVGA3D command %u failed: %d", failed, status);
         } else {
-            error_report_once("SVGA3D command %u failed: %d", cmd, status);
+            error_report_once("SVGA3D command %u failed: %d", failed, status);
         }
     } else if (primary_width) {
         if (!show_screen_target(s, primary_width, primary_height)) {
@@ -806,7 +816,7 @@ int vlkn_svga_dispatch(VlknSvga *s, uint8_t *fifo, uint32_t min,
     if (packet_size < 4 || ldl_le_p(packet) != cmd) {
         return -1;   /* rewritten while being copied */
     }
-    return execute_packet(s, fifo, packet, packet_size, SVGA3D_INVALID_ID, false);
+    return execute_packet(s, fifo, packet, packet_size, SVGA3D_INVALID_ID, NULL);
 }
 
 static bool execute_device_command(VlknSvga *s, const uint8_t *commands, uint32_t length)
@@ -821,6 +831,12 @@ static bool execute_device_command(VlknSvga *s, const uint8_t *commands, uint32_
         return true;
     }
     return command == VLKN_DC_PREEMPT && first == 0 && second <= 1;
+}
+
+static bool batchable_command(uint32_t cmd)
+{
+    return cmd >= SVGA_3D_CMD_BASE && cmd < SVGA_3D_CMD_FUTURE_MAX &&
+           cmd != VLKN_CMD_DEFINE_GB_SCREENTARGET && cmd != VLKN_CMD_DX_DESTROY_CONTEXT;
 }
 
 static void submit_command_buffer(VlknSvga *s, uint32_t low)
@@ -853,14 +869,32 @@ static void submit_command_buffer(VlknSvga *s, uint32_t low)
                     if (execute_device_command(s, commands, length)) status = VLKN_CB_COMPLETED;
                 } else {
                     while (offset < length) {
-                        size_t packet_size;
+                        size_t batch_size;
                         if (svga3_vlkn_fifo_packet_size(commands + offset, length - offset,
-                                                       &packet_size) != SVGA3_VLKN_SUCCESS ||
-                            execute_packet(s, (uint8_t *)s->fifo, commands + offset, packet_size,
-                                           dx_context, true) != (int)packet_size) {
+                                                       &batch_size) != SVGA3_VLKN_SUCCESS) {
                             break;
                         }
-                        offset += packet_size;
+                        /* Split at commands that change the console, signal a fence or
+                         * destroy the context validated at the start of each core call. */
+                        if (batchable_command(ldl_le_p(commands + offset))) {
+                            while (offset + batch_size + sizeof(uint32_t) <= length) {
+                                const uint8_t *next = commands + offset + batch_size;
+                                size_t next_size;
+                                if (!batchable_command(ldl_le_p(next)) ||
+                                    svga3_vlkn_fifo_packet_size(next, length - offset - batch_size,
+                                                               &next_size) != SVGA3_VLKN_SUCCESS) {
+                                    break;
+                                }
+                                batch_size += next_size;
+                            }
+                        }
+                        size_t error_offset;
+                        if (execute_packet(s, (uint8_t *)s->fifo, commands + offset, batch_size,
+                                           dx_context, &error_offset) != (int)batch_size) {
+                            offset += error_offset;
+                            break;
+                        }
+                        offset += batch_size;
                     }
                     if (offset == length) status = VLKN_CB_COMPLETED;
                     if (svga3_vlkn_device_submit(s->device) != SVGA3_VLKN_SUCCESS)

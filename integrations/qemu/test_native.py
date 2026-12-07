@@ -191,6 +191,9 @@ def test_command_buffers(binary, directory):
         assert submit(viewport + packet(1175, 0, 0, 0, 16, 16), flags=2, cid=7) == (1, 0)
         assert submit(packet(1160, 5), flags=2, cid=8) == (3, 0)
         assert submit(packet(1160, 3) + packet(1160, 99), flags=2, cid=7) == (3, 12)
+        mixed = packet(1160, 3) + dwords(30, 99) + packet(1160, 99)
+        assert submit(mixed, flags=2, cid=7) == (3, 20)
+        assert machine.wait_read(0xf0000018, dwords(99)) == dwords(99)
         assert submit(dwords(1160, 4), flags=2, cid=7) == (3, 0)
         assert submit(packet(1160, 5), flags=4) == (4, 0)            # MOB transport unimplemented
         assert submit(packet(1160, 5), pointer=0xd0000000) == (4, 0)  # Unmapped address rejected
