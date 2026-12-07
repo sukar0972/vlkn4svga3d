@@ -229,6 +229,19 @@ void svga3_dx_forget_surface(::Svga3VlknDevice *dev, uint32_t sid)
     }
 }
 
+static bool isSrgbView(const VlknSurface &surface, SVGA3dSurfaceFormat format)
+{
+    const bool srgb = format == SVGA3D_R8G8B8A8_UNORM_SRGB ||
+                      format == SVGA3D_B8G8R8A8_UNORM_SRGB || format == SVGA3D_B8G8R8X8_UNORM_SRGB;
+    return srgb && svga3_format_to_vk(format) == surface.viewFormat(true);
+}
+
+static bool compatibleColorView(const VlknSurface &surface, SVGA3dSurfaceFormat format)
+{
+    return format == surface.svgaFormat() || isSrgbView(surface, format) ||
+           svga3_format_to_vk(format) == surface.vkFormat();
+}
+
 static Svga3VlknStatus renderTargetCommand(::Svga3VlknDevice *dev, DxContext &context,
                                            uint32_t cmd, const uint8_t *data, size_t size)
 {
@@ -251,14 +264,15 @@ static Svga3VlknStatus renderTargetCommand(::Svga3VlknDevice *dev, DxContext &co
         if (!surface) return SVGA3_VLKN_ERROR_NOT_FOUND;
         if (define.id == SVGA3D_INVALID_ID || !surface->image() || surface->isVolumeImage() ||
             surface->isDepthStencil() || svga3_format_is_compressed(surface->svgaFormat()) ||
-            define.format != surface->svgaFormat() || define.mip >= surface->mipLevels() ||
+            !compatibleColorView(*surface, static_cast<SVGA3dSurfaceFormat>(define.format)) || define.mip >= surface->mipLevels() ||
             !define.layerCount || uint64_t(define.firstLayer) + define.layerCount > surface->arrayLayers())
             return SVGA3_VLKN_ERROR_INVALID_PARAM;
         if (context.renderTargetViews.count(id)) return SVGA3_VLKN_ERROR_ALREADY_EXISTS;
         if (context.renderTargetViews.size() >= DxContext::maxRenderTargetViews)
             return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
         context.renderTargetViews.emplace(id, DxRenderTargetView{
-            define.sid, define.mip, define.firstLayer, define.layerCount
+            define.sid, define.mip, define.firstLayer, define.layerCount,
+            isSrgbView(*surface, static_cast<SVGA3dSurfaceFormat>(define.format))
         });
         return SVGA3_VLKN_SUCCESS;
     }
@@ -311,6 +325,14 @@ static Svga3VlknStatus renderTargetCommand(::Svga3VlknDevice *dev, DxContext &co
             for (size_t i = 0; i < 4; ++i) {
                 const float value = std::clamp(color.float32[i], 0.0f, i == 3 ? 3.0f : 1023.0f);
                 color.uint32[i] = uint32_t(value);
+            }
+        }
+
+        if (target.srgb && surface->vkFormat() != surface->viewFormat(true)) {
+            for (size_t i = 0; i < 3; ++i) {
+                const float linear = std::clamp(color.float32[i], 0.0f, 1.0f);
+                color.float32[i] = linear <= 0.0031308f ? 12.92f * linear :
+                    1.055f * std::pow(linear, 1.0f / 2.4f) - 0.055f;
             }
         }
 
@@ -382,7 +404,7 @@ static Svga3VlknStatus depthViewCommand(::Svga3VlknDevice *dev, DxContext &conte
     if (!surface || !surface->image() || surface->isVolumeImage())
         return SVGA3_VLKN_ERROR_NOT_FOUND;
     constexpr uint32_t depth = SVGA3D_CLEAR_DEPTH, stencil = SVGA3D_CLEAR_STENCIL;
-    if (!(clear.flags & (depth | stencil)) || clear.flags & ~(depth | stencil))
+    if (!(clear.flags & (depth | stencil)) || clear.flags & ~(depth | stencil | SVGA3D_CLEAR_COLOR))
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
 
     VkImageAspectFlags aspects = 0;
@@ -429,7 +451,8 @@ static Svga3VlknStatus shaderResourceCommand(::Svga3VlknDevice *dev, DxContext &
         const auto *surface = dev->surfaceMgr->getSurface(define.sid);
         if (!surface) return SVGA3_VLKN_ERROR_NOT_FOUND;
         const auto format = surface->svgaFormat();
-        const bool compatible = define.format == format ||
+        const bool compatible = (surface->isDepthStencil() ? define.format == format :
+            compatibleColorView(*surface, static_cast<SVGA3dSurfaceFormat>(define.format))) ||
             (format == SVGA3D_D32_FLOAT && define.format == SVGA3D_R32_FLOAT) ||
             (format == SVGA3D_D32_FLOAT_S8X24_UINT && define.format == SVGA3D_R32_FLOAT_X8X24) ||
             ((format == SVGA3D_D24_UNORM_S8_UINT || format == SVGA3D_R24G8_TYPELESS) &&
@@ -441,7 +464,8 @@ static Svga3VlknStatus shaderResourceCommand(::Svga3VlknDevice *dev, DxContext &
         if (views.count(id)) return SVGA3_VLKN_ERROR_ALREADY_EXISTS;
         if (views.size() >= 4096) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
         views.emplace(id, DxShaderResourceView{
-            define.sid, define.firstMip, define.mipCount, define.firstLayer, define.layerCount
+            define.sid, define.firstMip, define.mipCount, define.firstLayer, define.layerCount,
+            isSrgbView(*surface, static_cast<SVGA3dSurfaceFormat>(define.format))
         });
         return SVGA3_VLKN_SUCCESS;
     }
@@ -581,7 +605,7 @@ static size_t dxAluSourceCount(uint32_t opcode)
 // before handing the supported DXBC subset to the compiler.
 static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t type, uint32_t &inputVertices)
 {
-    if (count < 2 || code[1] < 3 || code[1] > count || code[1] > 256) return false;
+    if (count < 2 || code[1] < 3 || code[1] > count || code[1] > 1024) return false;
     const size_t codeWords = code[1];
     if (count != codeWords) {
         if (count - codeWords < 4 || code[codeWords] != 0x08a92d12) return false;
@@ -599,7 +623,7 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
     uint32_t inputs = 0, outputs = 0;
     std::array<uint32_t, 16> constants{};
     std::array<bool, 128> resources{};
-    uint32_t samplers = 0, temps = 0;
+    uint32_t samplers = 0, temps = 0, immediateVectors = 0;
     bool position = false, executable = false;
     uint32_t geometryOutput = 0, geometryMaxVertices = 0, geometryEmits = 0;
     std::array<bool, 16> sawElse{};
@@ -612,7 +636,7 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
         const auto *indices = src + 1 + extra;
         const uint32_t components = operand & 0xfffu;
         const bool swizzle = (components & 0xfu) == 6;
-        const bool single = (components & ~0x30u) == 10;
+        const bool single = (components & 0xfu) == 10;
         if (swizzle || single) {
             switch (operand & ~0xfffu) {
             case 0x00100000: // temporary register
@@ -623,6 +647,8 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             case 0x00201000: // geometry input with immediate vertex and register indices
                 return available >= 3 + extra && type == 3 && indices[0] < inputVertices &&
                        indices[1] < 32 && (inputs & (1u << indices[1])) ? 3 + extra : 0;
+            case 0x00109000: // immediate constant vector
+                return available >= 2 + extra && indices[0] < immediateVectors ? 2 + extra : 0;
             case 0x00208000: // constant buffer with immediate vector index
                 return available >= 3 + extra && indices[0] < constants.size() &&
                        indices[1] < constants[indices[0]] ? 3 + extra : 0;
@@ -636,6 +662,14 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
     };
     for (size_t i = 2; i < code[1];) {
         const uint32_t token = code[i];
+        if (token == (53 | 3u << 11)) { // immediate constant buffer
+            if (executable || immediateVectors || codeWords - i < 2) return false;
+            const size_t size = code[i + 1];
+            if (size < 6 || size > codeWords - i || (size - 2) % 4) return false;
+            immediateVectors = uint32_t((size - 2) / 4);
+            i += size;
+            continue;
+        }
         const size_t length = token >> 24;
         const uint32_t op = token & 0x00FFFFFF;
         if (!length || length > code[1] - i) return false;
@@ -705,8 +739,8 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             outputs |= 1u << ins[2];
         } else if (op == 104 && length == 2 && !temps && ins[1] && ins[1] <= 64) {
             temps = ins[1];
-        } else if (op == 106 && length == 1) {
-            // Global declaration with no optional features enabled.
+        } else if ((op & ~(1u << 11)) == 106 && length == 1) {
+            // Refactoring is permitted without additional device features.
         } else if (const size_t operands = dxAluSourceCount(op & ~(1u << 13))) {
             if (length < 5 || !(ins[1] & 0xf0u)) return false;
             const uint32_t operandType = ins[1] & ~0xf0u;

@@ -4,7 +4,7 @@
 namespace dxvk {
 
   constexpr uint32_t Icb_BindingSlotId   = 14;
-  constexpr uint32_t Icb_MaxBakedDwords  = 16;
+  constexpr uint32_t Icb_MaxBakedDwords  = 1024; // The standalone renderer keeps these constants in the shader.
   
   DxbcCompiler::DxbcCompiler(
     const std::string&        fileName,
@@ -1554,7 +1554,6 @@ namespace dxvk {
       arrayId);
 
     m_module.setDebugName(m_immConstBuf, "icb");
-    m_module.decorate(m_immConstBuf, spv::DecorationNonWritable);
   }
   
   

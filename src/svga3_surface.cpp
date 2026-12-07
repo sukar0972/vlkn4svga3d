@@ -19,6 +19,7 @@ static VkComponentMapping sampleComponents(SVGA3dSurfaceFormat format) {
         VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
     switch (format) {
         case SVGA3D_X8R8G8B8: case SVGA3D_X1R5G5B5: case SVGA3D_B8G8R8X8_UNORM:
+        case SVGA3D_B8G8R8X8_TYPELESS: case SVGA3D_B8G8R8X8_UNORM_SRGB:
             identity.a = VK_COMPONENT_SWIZZLE_ONE; return identity;
         case SVGA3D_LUMINANCE8: case SVGA3D_LUMINANCE16:
             return {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_ONE};
@@ -58,6 +59,10 @@ size_t svga3_format_bytes_per_pixel(SVGA3dSurfaceFormat format) {
 
         case SVGA3D_X8R8G8B8:
         case SVGA3D_A8R8G8B8:
+        case SVGA3D_B8G8R8A8_TYPELESS:
+        case SVGA3D_B8G8R8X8_TYPELESS:
+        case SVGA3D_B8G8R8A8_UNORM_SRGB:
+        case SVGA3D_B8G8R8X8_UNORM_SRGB:
         case SVGA3D_B8G8R8A8_UNORM:
         case SVGA3D_B8G8R8X8_UNORM:
         case SVGA3D_R24G8_TYPELESS:
@@ -76,6 +81,8 @@ size_t svga3_format_bytes_per_pixel(SVGA3dSurfaceFormat format) {
         case SVGA3D_BUMPX8L8V8U8:
         case SVGA3D_X8L8V8U8:
         case SVGA3D_Q8W8V8U8:
+        case SVGA3D_R8G8B8A8_TYPELESS:
+        case SVGA3D_R8G8B8A8_UNORM_SRGB:
         case SVGA3D_R8G8B8A8_UNORM:
         case SVGA3D_R_S23E8:
         case SVGA3D_RG_S10E5:
@@ -902,7 +909,8 @@ VkImageView VlknSurface::sampledView(bool srgb) {
     info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     info.image = m_image;
     info.viewType = m_isCubeMap ? VK_IMAGE_VIEW_TYPE_CUBE :
-        (isVolumeImage() ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D);
+        (isVolumeImage() ? VK_IMAGE_VIEW_TYPE_3D :
+         m_arrayLayers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D);
     info.format = viewFormat(true);
     info.components = sampleComponents(m_svgaFormat);
     info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, m_viewMipLevels, 0, m_arrayLayers};
@@ -2647,7 +2655,9 @@ bool directPresentation(VlknBackend *backend, VlknSurface *surface,
     if (!surface->image() || backend->isRenderPassActive() || fb.bpp != 4 || fb.pitch % 4 || fb.scanoutOffset % 4 ||
         surface->isDepthStencil() || surface->isVolumeImage() ||
         (surface->vkFormat() != VK_FORMAT_B8G8R8A8_UNORM &&
-         surface->vkFormat() != VK_FORMAT_R8G8B8A8_UNORM)) return false;
+         surface->vkFormat() != VK_FORMAT_R8G8B8A8_UNORM &&
+         surface->vkFormat() != VK_FORMAT_B8G8R8A8_SRGB &&
+         surface->vkFormat() != VK_FORMAT_R8G8B8A8_SRGB)) return false;
     if (uint64_t(rect.y + rect.h - 1) * fb.pitch + uint64_t(rect.x + rect.w) * 4 > fb.scanoutSize())
         return false;
     size_t usable = 0;

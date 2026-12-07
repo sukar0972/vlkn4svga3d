@@ -106,10 +106,12 @@ struct DxScissorRect {
 
 struct DxRenderTargetView {
     uint32_t sid, mip, firstLayer, layerCount;
+    bool srgb = false;
 };
 
 struct DxShaderResourceView {
     uint32_t sid, firstMip, mipCount, firstLayer, layerCount;
+    bool srgb = false;
 };
 
 struct DxDepthStencilView {

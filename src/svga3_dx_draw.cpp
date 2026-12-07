@@ -148,6 +148,7 @@ Svga3VlknStatus indexInput(::Svga3VlknDevice *dev, const DxContext &context, con
 struct ColorAttachments {
     std::array<VlknSurface *, 8> surfaces{};
     std::array<VkImageView, 8> views{};
+    std::array<VkFormat, 8> formats{};
     VkExtent2D extent{};
     uint32_t count = 0, mask = 0, unsignedMask = 0;
 };
@@ -170,7 +171,8 @@ Svga3VlknStatus colorInput(::Svga3VlknDevice *dev, const DxContext &context, Col
         if (!colors.count) colors.extent = {mip->width, mip->height};
         if (mip->width != colors.extent.width || mip->height != colors.extent.height)
             return SVGA3_VLKN_ERROR_INVALID_PARAM;
-        colors.views[i] = surface->getRenderTargetView(target.mip, target.firstLayer);
+        colors.views[i] = surface->getRenderTargetView(target.mip, target.firstLayer, target.srgb);
+        colors.formats[i] = surface->viewFormat(target.srgb);
         if (!colors.views[i]) return SVGA3_VLKN_ERROR_PIPELINE_CREATION;
         colors.surfaces[i] = surface;
         colors.count = i + 1;
@@ -308,9 +310,9 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, const DxContext &conte
             if (array == (surface->arrayLayers() > 1) && !(surface->flags() & SVGA3D_SURFACE_CUBEMAP) &&
                 !range.firstMip && !range.firstLayer && range.layerCount == surface->arrayLayers() &&
                 range.mipCount == surface->mipLevels() && surface->ensureViewMipLevels(range.mipCount))
-                image = surface->sampledView(false);
+                image = surface->sampledView(range.srgb);
             else if (!array && !surface->isDepthStencil() && range.layerCount == 1 && range.mipCount == 1)
-                image = surface->getRenderTargetView(range.firstMip, range.firstLayer);
+                image = surface->getRenderTargetView(range.firstMip, range.firstLayer, range.srgb);
             if (!image) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
             descriptors.images.back() = {VK_NULL_HANDLE, image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             descriptors.imageSurfaces.push_back(surface);
@@ -495,7 +497,7 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
         }
         colorRefs[slot] = {count, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
         attachments[count] = colorAttachment;
-        attachments[count].format = surface->vkFormat();
+        attachments[count].format = colors.formats[slot];
         views[count++] = colors.views[slot];
     }
     const VkAttachmentReference depthRef{count, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
@@ -690,7 +692,7 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
         auto *target = colors.surfaces[i];
         if (!target || !blend.blendEnable) continue;
         VkFormatProperties properties{};
-        backend.dispatch().vkGetPhysicalDeviceFormatProperties(backend.physicalDevice(), target->vkFormat(), &properties);
+        backend.dispatch().vkGetPhysicalDeviceFormatProperties(backend.physicalDevice(), colors.formats[i], &properties);
         if (!(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT))
             return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
     }

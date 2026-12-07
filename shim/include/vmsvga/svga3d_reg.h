@@ -163,7 +163,9 @@ typedef enum SVGA3dSurfaceFormat {
    SVGA3D_R32_FLOAT_X8X24              = 62,
    SVGA3D_R10G10B10A2_UINT             = 65,
    SVGA3D_R11G11B10_FLOAT              = 66,
+   SVGA3D_R8G8B8A8_TYPELESS            = 67,
    SVGA3D_R8G8B8A8_UNORM               = 68, /// @todo use headers from newer Mesa
+   SVGA3D_R8G8B8A8_UNORM_SRGB          = 69,
    SVGA3D_D32_FLOAT                    = 76,
    SVGA3D_R24G8_TYPELESS                = 79,
    SVGA3D_D24_UNORM_S8_UINT             = 80,
@@ -173,6 +175,10 @@ typedef enum SVGA3dSurfaceFormat {
 
    SVGA3D_BC4_UNORM                    = 108,
    SVGA3D_BC5_UNORM                    = 111,
+   SVGA3D_B8G8R8A8_TYPELESS            = 114,
+   SVGA3D_B8G8R8A8_UNORM_SRGB          = 115,
+   SVGA3D_B8G8R8X8_TYPELESS            = 116,
+   SVGA3D_B8G8R8X8_UNORM_SRGB          = 117,
 
    /* Advanced D3D9 depth formats. */
    SVGA3D_Z_DF16                       = 118,

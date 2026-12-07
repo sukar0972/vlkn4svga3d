@@ -517,20 +517,21 @@ int main() {
 
     if (d->backend->properties().limits.maxColorAttachments >= 3) {
         const Svga3GbDefineSurface extraColor{26, SVGA3D_SURFACE_HINT_RENDERTARGET,
-                                               SVGA3D_A8R8G8B8, 1, 0, 0, {16, 16, 1}};
+                                               SVGA3D_B8G8R8A8_TYPELESS, 1, 0, 0, {16, 16, 1}};
         CHECK(packet(d, 1097, extraColor) == SVGA3_VLKN_SUCCESS);
         const uint32_t psTargets[] = {
             0x40, 25,
             0x03000065, 0x001020f2, 0, 0x03000065, 0x001020f2, 2,
             0x08000036, 0x001020f2, 0, 0x00004002, 0, 0x3f800000, 0, 0x3f800000,
-            0x08000036, 0x001020f2, 2, 0x00004002, 0, 0, 0x3f800000, 0x3f800000,
+            0x08000036, 0x001020f2, 2, 0x00004002, 0, 0, 0x3e800000, 0x3f800000,
             0x0100003e,
             0x08a92d12, 0, 2, 0, 0, 0, 15, 3, 0, 2, 0, 15, 3, 0,
         };
         memcpy(page(ppnOf(60)) + 1728, psTargets, sizeof(psTargets));
         const uint32_t mrtDraw[] = {
             1201, 12, 9, 2, sizeof(psTargets), 1203, 16, 4, 9, 18, 1728, 1150, 8, 9, 2,
-            1187, 28, 7, 26, SVGA3D_A8R8G8B8, 3, 0, 0, 1,
+            1187, 28, 7, 26, SVGA3D_B8G8R8A8_UNORM_SRGB, 3, 0, 0, 1,
+            1176, 20, 7, 0x3e800000, 0, 0, 0x3f800000,
             1161, 16, SVGA3D_INVALID_ID, 5, SVGA3D_INVALID_ID, 7,
             1152, 8, 3, 0,
             1161, 8, SVGA3D_INVALID_ID, 5,
@@ -541,7 +542,10 @@ int main() {
         CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
         CHECK(host1[8 * 16 + 8] == 0xFF00FF00u);
         CHECK(svga3_vlkn_surface_dma_download(d, 26, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
-        CHECK(host1[8 * 16 + 8] == 0xFF0000FFu);
+        const uint32_t blue = host1[8 * 16 + 8] - 0xFF000000u;
+        const uint32_t red = (host1[0] - 0xFF000000u) >> 16;
+        CHECK(blue >= 136 && blue <= 138);
+        CHECK(red >= 136 && red <= 138);
         CHECK(packet(d, 1098, Svga3GbSid{26}) == SVGA3_VLKN_SUCCESS);
     }
 
@@ -612,13 +616,14 @@ int main() {
     }
 
     const uint32_t psArithmetic[] = {
-        0x40, 63, 0x03001062, 0x001010f2, 1, 0x03000065, 0x001020f2, 0, 0x02000068, 1,
+        0x40, 83, 0x0100086a, 0x03001062, 0x001010f2, 1, 0x03000065, 0x001020f2, 0, 0x02000068, 1,
+        0x00001835, 22, // five immediate vectors, including the divisor below
+        0xbf800000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0x0a000038, 0x001000f2, 0, 0x00004002, 0, 0, 0, 0x3f800000,
         0x00101e46, 1,
         0x0304001f, 0x00004001, 1, // if_nz l(1)
-        // dp3_sat r0.z, -v1.x, l(-1, 0, 0, 0)
-        0x0b002010, 0x00100042, 0, 0x8010100a, 0x41, 1,
-        0x00004002, 0xbf800000, 0, 0, 0,
+        // dp3_sat r0.z, -v1.x, icb[0]
+        0x08002010, 0x00100042, 0, 0x80101fca, 0x41, 1, 0x00109e46, 0,
         0x01000012, // else
         0x08000036, 0x001000f2, 0, 0x00004002, 0x3f800000, 0, 0, 0x3f800000,
         0x01000015, // endif
@@ -736,7 +741,7 @@ int main() {
         1189, 32, 5, 20, SVGA3D_Z_D24S8, 3, 0, 0, 1, 0,
         1161, 4, 5,
         1177, 12, (0x79 << 16) | SVGA3D_CLEAR_STENCIL, 5, 0,
-        1177, 12, SVGA3D_CLEAR_DEPTH, 5, 0x3f800000,
+        1177, 12, SVGA3D_CLEAR_COLOR | SVGA3D_CLEAR_DEPTH, 5, 0x3f800000,
         1190, 4, 5,
     };
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, depthCommands, sizeof(depthCommands), &badOffset) ==
