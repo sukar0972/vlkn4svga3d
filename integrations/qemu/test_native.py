@@ -185,7 +185,34 @@ def test_command_buffers(binary, directory):
         assert submit(packet(1160, 5), pointer=0xd0000000) == (4, 0)  # Unmapped address rejected
         assert submit(packet(1144, 7)) == (1, 0)
         assert submit(dwords(1, 0, 0), queue=0x3f) == (1, 0)         # stop queue
-        print('Native QEMU physical command buffers and DX context routing: PASS')
+        # Screen-target allocations include the alignment tail required for
+        # importing a scanout whose visible byte count is below a page.
+        start = 4096
+        for sid, width, height, pixel in ((1, 17, 13, 0xff2468ac), (2, 19, 11, 0xff884422)):
+            gpu_data = 0x102000
+            machine.write(gpu_data, dwords(pixel) * (width * height))
+            wire = packet(1125, 0) if sid == 2 else b''
+            wire += packet(1093, sid, 0, gpu_data // 4096, width * height * 4)
+            wire += packet(1097, sid, 0, 2, 1, 0, 0, width, height, 1)
+            wire += packet(1099, sid, sid)
+            wire += packet(1124, 0, width, height, 0, 0, 0, 0)
+            wire += packet(1126, 0, sid, 0, 0)
+            wire += packet(1127, 0, 0, 0, width, height)
+            wire += dwords(30, 100 + sid)
+            start = machine.submit(wire, start)
+            assert machine.wait_read(0xf0000018, dwords(100 + sid)) == dwords(100 + sid)
+            screenshot = directory / 'screen.ppm'
+            machine.command('screendump', {'filename': str(screenshot)})
+            header = f'P6\n{width} {height}\n255\n'.encode()
+            rgb = (pixel & 0xffffff).to_bytes(3, 'big')
+            raw = screenshot.read_bytes()
+            assert raw.startswith(header)
+            data = raw[len(header):]
+            stride = len(data) // height
+            assert stride in (width * 3, (width * 3 + 3) & ~3) and len(data) == height * stride
+            for row in range(height):
+                assert data[row * stride:row * stride + width * 3] == rgb * width
+        print('Native QEMU command buffers, DX context routing and screen-target resize: PASS')
     finally:
         machine.close()
 

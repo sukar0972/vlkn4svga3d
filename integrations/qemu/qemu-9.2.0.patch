@@ -72,7 +72,7 @@
  
      len = vmsvga_fifo_length(s);
 +#ifdef CONFIG_VLKN_SVGA3D
-+    if (s->vlkn && s->enable && s->new_width > 0 && s->new_height > 0) vmsvga_check_size(s);
++    if (s->vlkn && !vlkn_svga_owns_display(s->vlkn) && s->enable && s->new_width > 0 && s->new_height > 0) vmsvga_check_size(s);
 +#endif
      while (len > 0 && --maxloop > 0) {
          /* May need to go back to the start of the command if incomplete */

@@ -90,6 +90,7 @@ struct VlknSvga {
      * the guest keeps its own buffers in VRAM (vmwgfx places its front
      * buffer at offset 0), and real screen targets never scan VRAM out. */
     void *scanout_mem;
+    size_t scanout_size;
     uint32_t scanout_width, scanout_height;
 };
 
@@ -136,7 +137,9 @@ static void display_update(void *opaque, int32_t x, int32_t y,
                            int32_t width, int32_t height)
 {
     VlknSvga *s = opaque;
-    memory_region_set_dirty(s->vram, 0, memory_region_size(s->vram));
+    if (!vlkn_svga_owns_display(s)) {
+        memory_region_set_dirty(s->vram, 0, memory_region_size(s->vram));
+    }
     dpy_gfx_update(s->console, x, y, width, height);
 }
 
@@ -357,8 +360,8 @@ void vlkn_svga_free(VlknSvga *s)
     discard_fences(s);
     if (s->fence_rearm) timer_free(s->fence_rearm);
     migrate_del_blocker(&s->migration_blocker);
-    if (s->scanout_mem) qemu_vfree(s->scanout_mem);
     svga3_vlkn_device_destroy(s->device);
+    if (s->scanout_mem) qemu_vfree(s->scanout_mem);
     g_free(s);
 }
 
@@ -400,14 +403,22 @@ static uint32_t devcap_value(VlknSvga *s, uint32_t cap, bool *supported)
 
 /* Give the console a page-aligned host buffer (GPU-importable) for the
  * primary screen target. The previous buffer is freed once replaced. */
-static void show_screen_target(VlknSvga *s, uint32_t width, uint32_t height)
+static bool show_screen_target(VlknSvga *s, uint32_t width, uint32_t height)
 {
     if (s->scanout_mem && s->scanout_width == width && s->scanout_height == height) {
-        return;
+        return true;
     }
     const size_t bytes = ROUND_UP((size_t)width * height * 4, qemu_real_host_page_size());
     void *mem = qemu_memalign(qemu_real_host_page_size(), bytes);
     memset(mem, 0, bytes);
+    /* Complete writes into the old scanout and release its Vulkan import
+     * before replacing the console surface and freeing the allocation. */
+    if (svga3_vlkn_device_finish_presents(s->device) != SVGA3_VLKN_SUCCESS ||
+        svga3_vlkn_device_set_framebuffer(s->device, mem, 0, bytes, width, height, width * 4, 32) !=
+            SVGA3_VLKN_SUCCESS) {
+        qemu_vfree(mem);
+        return false;
+    }
     DisplaySurface *ds = qemu_create_displaysurface_from(width, height, PIXMAN_x8r8g8b8,
                                                          width * 4, mem);
     dpy_gfx_replace_surface(s->console, ds);
@@ -415,9 +426,11 @@ static void show_screen_target(VlknSvga *s, uint32_t width, uint32_t height)
         qemu_vfree(s->scanout_mem);
     }
     s->scanout_mem = mem;
+    s->scanout_size = bytes;
     s->scanout_width = width;
     s->scanout_height = height;
     dpy_gfx_update_full(s->console);
+    return true;
 }
 
 bool vlkn_svga_owns_display(VlknSvga *s)
@@ -441,7 +454,7 @@ void vlkn_svga_set_guest_backed(VlknSvga *s, bool enabled)
     if (!s) return;
     s->guest_backed = enabled;
     svga3_vlkn_device_set_guest_backed(s->device, enabled);
-    /* Screen targets present every frame; let the GPU write VRAM directly. */
+    /* Screen targets present every frame; let the GPU write the host scanout directly. */
     svga3_vlkn_device_set_framebuffer_import(s->device, enabled);
 }
 
@@ -677,7 +690,7 @@ static int execute_packet(VlknSvga *s, uint8_t *fifo, const uint8_t *packet,
     if (vlkn_svga_owns_display(s)) {
         const uint32_t pitch = s->scanout_width * 4;
         if (svga3_vlkn_device_set_framebuffer(s->device, s->scanout_mem, 0,
-                (size_t)pitch * s->scanout_height, s->scanout_width, s->scanout_height,
+                s->scanout_size, s->scanout_width, s->scanout_height,
                 pitch, 32) != SVGA3_VLKN_SUCCESS ||
             svga3_vlkn_device_set_vram(s->device, memory_region_get_ram_ptr(s->vram),
                 pci_get_bar_addr(s->pci, 1), memory_region_size(s->vram)) != SVGA3_VLKN_SUCCESS) {
@@ -704,9 +717,11 @@ static int execute_packet(VlknSvga *s, uint8_t *fifo, const uint8_t *packet,
     if (status != SVGA3_VLKN_SUCCESS) {
         error_report_once("SVGA3D command %u failed: %d", cmd, status);
     } else if (primary_width) {
+        if (!show_screen_target(s, primary_width, primary_height)) {
+            return -1;
+        }
         s->screen_width = primary_width;
         s->screen_height = primary_height;
-        show_screen_target(s, primary_width, primary_height);
     }
     if (cmd == SVGA_CMD_FENCE) {
         if (status != SVGA3_VLKN_SUCCESS || consumed != packet_size) {
