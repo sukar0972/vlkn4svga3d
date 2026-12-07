@@ -437,10 +437,11 @@ static Svga3VlknStatus depthViewCommand(::Svga3VlknDevice *dev, DxContext &conte
         memcpy(&define, data, size);
         const auto *surface = dev->surfaceMgr->getSurface(define.sid);
         if (!surface) return SVGA3_VLKN_ERROR_NOT_FOUND;
-        constexpr uint32_t texture2D = 3;
+        constexpr uint32_t texture1D = 2, texture2D = 3;
+        const bool dimensionOk = define.dimension == (surface->is1DImage() ? texture1D : texture2D);
         const bool compatible = define.format == surface->svgaFormat() ||
             (surface->svgaFormat() == SVGA3D_R24G8_TYPELESS && define.format == SVGA3D_D24_UNORM_S8_UINT);
-        if (define.id == SVGA3D_INVALID_ID || define.dimension != texture2D ||
+        if (define.id == SVGA3D_INVALID_ID || !dimensionOk ||
             !surface->image() || !surface->isDepthStencil() || surface->isVolumeImage() ||
             !compatible || define.mip >= surface->mipLevels() ||
             !define.layerCount || uint64_t(define.firstLayer) + define.layerCount > surface->arrayLayers() ||

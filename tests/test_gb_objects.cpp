@@ -476,6 +476,25 @@ int main() {
           SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFFFF0000u);
+    const Svga3GbDefineSurface depth1D{41, SVGA3D_SURFACE_HINT_DEPTHSTENCIL | SVGA3D_SURFACE_1D,
+                                      SVGA3D_Z_D16, 1, 0, 0, {16, 1, 1}};
+    CHECK(packet(d, 1097, depth1D) == SVGA3_VLKN_SUCCESS);
+    const uint32_t drawDepth1D[] = {
+        1189, 32, 8, 41, SVGA3D_Z_D16, 2, 0, 0, 1, 0,
+        1177, 12, SVGA3D_CLEAR_DEPTH, 8, 0x3f800000,
+        1161, 4, 8, 1150, 8, SVGA3D_INVALID_ID, 2,
+        1174, 28, 0, 0, 0, 0x41800000, 0x3f800000, 0, 0x3f800000,
+        1152, 8, 3, 0,
+        1161, 8, 6, 5, 1150, 8, 2, 2, 1190, 4, 8,
+        1174, 28, 0, 0, 0, 0x41800000, 0x41800000, 0, 0x3f800000,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, drawDepth1D, sizeof(drawDepth1D), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    std::array<uint16_t, 16> depth1DTexels{};
+    CHECK(svga3_vlkn_surface_dma_download(d, 41, 0, nullptr, depth1DTexels.data(), sizeof(depth1DTexels)) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(depth1DTexels[0] == UINT16_MAX && depth1DTexels[8] == 0);
+    CHECK(packet(d, 1098, Svga3GbSid{41}) == SVGA3_VLKN_SUCCESS);
     const uint32_t psDepth[] = {
         0x40, 20, 0x03000065, 0x001020f2, 0,
         0x02000065, 0x0000c001, // dcl_output oDepth
