@@ -390,6 +390,13 @@ int main() {
           SVGA3_VLKN_SUCCESS);
     const SVGA3dBox changedIndex{sizeof(triangle), 0, 0, sizeof(uint16_t), 1, 1};
     const uint32_t indexedDraw[] = {1153, 12, 3, 0, 0};
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, indexedDraw, sizeof(indexedDraw), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    const auto combinedBuffer = d->surfaceMgr->getSurface(19)->buffer();
+    const SVGA3dBox unusedIndex{sizeof(triangle) + 6 * sizeof(uint16_t), 0, 0, sizeof(uint16_t), 1, 1};
+    CHECK(svga3_vlkn_surface_dma_upload(d, 19, 0, &unusedIndex, &indices[6], sizeof(indices[6])) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(d->surfaceMgr->getSurface(19)->buffer() == combinedBuffer);
     const uint16_t oversizedIndex = 31;
     CHECK(svga3_vlkn_surface_dma_upload(d, 19, 0, &changedIndex, &oversizedIndex, sizeof(oversizedIndex)) ==
           SVGA3_VLKN_SUCCESS);

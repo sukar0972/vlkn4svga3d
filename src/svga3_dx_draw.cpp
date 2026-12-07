@@ -121,6 +121,7 @@ struct InputState {
     std::vector<VkVertexInputBindingDescription> bindings;
     std::vector<VkVertexInputAttributeDescription> attributes;
     std::array<VlknSurface *, 32> surfaces{};
+    std::array<size_t, 32> bytesRead{};
     std::array<DxComponentType, 32> types{};
     bool hasTypeOverrides = false;
 };
@@ -171,6 +172,7 @@ Svga3VlknStatus vertexInput(::Svga3VlknDevice *dev, const DxContext &context, co
             input.bindings.push_back({element.slot, stride,
                                       perInstance ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX});
         }
+        input.bytesRead[element.slot] = std::max(input.bytesRead[element.slot], size_t(required));
         input.attributes.push_back({element.location, element.slot, format, element.offset});
         found |= bit;
     }
@@ -181,6 +183,7 @@ struct IndexState {
     VlknSurface *surface = nullptr;
     VkIndexType type{};
     uint32_t lastVertex = 0;
+    uint32_t offset = 0, bytes = 0;
 };
 
 Svga3VlknStatus indexInput(::Svga3VlknDevice *dev, const DxContext &context, const DxDraw &draw,
@@ -207,7 +210,7 @@ Svga3VlknStatus indexInput(::Svga3VlknDevice *dev, const DxContext &context, con
     if (range.hasIndices && (minimum < 0 || maximum >= UINT32_MAX))
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
     index = {surface, format == r16Uint ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32,
-             range.hasIndices ? uint32_t(maximum) : 0};
+             range.hasIndices ? uint32_t(maximum) : 0, uint32_t(offset), bytes};
     return SVGA3_VLKN_SUCCESS;
 }
 
@@ -1176,7 +1179,7 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
         const VkBuffer handle = buffer->buffer();
         const VkDeviceSize offset = context.vertexBuffers[binding.binding].offset;
         vk.vkCmdBindVertexBuffers(cb, binding.binding, 1, &handle, &offset);
-        buffer->markBoundForDraw(backend.recordingSerial());
+        buffer->markBoundRangeForDraw(backend.recordingSerial(), offset, input.bytesRead[binding.binding]);
     }
     if (ps && ps->pushConstantBytes) {
         std::array<uint32_t, 32> zeros{};
@@ -1187,7 +1190,7 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     if (feedback) backend.beginTransformFeedback(cb, 0, 0, nullptr, nullptr);
     if (draw.indexed) {
         vk.vkCmdBindIndexBuffer(cb, index.surface->buffer(), context.indexBuffer.offset, index.type);
-        index.surface->markBoundForDraw(backend.recordingSerial());
+        index.surface->markBoundRangeForDraw(backend.recordingSerial(), index.offset, index.bytes);
         vk.vkCmdDrawIndexed(cb, draw.count, draw.instances, draw.first, draw.baseVertex, draw.firstInstance);
     } else {
         vk.vkCmdDraw(cb, draw.count, draw.instances, draw.first, draw.firstInstance);
