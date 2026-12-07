@@ -119,6 +119,7 @@ struct DxRenderTargetView {
 
 struct DxShaderResourceView {
     uint32_t sid, firstMip, mipCount, firstLayer, layerCount;
+    uint32_t format, dimension;
     bool srgb = false;
 };
 

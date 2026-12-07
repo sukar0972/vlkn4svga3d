@@ -577,6 +577,9 @@ int main() {
           SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1135, Svga3GbDefineMob64{41, SVGA3D_MOBFMT_RANGE, ppnOf(121), 8192}) ==
           SVGA3_VLKN_SUCCESS);
+    const uint32_t bindResourceTable[] = {1207, 16, 4, 40, 2, 0};
+    CHECK(svga3_vlkn_command_buffer_execute(d, SVGA3D_INVALID_ID, bindResourceTable,
+                                          sizeof(bindResourceTable), &badOffset) == SVGA3_VLKN_SUCCESS);
     const uint32_t bindSamplerTable[] = {1207, 16, 4, 40, 7, 0};
     CHECK(svga3_vlkn_command_buffer_execute(d, SVGA3D_INVALID_ID, bindSamplerTable,
                                           sizeof(bindSamplerTable), &badOffset) == SVGA3_VLKN_SUCCESS);
@@ -596,6 +599,18 @@ int main() {
     CHECK(samplerHandle != VK_NULL_HANDLE);
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, draw, sizeof(draw), &badOffset) == SVGA3_VLKN_SUCCESS);
     CHECK(d->dxContexts.at(4).samplers.at(2).handle == samplerHandle);
+    const uint32_t readbackResourceTable[] = {1208, 8, 4, 2};
+    CHECK(svga3_vlkn_command_buffer_execute(d, SVGA3D_INVALID_ID, readbackResourceTable,
+                                          sizeof(readbackResourceTable), &badOffset) == SVGA3_VLKN_SUCCESS);
+    uint32_t resourceEntry[8]{};
+    memcpy(resourceEntry, page(ppnOf(120)) + 3 * 32, sizeof(resourceEntry));
+    CHECK(resourceEntry[0] == 24 && resourceEntry[1] == SVGA3D_A8R8G8B8 &&
+          resourceEntry[2] == 3 && resourceEntry[5] == 1 && resourceEntry[6] == 1);
+    memcpy(page(ppnOf(121)), page(ppnOf(120)), 4096);
+    const uint32_t restoreResourceTable[] = {1207, 16, 4, 41, 2, 4096};
+    CHECK(svga3_vlkn_command_buffer_execute(d, SVGA3D_INVALID_ID, restoreResourceTable,
+                                          sizeof(restoreResourceTable), &badOffset) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(4).shaderResources[1][0] == 3);
     const uint32_t readbackSamplerTable[] = {1208, 8, 4, 7};
     CHECK(svga3_vlkn_command_buffer_execute(d, SVGA3D_INVALID_ID, readbackSamplerTable,
                                           sizeof(readbackSamplerTable), &badOffset) == SVGA3_VLKN_SUCCESS);
