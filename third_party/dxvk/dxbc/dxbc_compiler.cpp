@@ -3444,8 +3444,8 @@ namespace dxvk {
     const DxbcResinfoType resinfoType = ins.controls.resinfoType();
     
     // Read the exact LOD for the image query
-    const DxbcRegisterValue mipLod = emitRegisterLoad(
-      ins.src[0], DxbcRegMask(true, false, false, false));
+    auto mipLod = emitRegisterBitcast(emitRegisterLoad(
+      ins.src[0], DxbcRegMask(true, false, false, false)), DxbcScalarType::Uint32);
     
     const DxbcScalarType returnType = resinfoType == DxbcResinfoType::Uint
       ? DxbcScalarType::Uint32 : DxbcScalarType::Float32;
@@ -3453,14 +3453,20 @@ namespace dxvk {
     // Query the size of the selected mip level, as well as the
     // total number of mip levels. We will have to combine the
     // result into a four-component vector later.
-    DxbcRegisterValue imageSize   = emitQueryTextureSize(ins.src[1], mipLod);
     DxbcRegisterValue imageLevels = emitQueryTextureLods(ins.src[1]);
-
-    // If the mip level is out of bounds, D3D requires us to return
-    // zero before applying modifiers, whereas SPIR-V is undefined,
-    // so we need to fix it up manually here.
-    imageSize.id = m_module.opSelect(getVectorTypeId(imageSize.type),
-      m_module.opULessThan(m_module.defBoolType(), mipLod.id, imageLevels.id),
+    const auto validLod = m_module.opULessThan(m_module.defBoolType(), mipLod.id, imageLevels.id);
+    // Use a valid mip for the Vulkan query even when DX will return zero.
+    mipLod.id = m_module.opSelect(getScalarTypeId(DxbcScalarType::Uint32),
+      validLod, mipLod.id, m_module.constu32(0));
+    DxbcRegisterValue imageSize = emitQueryTextureSize(ins.src[1], mipLod);
+    uint32_t validSize = validLod;
+    if (imageSize.type.ccount > 1) {
+      const uint32_t conditions[] = { validLod, validLod, validLod };
+      validSize = m_module.opCompositeConstruct(
+        m_module.defVectorType(m_module.defBoolType(), imageSize.type.ccount),
+        imageSize.type.ccount, conditions);
+    }
+    imageSize.id = m_module.opSelect(getVectorTypeId(imageSize.type), validSize,
       imageSize.id, emitBuildZeroVector(imageSize.type).id);
 
     // Convert intermediates to the requested type

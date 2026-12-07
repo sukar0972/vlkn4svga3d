@@ -767,12 +767,22 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             i += size;
             continue;
         }
-        const size_t length = token >> 24;
+        const size_t instructionWords = (token >> 24) & 0x7f;
         const uint32_t op = token & 0x00FFFFFF;
-        if (!length || length > code[1] - i) return false;
+        if (!instructionWords || instructionWords > code[1] - i) return false;
 
-        const uint32_t *ins = code + i;
         const uint32_t opcode = op & 0x7ff;
+        const bool sampleOffset = (token >> 31) != 0;
+        const uint32_t *ins = code + i;
+        size_t length = instructionWords;
+        if (sampleOffset) {
+            constexpr uint32_t offsetFields = 0xfff << 9;
+            if ((opcode != 45 && (opcode < 69 || opcode > 74)) ||
+                length < 2 || (ins[1] & ~offsetFields) != 1)
+                return false;
+            ++ins;
+            --length;
+        }
         if (opcode >= 88 && opcode <= 106) {
             if (executable) return false;
         } else {
@@ -800,8 +810,10 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
                 !resources[bindings[1]] || bindings[2] != 0x00106000 ||
                 bindings[3] >= 16 || !(samplers & (1u << bindings[3]))) return false;
             const bool compare = op == 70 || op == 71;
-            if (compare != bool(comparisonSamplers & (1u << bindings[3])) ||
-                (compare && (resources[bindings[1]] == 5 || unsignedResources[bindings[1]])))
+            const auto dimension = resources[bindings[1]];
+            if ((sampleOffset && dimension == 6) ||
+                compare != bool(comparisonSamplers & (1u << bindings[3])) ||
+                (compare && (dimension == 5 || unsignedResources[bindings[1]])))
                 return false;
             size_t remaining = length - 7 - coordWords;
             const auto *argument = bindings + 4;
@@ -813,14 +825,15 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
                 remaining -= consumed;
             }
             if (remaining) return false;
-        } else if (op == 45 && type != 3) {
-            if (length < 7 || ins[2] >= 32) return false;
-            const bool dest = (ins[1] == 0x001000f2 && ins[2] < temps) ||
-                              (ins[1] == 0x001020f2 && (outputs & (1u << ins[2])));
-            const size_t coordinates = sourceWords(ins + 3, length - 5);
-            if (!dest || !coordinates || length != 5 + coordinates) return false;
-            const auto *resource = ins + 3 + coordinates;
-            if (resource[0] != 0x00107e46 || resource[1] >= resources.size() || !resources[resource[1]])
+        } else if ((op == 45 || (opcode == 61 && (op >> 11) <= 2)) && type != 3) {
+            if (length < 7) return false;
+            const size_t dest = destinationWords(ins + 1, length - 1);
+            if (dest != 2) return false;
+            const size_t source = sourceWords(ins + 3, length - 5);
+            if (!source || length != 5 + source) return false;
+            const auto *resource = ins + 3 + source;
+            if ((resource[0] & ~0xff0u) != 0x00107006 || resource[1] >= resources.size() ||
+                !resources[resource[1]] || (op == 45 && resources[resource[1]] == 6))
                 return false;
         } else if (op == 89 && length == 4 && ins[1] == 0x00208e46 &&
             ins[2] < constants.size() && ins[3] && ins[3] <= 4096 && !constants[ins[2]]) {
@@ -957,7 +970,7 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
         } else {
             return false;
         }
-        i += length;
+        i += instructionWords;
     }
     return false;
 }

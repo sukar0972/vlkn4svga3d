@@ -460,7 +460,39 @@ int main() {
     CHECK(samplerHandle != VK_NULL_HANDLE);
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, draw, sizeof(draw), &badOffset) == SVGA3_VLKN_SUCCESS);
     CHECK(d->dxContexts.at(4).samplers.at(2).handle == samplerHandle);
-    std::vector<uint32_t> extraSamplers;
+    auto offsetShader = std::vector<uint32_t>(std::begin(psSample), std::end(psSample));
+    offsetShader[22] = 0x8c000048;
+    offsetShader.insert(offsetShader.begin() + 23, 1 | (15 << 9)); // sample_l offset x = -1
+    ++offsetShader[1];
+    const auto offsetBytes = uint32_t(offsetShader.size() * sizeof(uint32_t));
+    memcpy(page(ppnOf(60)) + 2800, offsetShader.data(), offsetBytes);
+    const uint32_t sampleWithOffset[] = {
+        1201, 12, 12, 2, offsetBytes, 1203, 16, 4, 12, 18, 2800, 1150, 8, 12, 2,
+        1152, 8, 3, 0, 1202, 4, 12,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, sampleWithOffset, sizeof(sampleWithOffset), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0xFF00FF00u);
+
+    for (uint32_t mip : {0u, 1u}) {
+        const uint32_t querySize[] = {
+            0x40, 17, 0x03000065, 0x001020f2, 0,
+            0x04001858, 0x00107000, 0, 0x5555,
+            0x0700003d, 0x001020f2, 0, 0x00004001, mip, 0x00107e46, 0,
+            0x0100003e, 0x08a92d12, 0, 1, 0, 0, 0, 15, 3, 0,
+        };
+        memcpy(page(ppnOf(60)) + 2800, querySize, sizeof(querySize));
+        const uint32_t drawResourceSize[] = {
+            1201, 12, 12, 2, sizeof(querySize), 1203, 16, 4, 12, 18, 2800, 1150, 8, 12, 2,
+            1152, 8, 3, 0, 1202, 4, 12,
+        };
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, drawResourceSize, sizeof(drawResourceSize), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+        CHECK(host1[8 * 16 + 8] == (mip == 0 ? 0xFFFFFF00u : 0xFF000000u));
+    }
+    std::vector<uint32_t> extraSamplers{1150, 8, 4, 2};
     for (uint32_t id = 100; id < 400; ++id) {
         const uint32_t define[] = {1199, 44, id, 0, 0x00030303, 0, 0, 0, 0, 0, 0, 0, 0};
         extraSamplers.insert(extraSamplers.end(), std::begin(define), std::end(define));
