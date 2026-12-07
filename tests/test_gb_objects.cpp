@@ -360,6 +360,23 @@ int main() {
           SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_surface_dma_download(d, 38, 0, nullptr, alphaPixels.data(), 16) == SVGA3_VLKN_SUCCESS);
     CHECK(alphaPixels[8 * 16 + 8] == 64);
+    constexpr uint32_t blendFactor = SVGA3D_BLENDOP_BLENDFACTOR;
+    const uint32_t alphaConstantBlend[28] = {
+        1193, 104, 3, 0, 1 | (blendFactor << 8) | (1 << 16) | (1 << 24),
+        blendFactor | (1 << 8) | (1 << 16) | (8u << 24), 0,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, alphaConstantBlend, sizeof(alphaConstantBlend), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    const uint32_t drawWithAlphaConstant[] = {
+        1187, 28, 7, 38, SVGA3D_A8_UNORM, 3, 0, 0, 1,
+        1161, 8, SVGA3D_INVALID_ID, 7,
+        1162, 24, 3, 0x3f800000, 0x3f000000, 0x3e800000, 0x3e000000, UINT32_MAX,
+        1152, 8, 3, 0, 1194, 4, 3, 1161, 8, SVGA3D_INVALID_ID, 5, 1188, 4, 7,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, drawWithAlphaConstant, sizeof(drawWithAlphaConstant), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 38, 0, nullptr, alphaPixels.data(), 16) == SVGA3_VLKN_SUCCESS);
+    CHECK(alphaPixels[8 * 16 + 8] == 32);
     CHECK(packet(d, 1098, Svga3GbSid{38}) == SVGA3_VLKN_SUCCESS);
 
     const Svga3GbDefineSurface xrgbTarget{38, SVGA3D_SURFACE_HINT_RENDERTARGET, SVGA3D_B8G8R8X8_UNORM,
