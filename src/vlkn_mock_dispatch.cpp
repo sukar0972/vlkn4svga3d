@@ -123,6 +123,7 @@ static VkResult VKAPI_CALL mock_vkEnumeratePhysicalDevices(VkInstance instance, 
 static void VKAPI_CALL mock_vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice, VkFormat,
                                                                VkFormatProperties* properties) {
     memset(properties, 0, sizeof(*properties));
+    properties->bufferFeatures = VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT;
     properties->optimalTilingFeatures = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
         | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT
         | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT

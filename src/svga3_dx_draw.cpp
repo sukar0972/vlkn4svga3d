@@ -61,10 +61,26 @@ const DxShaderCode *activeShader(const DxContext &context, size_t stage)
 VkFormat vertexFormat(uint32_t format, uint32_t &bytes)
 {
     switch (format) {
-    case 122: bytes = 16; return VK_FORMAT_R32G32B32A32_SFLOAT;
+    case SVGA3D_R32G32B32A32_FLOAT: bytes = 16; return VK_FORMAT_R32G32B32A32_SFLOAT;
     case 50: bytes = 12; return VK_FORMAT_R32G32B32_SFLOAT;
     case 125: bytes = 8; return VK_FORMAT_R32G32_SFLOAT;
-    case 131: bytes = 4; return VK_FORMAT_R32_SFLOAT;
+    case SVGA3D_R32_FLOAT: bytes = 4; return VK_FORMAT_R32_SFLOAT;
+    case SVGA3D_R16G16B16A16_FLOAT: bytes = 8; return VK_FORMAT_R16G16B16A16_SFLOAT;
+    case 124: bytes = 8; return VK_FORMAT_R16G16B16A16_UNORM;
+    case 55: bytes = 8; return VK_FORMAT_R16G16B16A16_SNORM;
+    case 128: bytes = 4; return VK_FORMAT_R16G16_SFLOAT;
+    case SVGA3D_R16G16_UNORM: bytes = 4; return VK_FORMAT_R16G16_UNORM;
+    case 130: bytes = 4; return VK_FORMAT_R16G16_SNORM;
+    case 133: bytes = 2; return VK_FORMAT_R16_SFLOAT;
+    case 88: bytes = 2; return VK_FORMAT_R16_UNORM;
+    case 90: bytes = 2; return VK_FORMAT_R16_SNORM;
+    case SVGA3D_R8G8B8A8_UNORM: bytes = 4; return VK_FORMAT_R8G8B8A8_UNORM;
+    case SVGA3D_R8G8B8A8_SNORM: bytes = 4; return VK_FORMAT_R8G8B8A8_SNORM;
+    case SVGA3D_B8G8R8A8_UNORM: bytes = 4; return VK_FORMAT_B8G8R8A8_UNORM;
+    case SVGA3D_R8G8_UNORM: bytes = 2; return VK_FORMAT_R8G8_UNORM;
+    case 132: bytes = 2; return VK_FORMAT_R8G8_SNORM;
+    case SVGA3D_R8_UNORM: bytes = 1; return VK_FORMAT_R8_UNORM;
+    case 95: bytes = 1; return VK_FORMAT_R8_SNORM;
     default: return VK_FORMAT_UNDEFINED;
     }
 }
@@ -94,6 +110,11 @@ Svga3VlknStatus vertexInput(::Svga3VlknDevice *dev, const DxContext &context, ui
         uint32_t bytes = 0;
         const VkFormat format = vertexFormat(element.format, bytes);
         if (format == VK_FORMAT_UNDEFINED) return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
+        auto &backend = *dev->backend;
+        VkFormatProperties properties{};
+        backend.dispatch().vkGetPhysicalDeviceFormatProperties(backend.physicalDevice(), format, &properties);
+        if (!(properties.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT))
+            return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
         const auto &binding = context.vertexBuffers[element.slot];
         auto *surface = dev->surfaceMgr->getSurface(binding.sid);
         if (!surface || !surface->buffer() || surface->svgaFormat() != SVGA3D_BUFFER)
@@ -304,9 +325,7 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, const DxContext &conte
 
         if (binding.type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) {
             if (binding.guestSlot >= context.shaderResources[stage].size() ||
-                ++count[1] > limits.maxPerStageDescriptorSampledImages ||
-                (binding.viewType != VK_IMAGE_VIEW_TYPE_2D &&
-                 binding.viewType != VK_IMAGE_VIEW_TYPE_2D_ARRAY))
+                ++count[1] > limits.maxPerStageDescriptorSampledImages)
                 return unsupportedDraw("shader resource binding");
             const auto view = context.shaderResourceViews.find(context.shaderResources[stage][binding.guestSlot]);
             if (view == context.shaderResourceViews.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
@@ -314,16 +333,19 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, const DxContext &conte
             auto *surface = dev->surfaceMgr->getSurface(range.sid);
             if (!surface || !surface->image()) return SVGA3_VLKN_ERROR_NOT_FOUND;
             if (std::find(colors.surfaces.begin(), colors.surfaces.end(), surface) != colors.surfaces.end() ||
-                surface == depth || surface->isVolumeImage() ||
+                surface == depth ||
                 shader.unsignedResources[binding.guestSlot] != (surface->svgaFormat() == SVGA3D_R10G10B10A2_UINT))
                 return unsupportedDraw("shader resource binding");
             VkImageView image = VK_NULL_HANDLE;
-            const bool array = binding.viewType == VK_IMAGE_VIEW_TYPE_2D_ARRAY;
-            if (array == (surface->arrayLayers() > 1) && !(surface->flags() & SVGA3D_SURFACE_CUBEMAP) &&
+            const auto fullViewType = surface->flags() & SVGA3D_SURFACE_CUBEMAP ? VK_IMAGE_VIEW_TYPE_CUBE :
+                surface->isVolumeImage() ? VK_IMAGE_VIEW_TYPE_3D :
+                surface->arrayLayers() > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+            if (binding.viewType == fullViewType &&
                 !range.firstMip && !range.firstLayer && range.layerCount == surface->arrayLayers() &&
                 range.mipCount == surface->mipLevels() && surface->ensureViewMipLevels(range.mipCount))
                 image = surface->sampledView(range.srgb);
-            else if (!array && !surface->isDepthStencil() && range.layerCount == 1 && range.mipCount == 1)
+            else if (binding.viewType == VK_IMAGE_VIEW_TYPE_2D && !surface->isVolumeImage() &&
+                     !surface->isDepthStencil() && range.layerCount == 1 && range.mipCount == 1)
                 image = surface->getRenderTargetView(range.firstMip, range.firstLayer, range.srgb);
             if (!image) return unsupportedDraw("shader resource binding");
             descriptors.images.back() = {VK_NULL_HANDLE, image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -694,6 +716,7 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     case SVGA3D_PRIMITIVE_POINTLIST: topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST; break;
     case SVGA3D_PRIMITIVE_TRIANGLELIST: topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; break;
     case SVGA3D_PRIMITIVE_TRIANGLESTRIP: topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP; break;
+    case SVGA3D_PRIMITIVE_TRIANGLEFAN: topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN; break;
     case SVGA3D_PRIMITIVE_LINELIST: topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST; break;
     case SVGA3D_PRIMITIVE_LINESTRIP: topology = VK_PRIMITIVE_TOPOLOGY_LINE_STRIP; break;
     default: return unsupportedDraw("primitive topology");
@@ -702,7 +725,8 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     if (gs) {
         const auto &shader = context.shaders.at(context.activeShaders[2]);
         const uint32_t inputVertices = topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ||
-                                       topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP ? 3 :
+                                       topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP ||
+                                       topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN ? 3 :
                                        topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST ? 1 : 2;
         if (shader.inputVertices != inputVertices ||
             (gs->inputMask && 4u * (32u - __builtin_clz(gs->inputMask)) >
@@ -711,7 +735,8 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     }
 
     const bool restart = draw.indexed &&
-        (topology == VK_PRIMITIVE_TOPOLOGY_LINE_STRIP || topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP);
+        (topology == VK_PRIMITIVE_TOPOLOGY_LINE_STRIP ||
+         topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP || topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN);
     IndexState index;
     uint32_t lastVertex = draw.first + draw.count - 1;
     if (draw.indexed) {

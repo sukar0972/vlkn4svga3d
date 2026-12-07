@@ -692,14 +692,16 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
         } else {
             executable = true;
         }
-        if ((op == (88 | 3u << 11) || op == (88 | 8u << 11)) && type == 2 && length == 4 &&
+        const uint32_t resourceDim = op >> 11;
+        if (opcode == 88 && (resourceDim == 3 || resourceDim == 5 || resourceDim == 6 || resourceDim == 8) &&
+            type != 3 && length == 4 &&
             ins[1] == 0x00107000 && ins[2] < resources.size() && (ins[3] == 0x5555 || ins[3] == 0x4444) &&
             !resources[ins[2]]) {
             resources[ins[2]] = true;
         } else if (op == 90 && type != 3 && length == 3 && ins[1] == 0x00106000 &&
                    ins[2] < 16 && !(samplers & (1u << ins[2]))) {
             samplers |= 1u << ins[2];
-        } else if ((op == 69 || op == 72 || op == 74) && type == 2) {
+        } else if ((op == 72 && type != 3) || ((op == 69 || op == 74) && type == 2)) {
             if (length < 9) return false;
             const bool dest = (ins[1] == 0x001000f2 && ins[2] < temps) ||
                               (ins[1] == 0x001020f2 && ins[2] < 8 && (outputs & (1u << ins[2])));
@@ -712,7 +714,7 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             const size_t remaining = length - 7 - coordWords;
             if (op == 69 ? remaining != 0 : !remaining || sourceWords(bindings + 4, remaining) != remaining)
                 return false;
-        } else if (op == 45 && type == 2) {
+        } else if (op == 45 && type != 3) {
             if (length < 7 || ins[2] >= 32) return false;
             const bool dest = (ins[1] == 0x001000f2 && ins[2] < temps) ||
                               (ins[1] == 0x001020f2 && (outputs & (1u << ins[2])));
@@ -768,6 +770,9 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
                 }
             }
             if (offset == length || sourceWords(ins + offset, length - offset) != length - offset)
+                return false;
+        } else if (type == 2 && (op == 11 || op == 12 || (op >= 122 && op <= 125))) {
+            if (length < 5 || !destination(ins + 1) || sourceWords(ins + 3, length - 3) != length - 3)
                 return false;
         } else if (const size_t operands = dxAluSourceCount(op & ~(1u << 13))) {
             if (length < 5 || !destination(ins + 1)) return false;

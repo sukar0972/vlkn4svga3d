@@ -122,15 +122,15 @@ Svga3VlknStatus compileDxShader(const uint32_t *words, size_t count, uint32_t ty
         result.stage = compiled->info.stage;
         result.inputMask = compiled->info.inputMask;
         result.outputMask = compiled->info.outputMask;
+        for (size_t i = 2; i < codeWords;) {
+            const uint32_t token = words[i];
+            const size_t length = (token & 0x7ff) == 53 && i + 1 < codeWords ? words[i + 1] : token >> 24;
+            if (!length || length > codeWords - i) break;
+            if ((token & 0x7ff) == 88 && length == 4 && words[i + 2] < result.unsignedResources.size())
+                result.unsignedResources[words[i + 2]] = words[i + 3] == 0x4444;
+            i += length;
+        }
         if (type == 2) {
-            for (size_t i = 2; i < codeWords;) {
-                const uint32_t token = words[i];
-                const size_t length = token >> 24;
-                if (!length || length > codeWords - i) break;
-                if ((token & 0x7ff) == 88 && length == 4 && words[i + 2] < result.unsignedResources.size())
-                    result.unsignedResources[words[i + 2]] = words[i + 3] == 0x4444;
-                i += length;
-            }
             const auto signature = module.osgn();
             for (const auto &entry : *signature) {
                 if (entry.componentType == dxvk::DxbcScalarType::Uint32)

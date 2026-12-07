@@ -379,6 +379,30 @@ int main() {
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF0000FFu);
     CHECK(packet(d, 1098, Svga3GbSid{30}) == SVGA3_VLKN_SUCCESS);
+    const Svga3GbDefineSurface volumeTexture{35, 0, SVGA3D_A8R8G8B8, 1, 0, 0, {2, 2, 2}};
+    CHECK(packet(d, 1097, volumeTexture) == SVGA3_VLKN_SUCCESS);
+    uint32_t volumeShader[std::size(psSample)];
+    std::copy(std::begin(psSample), std::end(psSample), volumeShader);
+    volumeShader[5] = 0x04002858; // dcl_resource_tex3d
+    volumeShader[20] = 0x3f400000; // sample the second Z slice
+    memcpy(page(ppnOf(60)) + 2800, volumeShader, sizeof(volumeShader));
+    const uint32_t drawVolume[] = {
+        1210, 48, 29, 4, 12, 24, 35, 0, 0, 0, 1, 2, 2, 1,
+        1201, 12, 11, 2, sizeof(volumeShader), 1203, 16, 4, 11, 18, 2800, 1150, 8, 11, 2,
+        1185, 32, 3, 35, SVGA3D_A8R8G8B8, 4, 0, 0, 1, 1,
+        1149, 12, 0, 2, 3,
+        1199, 44, 2, 0, 0x00030303, 0, 0, 0, 0, 0, 0, 0, 0,
+        1151, 12, 0, 2, 2,
+        1176, 20, 5, 0x3f800000, 0, 0, 0x3f800000,
+        1152, 8, 3, 0,
+        1200, 4, 2, 1186, 4, 3, 1202, 4, 11,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, drawVolume, sizeof(drawVolume), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0xFF0000FFu);
+    CHECK(packet(d, 1098, Svga3GbSid{35}) == SVGA3_VLKN_SUCCESS);
+
     const Svga3GbDefineSurface sampledDepth{34, SVGA3D_SURFACE_HINT_DEPTHSTENCIL,
                                              SVGA3D_D32_FLOAT, 1, 0, 0, {2, 2, 1}};
     CHECK(packet(d, 1097, sampledDepth) == SVGA3_VLKN_SUCCESS);
@@ -568,9 +592,9 @@ int main() {
         CHECK(packet(d, 1098, Svga3GbSid{26}) == SVGA3_VLKN_SUCCESS);
     }
 
-    const Svga3GbDefineSurface instanceColors{27, 0, SVGA3D_BUFFER, 1, 0, 0, {32, 1, 1}};
+    const Svga3GbDefineSurface instanceColors{27, 0, SVGA3D_BUFFER, 1, 0, 0, {8, 1, 1}};
     CHECK(packet(d, 1097, instanceColors) == SVGA3_VLKN_SUCCESS);
-    const float colors[] = {1, 0, 0, 1, 0, 1, 0, 1};
+    const uint8_t colors[] = {255, 0, 0, 255, 0, 255, 0, 255};
     CHECK(svga3_vlkn_surface_dma_upload(d, 27, 0, nullptr, colors, sizeof(colors)) == SVGA3_VLKN_SUCCESS);
     const uint32_t vsInstance[] = {
         0x10040, 26, 0x0300005f, 0x001010f2, 0, 0x0300005f, 0x001010f2, 1,
@@ -583,8 +607,8 @@ int main() {
     const uint32_t instanceDraw[] = {
         1201, 12, 10, 1, sizeof(vsInstance), 1203, 16, 4, 10, 18, 1728,
         1150, 8, 10, 1, 1150, 8, 6, 2,
-        1191, 52, 2, 0, 0, 122, 0, 0, 0, 1, 0, 122, 1, 1, 1,
-        1157, 4, 2, 1158, 16, 1, 27, 16, 0,
+        1191, 52, 2, 0, 0, 122, 0, 0, 0, 1, 0, SVGA3D_R8G8B8A8_UNORM, 1, 1, 1,
+        1157, 4, 2, 1158, 16, 1, 27, 4, 0,
         1176, 20, 5, 0x3f800000, 0, 0, 0x3f800000,
         1154, 16, 3, 1, 0, 1,
         1157, 4, 1, 1192, 4, 2, 1150, 8, 5, 1, 1202, 4, 10,
