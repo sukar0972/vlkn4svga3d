@@ -305,12 +305,59 @@ void svga3_vlkn_get_stats(Svga3VlknDevice *dev, Svga3VlknStats *outStats)
     *outStats = dev->stats;
 }
 
+static uint32_t queryDxCapability(Svga3VlknDevice *dev, uint32_t index)
+{
+    auto &backend = *dev->backend;
+    const auto &features = backend.features();
+    const auto &limits = backend.properties().limits;
+    switch (index) {
+    case 95: // DXCONTEXT
+    case 244: // SM41
+        return backend.hasGeometryShaders() && backend.hasTransformFeedback() && backend.timestampValidBits() &&
+               features.occlusionQueryPrecise && features.pipelineStatisticsQuery && limits.maxColorAttachments >= 8;
+    case 97: // DX_MAX_VERTEXBUFFERS
+        return std::min(32u, limits.maxVertexInputBindings);
+    case 98: // DX_MAX_CONSTANT_BUFFERS
+        return std::min(16u, limits.maxPerStageDescriptorUniformBuffers);
+    }
+
+    constexpr uint32_t supported = 1 << 0, sample = 1 << 1, color = 1 << 2, depth = 1 << 3;
+    constexpr uint32_t blend = 1 << 4, mip = 1 << 5, array = 1 << 6;
+    if (index < 100 || index > 243) return 0;
+    auto format = static_cast<SVGA3dSurfaceFormat>(index - 99);
+    const bool depthAlias = format == SVGA3D_R24_UNORM_X8 || format == SVGA3D_R32_FLOAT_X8X24;
+    if (format == SVGA3D_R24_UNORM_X8) format = SVGA3D_D24_UNORM_S8_UINT;
+    if (format == SVGA3D_R32_FLOAT_X8X24) format = SVGA3D_D32_FLOAT_S8X24_UINT;
+    if (format == SVGA3D_BUFFER) return supported;
+    const auto vkFormat = svga3_format_to_vk(format);
+    if (vkFormat == VK_FORMAT_UNDEFINED ||
+        (svga3_vlkn::svga3_format_is_compressed(format) && !features.textureCompressionBC)) return 0;
+    VkFormatProperties properties{};
+    backend.dispatch().vkGetPhysicalDeviceFormatProperties(backend.physicalDevice(), vkFormat, &properties);
+    const auto available = properties.optimalTilingFeatures;
+    if (!(available & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) return 0;
+
+    uint32_t flags = supported | sample;
+    if (depthAlias) return flags;
+    if (available & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) flags |= color;
+    if (available & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) flags |= depth;
+    if (available & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) flags |= blend;
+    if (limits.maxImageDimension2D > 1) flags |= mip;
+    if (limits.maxImageArrayLayers > 1) flags |= array;
+    return flags;
+}
+
 uint32_t svga3_vlkn_query_cap(Svga3VlknDevice *dev, uint32_t capIndex, uint32_t *outCapValue)
 {
     if (!outCapValue) return 0;
     *outCapValue = 0;
     if (!dev || !dev->backend) return 0;
     std::lock_guard<std::mutex> lock(dev->mutex);
+
+    if (dev->guestBacked && capIndex >= 95) {
+        *outCapValue = queryDxCapability(dev, capIndex);
+        return *outCapValue != 0;
+    }
 
     for (size_t i = 0; i < sizeof(kDeviceCaps) / sizeof(kDeviceCaps[0]); ++i) {
         if (kDeviceCaps[i].id == capIndex) {

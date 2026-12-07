@@ -25,7 +25,13 @@
 #define VLKN_SVGA_FENCE_IRQS (SVGA_IRQFLAG_ANY_FENCE | SVGA_IRQFLAG_FENCE_GOAL)
 
 /* Guest-backed object registers and capability (VMware svga_reg.h). */
+#define VLKN_CAP_COMMAND_BUFFERS           0x01000000u
 #define VLKN_CAP_GBOBJECTS                 0x08000000u
+#define VLKN_CAP_DX                        0x10000000u
+#define VLKN_CAP_CAP2_REGISTER             0x80000000u
+#define VLKN_CAP2_DX2                     0x00000004u
+#define VLKN_DEVCAP_DXCONTEXT             95u
+#define VLKN_REG_CAP2                     59u
 #define VLKN_REG_COMMAND_LOW               48
 #define VLKN_REG_COMMAND_HIGH              49
 #define VLKN_REG_MAX_PRIMARY_MEM           50
@@ -85,6 +91,7 @@ struct VlknSvga {
     /* Guest-backed objects (vlkn-dx=on): the guest reads 3D caps through
      * SVGA_REG_DEV_CAP and scans out through screen targets. */
     bool guest_backed;
+    bool dx_capable;
     uint32_t dev_cap_index;
     uint32_t command_high;
     bool command_context_enabled;
@@ -471,6 +478,8 @@ void vlkn_svga_set_guest_backed(VlknSvga *s, bool enabled)
     if (!s) return;
     s->guest_backed = enabled;
     svga3_vlkn_device_set_guest_backed(s->device, enabled);
+    uint32_t dx_contexts = 0;
+    s->dx_capable = enabled && svga3_vlkn_query_cap(s->device, VLKN_DEVCAP_DXCONTEXT, &dx_contexts) && dx_contexts;
     /* Screen targets present every frame; let the GPU write the host scanout directly. */
     svga3_vlkn_device_set_framebuffer_import(s->device, enabled);
 }
@@ -507,7 +516,8 @@ uint32_t vlkn_svga_reg(VlknSvga *s, uint32_t reg)
         return SVGA_CAP_3D | SVGA_CAP_EXTENDED_FIFO | SVGA_CAP_GMR2 |
                SVGA_CAP_PITCHLOCK | SVGA_CAP_SCREEN_OBJECT_2 |
                (s->async_fences ? SVGA_CAP_IRQMASK : 0) |
-               (s->guest_backed ? VLKN_CAP_GBOBJECTS : 0);
+               (s->guest_backed ? VLKN_CAP_GBOBJECTS : 0) |
+               (s->dx_capable ? VLKN_CAP_COMMAND_BUFFERS | VLKN_CAP_DX | VLKN_CAP_CAP2_REGISTER : 0);
     case SVGA_REG_IRQMASK: return s->irq_mask;
     case SVGA_REG_MEM_REGS: return 1024;
     case SVGA_REG_GMR_MAX_IDS: return 1024;
@@ -518,6 +528,7 @@ uint32_t vlkn_svga_reg(VlknSvga *s, uint32_t reg)
     }
     if (!s->guest_backed) return 0;
     switch (reg) {
+    case VLKN_REG_CAP2: return s->dx_capable ? VLKN_CAP2_DX2 : 0;
     case VLKN_REG_DEV_CAP: {
         bool supported;
         uint32_t value = devcap_value(s, s->dev_cap_index, &supported);

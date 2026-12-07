@@ -23,6 +23,7 @@ def packet(command, *values):
 
 class TestMachine:
     def __init__(self, binary, directory, kernel=None, dx=False):
+        self.dx = dx
         self.log = open(directory / 'qemu.log', 'w')
         args = [
             binary, '-machine', 'q35', '-accel', 'tcg', '-m', '64',
@@ -112,7 +113,17 @@ class TestMachine:
         self.reg(3, 16)
         self.reg(7, 32)
         self.reg(1, 1)
-        assert self.reg(17) & (1 << 14), 'SVGA_CAP_3D missing'
+        device_caps = self.reg(17)
+        assert device_caps & (1 << 14), 'SVGA_CAP_3D missing'
+        dx_caps = (1 << 24) | (1 << 28) | (1 << 31)
+        assert device_caps & dx_caps == (dx_caps if self.dx else 0)
+        assert self.reg(59) == (4 if self.dx else 0)
+        self.reg(52, 95)
+        assert self.reg(52) == int(self.dx), 'DXCONTEXT devcap must match vlkn-dx'
+        self.reg(52, 244)
+        assert self.reg(52) == int(self.dx), 'SM41 devcap must match vlkn-dx'
+        self.reg(52, 240)
+        assert bool(self.reg(52) & 4) == self.dx, 'BGRA render-target DX format cap must match vlkn-dx'
         assert self.read(0xf000001c, 4) == dwords(0x20001), 'Mesa legacy protocol negotiation requires WS8_B1'
         length = struct.unpack('<I', self.read(0xf0000080, 4))[0]
         words = struct.unpack('<' + 'I' * (length - 2), self.read(0xf0000088, (length - 2) * 4))
