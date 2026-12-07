@@ -195,12 +195,21 @@ int main() {
     d->backend->enablePerformanceCounters(true);
     d->backend->resetPerformanceCounters();
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, draw, sizeof(draw), &badOffset) == SVGA3_VLKN_SUCCESS);
-    const auto pipeline = d->dxContexts.at(4).drawPipeline.pipeline;
+    const auto pipeline = d->dxContexts.at(4).drawPipelines.back().pipeline;
     CHECK(pipeline != VK_NULL_HANDLE);
     const uint32_t rebind[] = {1203, 16, 4, 1, 18, 0, 1203, 16, 4, 2, 18, 256};
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, rebind, sizeof(rebind), &badOffset) == SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, draw, sizeof(draw), &badOffset) == SVGA3_VLKN_SUCCESS);
-    CHECK(d->dxContexts.at(4).drawPipeline.pipeline == pipeline);
+    CHECK(d->dxContexts.at(4).drawPipelines.back().pipeline == pipeline);
+    const uint32_t alternatePipeline[] = {1160, 4, SVGA3D_PRIMITIVE_TRIANGLEFAN, 1152, 8, 3, 0};
+    const uint32_t originalPipeline[] = {1160, 4, SVGA3D_PRIMITIVE_TRIANGLELIST, 1152, 8, 3, 0};
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, alternatePipeline, sizeof(alternatePipeline), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(4).drawPipelines.back().pipeline != pipeline);
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, originalPipeline, sizeof(originalPipeline), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(4).drawPipelines.back().pipeline == pipeline);
+
     CHECK(d->backend->performanceCounters()->queueSubmissions == 0);
     d->backend->enablePerformanceCounters(false);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);

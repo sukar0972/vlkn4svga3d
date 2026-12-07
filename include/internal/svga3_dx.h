@@ -188,7 +188,7 @@ struct DxCachedPipeline {
 
 struct DxContext {
     std::array<uint32_t, 11> cotableMobs{};
-    DxCachedPipeline drawPipeline;
+    std::vector<DxCachedPipeline> drawPipelines;
     uint64_t shaderGeneration = 0;
 
     std::unordered_map<uint32_t, DxQuery> queries;

@@ -672,10 +672,11 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
 
 void svga3_dx_release_draw_pipeline(::Svga3VlknDevice *dev, DxContext &context)
 {
-    auto &cache = context.drawPipeline;
-    if (dev->backend)
-        dev->backend->retireCachedPipeline(cache.pipeline, cache.layout, cache.renderPass, cache.serial);
-    cache = {};
+    if (dev->backend) {
+        for (const auto &entry : context.drawPipelines)
+            dev->backend->retireCachedPipeline(entry.pipeline, entry.layout, entry.renderPass, entry.serial);
+    }
+    context.drawPipelines.clear();
 }
 
 Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
@@ -834,11 +835,14 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     const bool cacheable = !capture.primitivesWritten;
     auto key = cacheable ? pipelineKey(context, ps != nullptr, gs != nullptr, colors, topology,
                                        restart, input, depth, output) : std::vector<uint64_t>{};
-    auto &cache = context.drawPipeline;
-    if (cacheable && cache.pipeline && cache.key == key) {
-        objects.pipeline = cache.pipeline;
-        objects.layout = cache.layout;
-        objects.renderPass = cache.renderPass;
+    auto &cache = context.drawPipelines;
+    auto cached = cacheable ? std::find_if(cache.begin(), cache.end(), [&](const auto &entry) {
+        return entry.key == key;
+    }) : cache.end();
+    if (cached != cache.end()) {
+        objects.pipeline = cached->pipeline;
+        objects.layout = cached->layout;
+        objects.renderPass = cached->renderPass;
         objects.ownsPipeline = false;
     } else {
         status = createPipeline(objects, capture.primitivesWritten ? captureShader : *vs, ps, gs,
@@ -856,17 +860,26 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     if (status != SVGA3_VLKN_SUCCESS) return status;
     const VkCommandBuffer cb = backend.getActiveCommandBuffer();
     if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
-    if (cacheable && objects.ownsPipeline) {
-        svga3_dx_release_draw_pipeline(dev, context);
-        cache = {std::move(key), objects.pipeline, objects.layout, objects.renderPass, 0};
-        objects.ownsPipeline = false;
+    if (cacheable) {
+        if (cached == cache.end()) {
+            constexpr size_t maxPipelines = 16;
+            if (cache.size() == maxPipelines) {
+                const auto &evicted = cache.front();
+                backend.retireCachedPipeline(evicted.pipeline, evicted.layout, evicted.renderPass, evicted.serial);
+                cache.erase(cache.begin());
+            }
+            cache.push_back({std::move(key), objects.pipeline, objects.layout, objects.renderPass, 0});
+            objects.ownsPipeline = false;
+        } else {
+            std::rotate(cached, std::next(cached), cache.end());
+        }
+        cache.back().serial = backend.recordingSerial();
     }
     // Transient objects and cached pipelines are retired against submission serials.
     backend.retireDrawPipeline(objects.ownsPipeline ? objects.pipeline : VK_NULL_HANDLE,
                                objects.ownsPipeline ? objects.layout : VK_NULL_HANDLE,
                                objects.ownsPipeline ? objects.renderPass : VK_NULL_HANDLE,
                                objects.framebuffer, objects.descriptors, objects.samplers);
-    if (cacheable) cache.serial = backend.recordingSerial();
     objects.samplers.clear();
     const VkDescriptorSet set = std::exchange(objects.descriptors, VK_NULL_HANDLE);
     const VkPipeline pipeline = std::exchange(objects.pipeline, VK_NULL_HANDLE);
