@@ -667,11 +667,14 @@ namespace dxvk {
           uint32_t                streamId,
           uint32_t                bufferId,
           uint32_t                offset,
-          uint32_t                stride) {
-    m_annotations.putIns  (spv::OpDecorate, 4);
-    m_annotations.putWord (object);
-    m_annotations.putWord (spv::DecorationStream);
-    m_annotations.putInt32(streamId);
+          uint32_t                stride,
+          bool                    decorateStream) {
+    if (decorateStream) {
+      m_annotations.putIns  (spv::OpDecorate, 4);
+      m_annotations.putWord (object);
+      m_annotations.putWord (spv::DecorationStream);
+      m_annotations.putInt32(streamId);
+    }
 
     m_annotations.putIns  (spv::OpDecorate, 4);
     m_annotations.putWord (object);

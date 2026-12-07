@@ -2,6 +2,7 @@
 #include "../third_party/dxvk/dxbc/dxbc_module.h"
 #include "../third_party/dxvk/dxbc/dxbc_util.h"
 
+#include <algorithm>
 #include <array>
 #include <new>
 #include <stdexcept>
@@ -50,7 +51,8 @@ bool appendSignature(std::vector<uint32_t> &container, size_t index, uint32_t ta
 
 }
 
-Svga3VlknStatus compileDxShader(const uint32_t *words, size_t count, uint32_t type, DxShaderCode &out)
+Svga3VlknStatus compileDxShader(const uint32_t *words, size_t count, uint32_t type, DxShaderCode &out,
+                                 const DxStreamOutput *streamOutput)
 {
     if (!words || count < 2 || count > maxShaderWords || words[1] < 2 || words[1] > count)
         return SVGA3_VLKN_ERROR_SHADER_TRANSLATION;
@@ -95,7 +97,24 @@ Svga3VlknStatus compileDxShader(const uint32_t *words, size_t count, uint32_t ty
 
         dxvk::DxbcReader reader(reinterpret_cast<const char *>(container.data()), container.size() * 4);
         const dxvk::DxbcModule module(reader);
-        const dxvk::DxbcModuleInfo info{};
+        dxvk::DxbcModuleInfo info{};
+        dxvk::DxbcXfbInfo feedback{};
+        if (streamOutput) {
+            const auto outputs = module.osgn();
+            if (type != 1 || !outputs || streamOutput->entries.size() > std::size(feedback.entries))
+                return SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER;
+            feedback.rasterizedStream = 0;
+            std::copy(streamOutput->strides.begin(), streamOutput->strides.end(), feedback.strides);
+            for (const auto &entry : streamOutput->entries) {
+                const auto *signature = outputs->find("REG", entry.reg, 0);
+                if (!signature || entry.component + entry.count > signature->componentMask.popCount())
+                    return SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER;
+                feedback.entries[feedback.entryCount++] = {
+                    "REG", entry.reg, entry.component, entry.count, 0, entry.buffer, entry.offset,
+                };
+            }
+            info.xfb = &feedback;
+        }
         const auto compiled = module.compile(info, "SVGA DX shader");
         DxShaderCode result;
         result.stage = compiled->info.stage;

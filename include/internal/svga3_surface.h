@@ -80,8 +80,22 @@ public:
     void* bufferMapped() const { return m_bufferMapped; }
     size_t bufferSize() const { return m_bufferSize; }
     Svga3VlknStatus ensureBufferSize(size_t requiredSize);
+    static constexpr uint32_t streamOutputFlag = 1u << 26;
+    bool supportsStreamOutput() const {
+        return m_svgaFormat == SVGA3D_BUFFER && (m_flags & streamOutputFlag) &&
+               m_backend->hasTransformFeedback();
+    }
     uint64_t lastBoundDrawSerial() const { return m_lastBoundDrawSerial; }
     void markBoundForDraw(uint64_t serial) { m_lastBoundDrawSerial = serial; }
+    struct StreamOutputRange {
+        uint32_t first = 0, end = 0, stride = 0;
+    };
+    const StreamOutputRange &streamOutputRange() const { return m_streamOutputRange; }
+    void markStreamOutputWrite(uint64_t serial, StreamOutputRange range) {
+        markBoundForDraw(serial);
+        m_lastStreamOutputWrite = serial;
+        m_streamOutputRange = range;
+    }
 
     uint32_t width() const { return m_width; }
     uint32_t height() const { return m_height; }
@@ -192,7 +206,8 @@ private:
     void *m_bufferMapped = nullptr;
     bool m_uploadDiscard = false, m_uploadUnsynchronized = false;
     size_t m_bufferSize;
-    uint64_t m_lastBoundDrawSerial = 0;
+    uint64_t m_lastBoundDrawSerial = 0, m_lastStreamOutputWrite = 0;
+    StreamOutputRange m_streamOutputRange;
 
 
     /* Set when the constructor rejects guest parameters; allocate() then

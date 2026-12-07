@@ -2,6 +2,7 @@
 #define SVGA3_DX_SHADER_H
 
 #include "svga3_vlkn.h"
+#include <array>
 #include <vector>
 #include <vulkan/vulkan.h>
 
@@ -15,6 +16,15 @@ struct DxShaderBinding {
     bool uniformSet;
 };
 
+struct DxStreamOutputEntry {
+    uint32_t buffer, reg, component, count, offset;
+};
+
+struct DxStreamOutput {
+    std::array<uint32_t, 4> strides{};
+    std::vector<DxStreamOutputEntry> entries;
+};
+
 struct DxShaderCode {
     VkShaderStageFlagBits stage{};
     uint32_t inputMask = 0;
@@ -26,7 +36,8 @@ struct DxShaderCode {
 };
 
 // The SVGA shader body is tokenized DXBC, followed by optional signatures.
-Svga3VlknStatus compileDxShader(const uint32_t *words, size_t count, uint32_t type, DxShaderCode &out);
+Svga3VlknStatus compileDxShader(const uint32_t *words, size_t count, uint32_t type, DxShaderCode &out,
+                                 const DxStreamOutput *streamOutput = nullptr);
 
 }
 #endif

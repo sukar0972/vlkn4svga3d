@@ -340,6 +340,61 @@ Svga3VlknStatus createDescriptors(DrawObjects &objects, DescriptorState &descrip
     return SVGA3_VLKN_SUCCESS;
 }
 
+struct CaptureState {
+    uint32_t count = 0;
+    std::array<VlknSurface *, 4> surfaces{};
+    std::array<VkBuffer, 4> buffers{};
+    std::array<VkDeviceSize, 4> offsets{}, sizes{};
+    std::array<uint32_t, 4> bytesWritten{};
+};
+
+Svga3VlknStatus prepareCapture(::Svga3VlknDevice *dev, const DxContext &context, const DxDraw &draw,
+                              const InputState &input, const IndexState &index, const DescriptorState &descriptors,
+                              DxShaderCode &shader, CaptureState &capture)
+{
+    auto output = context.streamOutputs.find(context.streamOutput);
+    if (output == context.streamOutputs.end() ||
+        std::none_of(context.streamTargets.begin(), context.streamTargets.end(),
+                     [](const auto &target) { return target.sid != SVGA3D_INVALID_ID; }))
+        return SVGA3_VLKN_SUCCESS;
+    if (!dev->backend->hasTransformFeedback()) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+
+    const uint32_t primitiveSize = context.topology == SVGA3D_PRIMITIVE_TRIANGLELIST ? 3 :
+                                   context.topology == SVGA3D_PRIMITIVE_LINELIST ? 2 : 0;
+    if (!primitiveSize) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+    const uint64_t vertices = uint64_t(draw.count / primitiveSize) * primitiveSize * draw.instances;
+    const auto &vs = context.shaders.at(context.activeShaders[0]);
+    if (output->second.entries.size() + __builtin_popcount(vs.code.outputMask) >
+        std::min(32u, dev->backend->properties().limits.maxVertexOutputComponents / 4))
+        return SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER;
+
+    for (const auto &entry : output->second.entries) {
+        if (!(vs.code.outputMask & (1u << entry.reg))) return SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER;
+        capture.count = std::max(capture.count, entry.buffer + 1);
+    }
+    const auto &limits = dev->backend->transformFeedbackProperties;
+    for (uint32_t i = 0; i < capture.count; ++i) {
+        const auto &target = context.streamTargets[i];
+        auto *surface = dev->surfaceMgr->getSurface(target.sid);
+        const uint64_t bytes = vertices * output->second.strides[i];
+        if (!surface || !surface->supportsStreamOutput() || !surface->buffer() || !output->second.strides[i] ||
+            !target.size || target.size > limits.maxTransformFeedbackBufferSize || bytes > target.size ||
+            (target.stride && target.stride != output->second.strides[i]) ||
+            uint64_t(target.offset) + target.size > surface->width())
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        if (surface == index.surface || std::find(input.surfaces.begin(), input.surfaces.end(), surface) != input.surfaces.end() ||
+            std::find(descriptors.bufferSurfaces.begin(), descriptors.bufferSurfaces.end(), surface) != descriptors.bufferSurfaces.end() ||
+            std::find(capture.surfaces.begin(), capture.surfaces.begin() + i, surface) != capture.surfaces.begin() + i)
+            return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+        capture.surfaces[i] = surface;
+        capture.buffers[i] = surface->buffer();
+        capture.offsets[i] = target.offset;
+        capture.sizes[i] = target.size;
+        capture.bytesWritten[i] = uint32_t(bytes);
+    }
+    return compileDxShader(vs.words.data(), vs.words.size(), vs.type, shader, &output->second);
+}
+
 Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, const DxShaderCode &ps,
                                VkFormat format, VkImageView imageView, VkExtent2D extent,
                                VkPrimitiveTopology topology, const InputState &input,
@@ -568,10 +623,14 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
                 return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
         }
     }
+    DxShaderCode captureShader;
+    CaptureState capture;
+    status = prepareCapture(dev, context, draw, input, index, descriptors, captureShader, capture);
+    if (status != SVGA3_VLKN_SUCCESS) return status;
     DrawObjects objects{backend};
     status = createDescriptors(objects, descriptors);
     if (status != SVGA3_VLKN_SUCCESS) return status;
-    status = createPipeline(objects, *vs, *ps, surface->vkFormat(), view, extent, topology, input, depth, output);
+    status = createPipeline(objects, capture.count ? captureShader : *vs, *ps, surface->vkFormat(), view, extent, topology, input, depth, output);
     if (status != SVGA3_VLKN_SUCCESS) return status;
 
     dev->contextMgr->endAllRenderPasses();
@@ -602,6 +661,16 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
             VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
             0, nullptr, uint32_t(descriptors.barriers.size()), descriptors.barriers.data(), 0, nullptr);
         for (auto *buffer : descriptors.bufferSurfaces) buffer->markBoundForDraw(backend.recordingSerial());
+    }
+    if (capture.count) {
+        VkMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        barrier.srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_TRANSFORM_FEEDBACK_WRITE_BIT_EXT;
+        vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+            VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+        backend.bindTransformFeedbackBuffers(cb, 0, capture.count, capture.buffers.data(),
+                                              capture.offsets.data(), capture.sizes.data());
     }
     for (auto pool : queryPools) {
         if (pool) vk.vkCmdResetQueryPool(cb, pool, context.querySlots, 1);
@@ -638,6 +707,7 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
         vk.vkCmdPushConstants(cb, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                               ps->pushConstantBytes, zeros.data());
     }
+    if (capture.count) backend.beginTransformFeedback(cb, 0, 0, nullptr, nullptr);
     if (draw.indexed) {
         vk.vkCmdBindIndexBuffer(cb, index.surface->buffer(), context.indexBuffer.offset, index.type);
         index.surface->markBoundForDraw(backend.recordingSerial());
@@ -645,11 +715,28 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     } else {
         vk.vkCmdDraw(cb, draw.count, draw.instances, draw.first, draw.firstInstance);
     }
+    if (capture.count) backend.endTransformFeedback(cb, 0, 0, nullptr, nullptr);
     for (auto pool : queryPools) {
         if (pool) vk.vkCmdEndQuery(cb, pool, context.querySlots);
     }
     if (queryPools[0] || queryPools[1]) ++context.querySlots;
     backend.cmdEndRenderPass(cb);
+    if (capture.count) {
+        VkMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        barrier.srcAccessMask = VK_ACCESS_TRANSFORM_FEEDBACK_WRITE_BIT_EXT;
+        barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
+        vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT,
+            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+        for (uint32_t i = 0; i < capture.count; ++i) {
+            auto &target = context.streamTargets[i];
+            target.offset += capture.bytesWritten[i];
+            target.size -= capture.bytesWritten[i];
+            target.stride = context.streamOutputs.at(context.streamOutput).strides[i];
+            capture.surfaces[i]->markStreamOutputWrite(backend.recordingSerial(),
+                                                     {target.start, target.offset, target.stride});
+        }
+    }
     return SVGA3_VLKN_SUCCESS;
 }
 }

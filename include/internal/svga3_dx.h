@@ -1,8 +1,7 @@
-/* DX wire dispatch. No DX rendering or capabilities are advertised.
+/* DX wire dispatch. DX capabilities are not yet advertised.
  * IDs follow VMware's svga3d_cmd.h; context payloads follow svga3d_dx.h:
  * https://github.com/torvalds/linux/tree/master/drivers/gpu/drm/vmwgfx/device_include
  * Context IDs have separate bookkeeping from legacy D3D9 contexts.
- * Resource views, shaders, drawing and presentation are unsupported.
  */
 #ifndef SVGA3_DX_H
 #define SVGA3_DX_H
@@ -22,6 +21,7 @@
 #define SVGA_3D_CMD_DX_DRAW_INDEXED 1153
 #define SVGA_3D_CMD_DX_DRAW_INSTANCED 1154
 #define SVGA_3D_CMD_DX_DRAW_INDEXED_INSTANCED 1155
+#define SVGA_3D_CMD_DX_DRAW_AUTO 1156
 #define SVGA_3D_CMD_DX_SET_INPUT_LAYOUT 1157
 #define SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS 1158
 #define SVGA_3D_CMD_DX_SET_INDEX_BUFFER 1159
@@ -38,6 +38,7 @@
 #define SVGA_3D_CMD_DX_END_QUERY 1170
 #define SVGA_3D_CMD_DX_READBACK_QUERY 1171
 #define SVGA_3D_CMD_DX_SET_PREDICATION 1172
+#define SVGA_3D_CMD_DX_SET_SOTARGETS 1173
 #define SVGA_3D_CMD_DX_SET_VIEWPORTS 1174
 #define SVGA_3D_CMD_DX_SET_SCISSOR_RECTS 1175
 #define SVGA_3D_CMD_DX_CLEAR_RENDER_TARGET_VIEW 1176
@@ -68,6 +69,9 @@
 #define SVGA_3D_CMD_DX_DEFINE_SHADER 1201
 #define SVGA_3D_CMD_DX_DESTROY_SHADER 1202
 #define SVGA_3D_CMD_DX_BIND_SHADER 1203
+#define SVGA_3D_CMD_DX_DEFINE_STREAMOUTPUT 1204
+#define SVGA_3D_CMD_DX_DESTROY_STREAMOUTPUT 1205
+#define SVGA_3D_CMD_DX_SET_STREAMOUTPUT 1206
 #define SVGA_3D_CMD_DX_BUFFER_COPY 1209
 #define SVGA_3D_CMD_DX_BIND_ALL_QUERY 1213
 #define SVGA_3D_CMD_DX_READBACK_ALL_QUERY 1214
@@ -118,6 +122,11 @@ struct DxConstantBuffer {
     uint32_t offset = 0, size = 0;
 };
 
+struct DxStreamTarget {
+    uint32_t sid = SVGA3D_INVALID_ID;
+    uint32_t offset = 0, size = 0, start = 0, stride = 0;
+};
+
 struct DxIndexBuffer {
     uint32_t sid = SVGA3D_INVALID_ID;
     uint32_t format = 0, offset = 0;
@@ -135,6 +144,7 @@ struct DxDraw {
 struct DxShader {
     uint32_t type, bytes;
     DxShaderCode code;
+    std::vector<uint32_t> words;
 };
 
 struct DxRasterizerState {
@@ -170,6 +180,10 @@ struct DxContext {
     uint32_t blendState = SVGA3D_INVALID_ID;
     std::array<float, 4> blendFactor{};
     uint32_t sampleMask = UINT32_MAX;
+
+    std::unordered_map<uint32_t, DxStreamOutput> streamOutputs;
+    std::array<DxStreamTarget, 4> streamTargets{};
+    uint32_t streamOutput = SVGA3D_INVALID_ID;
 
     std::unordered_map<uint32_t, DxShader> shaders;
     std::array<uint32_t, 2> activeShaders{SVGA3D_INVALID_ID, SVGA3D_INVALID_ID};

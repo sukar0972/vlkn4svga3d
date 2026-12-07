@@ -153,6 +153,9 @@ void svga3_dx_forget_surface(::Svga3VlknDevice *dev, uint32_t sid)
         for (auto &[id, view] : context.depthStencilViews) {
             if (view.target.sid == sid) view.target.sid = SVGA3D_INVALID_ID;
         }
+        for (auto &target : context.streamTargets) {
+            if (target.sid == sid) target = {};
+        }
         for (auto &[id, view] : context.shaderResourceViews) {
             if (view.sid == sid) view.sid = SVGA3D_INVALID_ID;
         }
@@ -623,6 +626,7 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
         if (shader == context.shaders.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
         if (bind[2] == SVGA3D_INVALID_ID) {
             shader->second.code = {};
+            shader->second.words.clear();
             return SVGA3_VLKN_SUCCESS;
         }
         std::vector<uint32_t> words(shader->second.bytes / sizeof(uint32_t));
@@ -631,7 +635,9 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
         if (status != SVGA3_VLKN_SUCCESS) return status;
         if (!supportedGuestShader(words.data(), words.size(), shader->second.type))
             return SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER;
-        return compileDxShader(words.data(), words.size(), shader->second.type, shader->second.code);
+        status = compileDxShader(words.data(), words.size(), shader->second.type, shader->second.code);
+        if (status == SVGA3_VLKN_SUCCESS && shader->second.type == 1) shader->second.words = std::move(words);
+        return status;
     }
 
     uint32_t fields[3];
@@ -662,7 +668,7 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
     if (context.shaders.count(id)) return SVGA3_VLKN_ERROR_ALREADY_EXISTS;
     if (context.shaders.size() >= 256) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
-    context.shaders.emplace(id, DxShader{type, fields[2], {}});
+    context.shaders.emplace(id, DxShader{type, fields[2], {}, {}});
     return SVGA3_VLKN_SUCCESS;
 }
 
@@ -719,9 +725,109 @@ static Svga3VlknStatus inputCommand(DxContext &context, uint32_t cmd, const uint
     }
 }
 
+static bool isStreamOutputCommand(uint32_t cmd)
+{
+    return cmd == SVGA_3D_CMD_DX_SET_SOTARGETS ||
+           (cmd >= SVGA_3D_CMD_DX_DEFINE_STREAMOUTPUT && cmd <= SVGA_3D_CMD_DX_SET_STREAMOUTPUT);
+}
+
+static Svga3VlknStatus streamOutputCommand(::Svga3VlknDevice *dev, DxContext &context,
+                                          uint32_t cmd, const uint8_t *payload, size_t size)
+{
+    constexpr size_t maxEntries = 64, entryWords = 4, maxBuffers = 4;
+    constexpr size_t defineWords = 2 + maxEntries * entryWords + maxBuffers + 1;
+    if (!dev->backend->hasTransformFeedback()) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+
+    if (cmd == SVGA_3D_CMD_DX_SET_SOTARGETS) {
+        if (size < 4 || (size - 4) % 12 || (size - 4) / 12 > maxBuffers)
+            return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        std::array<DxStreamTarget, maxBuffers> targets{};
+        for (size_t i = 0; i < (size - 4) / 12; ++i) {
+            uint32_t fields[3];
+            memcpy(fields, payload + 4 + i * sizeof(fields), sizeof(fields));
+            auto &target = targets[i];
+            target = {fields[0], fields[1], fields[2], fields[1], 0};
+            if (target.sid == SVGA3D_INVALID_ID) continue;
+            auto *surface = dev->surfaceMgr->getSurface(target.sid);
+            if (!surface || !surface->supportsStreamOutput()) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+            if (target.offset == UINT32_MAX) {
+                const auto &range = surface->streamOutputRange();
+                const uint32_t written = range.end - range.first;
+                if (!range.stride || written > target.size) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+                target.start = range.first;
+                target.offset = range.end;
+                target.size -= written;
+                target.stride = range.stride;
+            }
+            if (target.offset % 4 || target.size % 4 ||
+                uint64_t(target.offset) + target.size > surface->width())
+                return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        }
+        context.streamTargets = targets;
+        return SVGA3_VLKN_SUCCESS;
+    }
+    if (cmd != SVGA_3D_CMD_DX_DEFINE_STREAMOUTPUT) {
+        if (size != 4) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        uint32_t id;
+        memcpy(&id, payload, sizeof(id));
+        if (cmd == SVGA_3D_CMD_DX_DESTROY_STREAMOUTPUT) {
+            if (!context.streamOutputs.erase(id)) return SVGA3_VLKN_ERROR_NOT_FOUND;
+            if (context.streamOutput == id) context.streamOutput = SVGA3D_INVALID_ID;
+        } else {
+            if (id != SVGA3D_INVALID_ID && !context.streamOutputs.count(id))
+                return SVGA3_VLKN_ERROR_NOT_FOUND;
+            context.streamOutput = id;
+        }
+        return SVGA3_VLKN_SUCCESS;
+    }
+    if (size != defineWords * sizeof(uint32_t)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+    std::array<uint32_t, defineWords> fields{};
+    memcpy(fields.data(), payload, size);
+    if (fields[0] == SVGA3D_INVALID_ID || !fields[1] || fields[1] > maxEntries)
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    if (fields.back() != 0) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+    if (context.streamOutputs.count(fields[0])) return SVGA3_VLKN_ERROR_ALREADY_EXISTS;
+    if (context.streamOutputs.size() >= 256) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+
+    const auto &limits = dev->backend->transformFeedbackProperties;
+    DxStreamOutput output;
+    std::copy_n(fields.end() - maxBuffers - 1, maxBuffers, output.strides.begin());
+    std::array<uint32_t, maxBuffers> offsets{};
+    uint32_t streamBytes = 0;
+    for (size_t i = 0; i < fields[1]; ++i) {
+        const auto *entry = fields.data() + 2 + i * entryWords;
+        const uint32_t slot = entry[0], reg = entry[1], mask = entry[2], stream = entry[3];
+        if (slot >= maxBuffers || slot >= limits.maxTransformFeedbackBuffers || reg >= 32 ||
+            !mask || mask > 15 || stream)
+            return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+        const uint32_t first = __builtin_ctz(mask), count = __builtin_popcount(mask), bytes = count * sizeof(uint32_t);
+        if (mask != ((1u << count) - 1) << first || output.strides[slot] % 4 ||
+            output.strides[slot] > limits.maxTransformFeedbackBufferDataStride ||
+            offsets[slot] + bytes > output.strides[slot] ||
+            offsets[slot] + bytes > limits.maxTransformFeedbackBufferDataSize)
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        streamBytes += bytes;
+        output.entries.push_back({slot, reg, first, count, offsets[slot]});
+        offsets[slot] += bytes;
+    }
+    if (streamBytes > limits.maxTransformFeedbackStreamDataSize) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    context.streamOutputs.emplace(fields[0], std::move(output));
+    return SVGA3_VLKN_SUCCESS;
+}
+
 static Svga3VlknStatus drawCommand(::Svga3VlknDevice *dev, DxContext &context, uint32_t cmd,
                                     const uint8_t *payload, size_t size)
 {
+    if (cmd == SVGA_3D_CMD_DX_DRAW_AUTO) {
+        if (size != 4) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        const auto &binding = context.vertexBuffers[0];
+        const auto *buffer = dev->surfaceMgr->getSurface(binding.sid);
+        if (!buffer) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        const auto &range = buffer->streamOutputRange();
+        if (!range.stride || binding.stride != range.stride || binding.offset != range.first)
+            return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+        return svga3_dx_draw(dev, context, {(range.end - range.first) / range.stride, 0});
+    }
     uint32_t fields[5]{};
     const auto expected = size_t(cmd - SVGA_3D_CMD_DX_DRAW + 2) * sizeof(uint32_t);
     if (size != expected) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
@@ -901,7 +1007,14 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
         if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
         return status;
     }
-    const bool draw = cmd >= SVGA_3D_CMD_DX_DRAW && cmd <= SVGA_3D_CMD_DX_DRAW_INDEXED_INSTANCED;
+    if (isStreamOutputCommand(cmd)) {
+        auto context = dev->dxContexts.find(dxContext);
+        if (context == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        auto status = streamOutputCommand(dev, context->second, cmd, payload, payloadSize);
+        if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
+        return status;
+    }
+    const bool draw = cmd >= SVGA_3D_CMD_DX_DRAW && cmd <= SVGA_3D_CMD_DX_DRAW_AUTO;
     if (cmd == SVGA_3D_CMD_DX_DEFINE_ELEMENT_LAYOUT || cmd == SVGA_3D_CMD_DX_DESTROY_ELEMENT_LAYOUT ||
         cmd == SVGA_3D_CMD_DX_SET_INPUT_LAYOUT || cmd == SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS ||
         cmd == SVGA_3D_CMD_DX_SET_INDEX_BUFFER || draw) {

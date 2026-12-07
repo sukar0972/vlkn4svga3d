@@ -280,7 +280,8 @@ namespace dxvk {
             uint32_t                streamId,
             uint32_t                bufferId,
             uint32_t                offset,
-            uint32_t                stride);
+            uint32_t                stride,
+            bool                    decorateStream = true);
     
     void memberDecorateBuiltIn(
             uint32_t                structId,

@@ -554,6 +554,9 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
 
     VkPhysicalDeviceCustomBorderColorFeaturesEXT borderFeatures = {};
     borderFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT;
+    VkPhysicalDeviceTransformFeedbackFeaturesEXT feedbackFeatures{};
+    feedbackFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT;
+    const char *feedbackExtension = VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME;
     const char *borderExtension = VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME;
     bool syncFdFences = false;
     const uint32_t requestedVersion = config && config->apiVersion ? config->apiVersion : VK_API_VERSION_1_1;
@@ -572,6 +575,23 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
                         features.pNext = &borderFeatures;
                         getFeatures(m_physicalDevice, &features);
                         m_customBorderColors = borderFeatures.customBorderColors && borderFeatures.customBorderColorWithoutFormat;
+                    }
+                    if (getFeatures && strcmp(extension.extensionName, feedbackExtension) == 0) {
+                        VkPhysicalDeviceFeatures2 features{};
+                        features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+                        features.pNext = &feedbackFeatures;
+                        getFeatures(m_physicalDevice, &features);
+                        auto getProperties = (PFN_vkGetPhysicalDeviceProperties2)
+                            m_dispatch.vkGetInstanceProcAddr(m_instance, "vkGetPhysicalDeviceProperties2");
+                        if (feedbackFeatures.transformFeedback && getProperties) {
+                            VkPhysicalDeviceProperties2 properties{};
+                            properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+                            transformFeedbackProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT;
+                            properties.pNext = &transformFeedbackProperties;
+                            getProperties(m_physicalDevice, &properties);
+                        } else {
+                            feedbackFeatures.transformFeedback = VK_FALSE;
+                        }
                     }
                     // maintenance2, required by image_format_list, is core in 1.1.
                     if (requestedVersion >= VK_API_VERSION_1_1 && m_props.apiVersion >= VK_API_VERSION_1_1 &&
@@ -627,6 +647,12 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
         deviceCreateInfo.pNext = &borderFeatures;
         deviceExtensions.push_back(borderExtension);
     }
+    if (feedbackFeatures.transformFeedback) {
+        feedbackFeatures.geometryStreams = VK_FALSE;
+        feedbackFeatures.pNext = const_cast<void *>(deviceCreateInfo.pNext);
+        deviceCreateInfo.pNext = &feedbackFeatures;
+        deviceExtensions.push_back(feedbackExtension);
+    }
     deviceCreateInfo.enabledExtensionCount = deviceExtensions.size();
     deviceCreateInfo.ppEnabledExtensionNames = deviceExtensions.data();
 
@@ -641,6 +667,15 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
         return SVGA3_VLKN_ERROR_VULKAN_INIT_FAILED;
     }
 
+    if (feedbackFeatures.transformFeedback) {
+        auto proc = m_dispatch.vkGetDeviceProcAddr;
+        bindTransformFeedbackBuffers = (PFN_vkCmdBindTransformFeedbackBuffersEXT)
+            proc(m_device, "vkCmdBindTransformFeedbackBuffersEXT");
+        beginTransformFeedback = (PFN_vkCmdBeginTransformFeedbackEXT)
+            proc(m_device, "vkCmdBeginTransformFeedbackEXT");
+        endTransformFeedback = (PFN_vkCmdEndTransformFeedbackEXT)
+            proc(m_device, "vkCmdEndTransformFeedbackEXT");
+    }
     m_dispatch.vkGetDeviceQueue(m_device, m_queueFamilyIndex, 0, &m_queue);
     if (m_hostImportAlignment)
         m_getHostPointerProperties = (PFN_vkGetMemoryHostPointerPropertiesEXT)m_dispatch.vkGetDeviceProcAddr(m_device, "vkGetMemoryHostPointerPropertiesEXT");

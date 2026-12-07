@@ -331,6 +331,40 @@ int main() {
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFFFF00FFu);
 
+    if (d->backend->hasTransformFeedback()) {
+        const Svga3GbDefineSurface feedback{25, svga3_vlkn::VlknSurface::streamOutputFlag, SVGA3D_BUFFER,
+                                            1, 0, 0, {128, 1, 1}};
+        CHECK(packet(d, 1097, feedback) == SVGA3_VLKN_SUCCESS);
+        std::array<uint32_t, 265> define{};
+        define[0] = 1204;
+        define[1] = uint32_t((define.size() - 2) * 4);
+        define[2] = 1; // stream output ID
+        define[3] = 1; // number of declarations
+        define[5] = 0; // position output register
+        define[6] = 15; // write all four components
+        define[260] = 16; // stride of buffer 0
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, define.data(), sizeof(define), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        const uint32_t capture[] = {
+            1206, 4, 1, 1173, 16, 0, 25, 16, 112,
+            1152, 8, 3, 0, 1173, 4, 0,
+            1173, 16, 0, 25, UINT32_MAX, 112,
+            1152, 8, 3, 0, 1173, 4, 0, 1205, 4, 1,
+            1176, 20, 5, 0x3f800000, 0, 0, 0x3f800000,
+            1158, 16, 0, 25, 16, 16, 1156, 4, 0,
+            1158, 16, 0, 19, 16, 0,
+        };
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, capture, sizeof(capture), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        std::array<float, 32> captured{};
+        CHECK(svga3_vlkn_surface_dma_download(d, 25, 0, nullptr, captured.data(), 128) == SVGA3_VLKN_SUCCESS);
+        for (size_t i = 0; i < captured.size(); ++i)
+            CHECK(captured[i] == (i >= 4 && i < 28 ? triangle[(i - 4) % 12] : 0.0f));
+        CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+        CHECK(host1[8 * 16 + 8] == 0xFFFF00FFu);
+        CHECK(packet(d, 1098, Svga3GbSid{25}) == SVGA3_VLKN_SUCCESS);
+    }
+
     const uint32_t psArithmetic[] = {
         0x40, 49, 0x03001062, 0x001010f2, 1, 0x03000065, 0x001020f2, 0, 0x02000068, 1,
         0x0a000038, 0x001000f2, 0, 0x00004002, 0, 0, 0, 0x3f800000,

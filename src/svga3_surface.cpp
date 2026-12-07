@@ -342,7 +342,8 @@ Svga3VlknStatus VlknSurface::allocate() {
             m_bufferSize,
             VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
             VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-            (m_svgaFormat == SVGA3D_BUFFER ? VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT : 0),
+            (m_svgaFormat == SVGA3D_BUFFER ? VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT : 0) |
+            (supportsStreamOutput() ? VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT : 0),
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
             &m_buffer, &m_bufferMemory
         );
@@ -680,7 +681,8 @@ Svga3VlknStatus VlknSurface::ensureBufferSize(size_t requiredSize) {
         newSize,
         VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
         VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-        (m_svgaFormat == SVGA3D_BUFFER ? VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT : 0),
+        (m_svgaFormat == SVGA3D_BUFFER ? VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT : 0) |
+        (supportsStreamOutput() ? VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT : 0),
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
         &newBuffer,
         &newMemory
@@ -1079,6 +1081,10 @@ Svga3VlknStatus VlknSurface::dmaUpload(uint32_t mipLevel,
         size_t len = bw;
         if (!m_buffer || !m_bufferMemory) return SVGA3_VLKN_ERROR_INVALID_PARAM;
 
+        if (m_lastStreamOutputWrite > m_backend->completedSubmissionSerial()) {
+            const auto status = m_backend->flushCommandBuffer();
+            if (status != SVGA3_VLKN_SUCCESS) return status;
+        }
         /* Preserve recorded vertices/indices without a queue-idle per upload.
          * Charge both allocations until the retired one is completed. An
          * unsynchronized upload promises not to touch data in use, so it is
@@ -1092,7 +1098,8 @@ Svga3VlknStatus VlknSurface::dmaUpload(uint32_t mipLevel,
                 m_bufferSize,
                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                (m_svgaFormat == SVGA3D_BUFFER ? VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT : 0),
+                (m_svgaFormat == SVGA3D_BUFFER ? VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT : 0) |
+                (supportsStreamOutput() ? VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT : 0),
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                 &newBuffer, &newMemory) : SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
             if (st == SVGA3_VLKN_SUCCESS && m_bufferMapped &&
@@ -1568,6 +1575,10 @@ Svga3VlknStatus VlknSurface::dmaDownload(uint32_t mipLevel,
 
     if (isLinearBuffer) {
         if (!m_buffer || !m_bufferMemory) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        if (m_lastStreamOutputWrite > m_backend->completedSubmissionSerial()) {
+            const auto status = m_backend->flushCommandBuffer();
+            if (status != SVGA3_VLKN_SUCCESS) return status;
+        }
         uint32_t offset = bx;
         uint32_t len = bw;
         if (offset < m_bufferSize) {

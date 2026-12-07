@@ -782,7 +782,7 @@ namespace dxvk {
 
       // In xfb mode, we set up the actual
       // output vars when emitting a vertex
-      if (m_moduleInfo.xfb != nullptr)
+      if (m_moduleInfo.xfb != nullptr && m_programInfo.type() == DxbcProgramType::GeometryShader)
         info.sclass = spv::StorageClassPrivate;
       
       // In geometry shaders, don't duplicate system value outputs
@@ -7030,6 +7030,11 @@ namespace dxvk {
   
   
   void DxbcCompiler::emitVsFinalize() {
+    if (m_moduleInfo.xfb) {
+      m_module.enableCapability(spv::CapabilityTransformFeedback);
+      m_module.setExecutionMode(m_entryPointId, spv::ExecutionModeXfb);
+      emitXfbOutputDeclarations();
+    }
     this->emitMainFunctionBegin();
     this->emitInputSetup();
     m_module.opFunctionCall(
@@ -7039,6 +7044,8 @@ namespace dxvk {
     this->emitClipCullStore(DxbcSystemValue::ClipDistance, m_clipDistances);
     this->emitClipCullStore(DxbcSystemValue::CullDistance, m_cullDistances);
     this->emitPointSizeStore();
+    if (m_moduleInfo.xfb)
+      emitXfbOutputSetup(0, false);
     this->emitFunctionEnd();
   }
   
@@ -7151,6 +7158,7 @@ namespace dxvk {
   
   
   void DxbcCompiler::emitXfbOutputDeclarations() {
+    const bool vertexShader = m_programInfo.type() == DxbcProgramType::VertexShader;
     for (uint32_t i = 0; i < m_moduleInfo.xfb->entryCount; i++) {
       const DxbcXfbEntry* xfbEntry = m_moduleInfo.xfb->entries + i;
       const DxbcSgnEntry* sigEntry = m_osgn->find(
@@ -7185,13 +7193,16 @@ namespace dxvk {
       
       m_module.decorateXfb(xfbVar.varId,
         xfbEntry->streamId, xfbEntry->bufferId, xfbEntry->offset,
-        m_moduleInfo.xfb->strides[xfbEntry->bufferId]);
+        m_moduleInfo.xfb->strides[xfbEntry->bufferId], !vertexShader);
     }
 
     // TODO Compact location/component assignment
-    for (uint32_t i = 0; i < m_xfbVars.size(); i++) {
-      m_xfbVars[i].location  = i;
-      m_xfbVars[i].component = 0;
+    uint32_t location = 0;
+    for (auto& var : m_xfbVars) {
+      while (vertexShader && location < 32 && (m_outputMask & (1u << location)))
+        ++location;
+      var.location = location++;
+      var.component = 0;
     }
 
     for (uint32_t i = 0; i < m_xfbVars.size(); i++) {
