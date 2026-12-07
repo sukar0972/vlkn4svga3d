@@ -1832,16 +1832,20 @@ Svga3VlknStatus VlknSurface::indexBounds(uint32_t offset, uint32_t count, uint32
         return SVGA3_VLKN_SUCCESS;
     }
 
-    const auto bytes = count * elementBytes;
-    std::vector<uint8_t> data(bytes);
-    const SVGA3dBox box{offset, 0, 0, bytes, 1, 1};
-    const auto status = dmaDownload(0, &box, data.data(), bytes, true);
-    if (status != SVGA3_VLKN_SUCCESS) return status;
+    if (m_lastStreamOutputWrite > m_backend->completedSubmissionSerial()) {
+        const auto status = m_backend->flushCommandBuffer();
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
+    if (!m_bufferMapped &&
+        m_backend->dispatch().vkMapMemory(m_backend->device(), m_bufferMemory, 0,
+                                            m_bufferSize, 0, &m_bufferMapped) != VK_SUCCESS)
+        return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+    const auto *data = static_cast<const uint8_t *>(m_bufferMapped) + offset;
     const uint32_t cut = elementBytes == 2 ? UINT16_MAX : UINT32_MAX;
     bounds = {};
     for (uint32_t i = 0; i < count; ++i) {
         uint32_t value = 0;
-        memcpy(&value, data.data() + i * elementBytes, elementBytes);
+        memcpy(&value, data + i * elementBytes, elementBytes);
         if (restart && value == cut) continue;
         bounds.minimum = std::min(bounds.minimum, value);
         bounds.maximum = std::max(bounds.maximum, value);
