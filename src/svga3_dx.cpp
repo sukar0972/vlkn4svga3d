@@ -28,6 +28,29 @@ static Svga3VlknStatus copyBuffer(::Svga3VlknDevice *dev, const SVGA3dCmdDXBuffe
     return dev->surfaceMgr->copy(copy.srcSid, copy.dstSid, &box, 1);
 }
 
+static Svga3VlknStatus copyRegion(::Svga3VlknDevice *dev, const SVGA3dCmdDXPredCopyRegion &copy)
+{
+    const auto *src = dev->surfaceMgr->getSurface(copy.srcSid);
+    const auto *dst = dev->surfaceMgr->getSurface(copy.dstSid);
+    if (!src || !dst) return SVGA3_VLKN_ERROR_NOT_FOUND;
+
+    const auto &box = copy.box;
+    if (src->svgaFormat() == SVGA3D_BUFFER && dst->svgaFormat() == SVGA3D_BUFFER) {
+        if (copy.srcSubresource || copy.dstSubresource ||
+            box.srcy || box.srcz || box.y || box.z || box.h != 1 || box.d != 1)
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        return copyBuffer(dev, {copy.dstSid, copy.srcSid, box.x, box.srcx, box.w});
+    }
+    if (!src->image() || !dst->image() || !box.w || !box.h || !box.d)
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+
+    const uint32_t srcLevels = src->mipLevels();
+    const uint32_t dstLevels = dst->mipLevels();
+    return dev->surfaceMgr->copy(copy.srcSid, copy.dstSid, &box, 1,
+                                 copy.srcSubresource % srcLevels, copy.srcSubresource / srcLevels,
+                                 copy.dstSubresource % dstLevels, copy.dstSubresource / dstLevels);
+}
+
 static bool validViewport(const DxViewport &viewport)
 {
     return std::isfinite(viewport.x) && std::isfinite(viewport.y) &&
@@ -76,6 +99,16 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
             return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
         memcpy(&copy, payload, sizeof(copy));
         auto status = copyBuffer(dev, copy);
+        if (status == SVGA3_VLKN_SUCCESS) *bytesRead = sizeof(copy);
+        return status;
+    }
+    if (cmd == SVGA_3D_CMD_DX_PRED_COPY_REGION) {
+        SVGA3dCmdDXPredCopyRegion copy;
+        if (payloadSize != sizeof(copy)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        if (!dev->dxContexts.count(dxContext)) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        memcpy(&copy, payload, sizeof(copy));
+        // DX contexts currently execute with the default, unpredicated state.
+        const auto status = copyRegion(dev, copy);
         if (status == SVGA3_VLKN_SUCCESS) *bytesRead = sizeof(copy);
         return status;
     }

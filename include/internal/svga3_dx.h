@@ -15,12 +15,17 @@
 #define SVGA_3D_CMD_DX_SET_TOPOLOGY 1160
 #define SVGA_3D_CMD_DX_SET_VIEWPORTS 1174
 #define SVGA_3D_CMD_DX_SET_SCISSOR_RECTS 1175
+#define SVGA_3D_CMD_DX_PRED_COPY_REGION 1178
 #define SVGA_3D_CMD_DX_BUFFER_COPY 1209
 // Upper bound covers the current extended protocol, including later DX opcodes.
 #define SVGA_3D_CMD_DX_MAX 1304
 struct SVGA3dCmdDXDefineContext { uint32_t cid; };
 struct SVGA3dCmdDXDestroyContext { uint32_t cid; };
 struct SVGA3dCmdDXBindContext { uint32_t cid, mobid, validContents; };
+struct SVGA3dCmdDXPredCopyRegion {
+    uint32_t dstSid, dstSubresource, srcSid, srcSubresource;
+    SVGA3dCopyBox box;
+};
 struct SVGA3dCmdDXBufferCopy { uint32_t dstSid, srcSid, dstOffset, srcOffset, width; };
 namespace svga3_vlkn {
 struct DxViewport {

@@ -4,6 +4,7 @@
  * Opcodes are literal wire numbers from VMware's svga3d_cmd.h. */
 #include "svga3_device.h"
 #include "svga3_gb.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -91,6 +92,23 @@ int main() {
     std::vector<uint32_t> host1(16 * 16);
     CHECK(svga3_vlkn_surface_dma_download(d, 10, 1, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1 == mip1);
+
+    /* DX region copy selects the source subresource rather than mip zero. */
+    const Svga3GbDefineSurface copyTarget{18, 0, SVGA3D_A8R8G8B8, 1, 0, 0, {16, 16, 1}};
+    CHECK(packet(d, 1097, copyTarget) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1143, uint32_t{4}) == SVGA3_VLKN_SUCCESS);
+    uint32_t region[] = {1178, 52, 18, 0, 10, 1, 0, 0, 0, 16, 16, 1, 0, 0, 0};
+    size_t badOffset = 0;
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, region, sizeof(region), &badOffset) == SVGA3_VLKN_SUCCESS);
+    region[5] = 2;
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, region, sizeof(region), &badOffset) ==
+          SVGA3_VLKN_ERROR_INVALID_PARAM);
+    CHECK(badOffset == 0);
+    std::fill(host1.begin(), host1.end(), 0);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1 == mip1);
+    CHECK(packet(d, 1144, uint32_t{4}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1098, Svga3GbSid{18}) == SVGA3_VLKN_SUCCESS);
 
     /* Partial UPDATE_GB_IMAGE: only the 4x4 box at (8,8) changes. */
     for (uint32_t y = 8; y < 12; ++y)
