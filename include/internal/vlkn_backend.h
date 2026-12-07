@@ -60,7 +60,7 @@ public:
      * everything submitted so far has completed, or -1 when that is already
      * true. The caller owns fd. Without SYNC_FD fence export this drains and
      * returns -1, preserving synchronous semantics. */
-    Svga3VlknStatus exportCompletionFd(int *fd);
+    Svga3VlknStatus exportCompletionFd(int *fd, bool combineSubmission);
     bool isDeviceLost() const { return m_deviceLost; }
     uint64_t completedSubmissionSerial() const { return m_completedSubmissionSerial; }
     uint64_t lastSubmittedSerial() const { return m_lastSubmittedSerial; }
@@ -127,7 +127,7 @@ public:
     void bindGraphicsPipeline(VkCommandBuffer commands, VkPipeline pipeline, bool preserveDynamicState = true);
     void setGraphicsDrawState(VkCommandBuffer commands, const GraphicsDrawState &state);
     // Submit without draining. At most three command buffers are in flight.
-    Svga3VlknStatus submitCommandBuffer();
+    Svga3VlknStatus submitCommandBuffer(VkSemaphore completionSignal = VK_NULL_HANDLE);
     Svga3VlknStatus flushCommandBuffer();
     bool cmdBufferRecording() const { return m_cmdBufferRecording; }
     uint64_t recordingSerial() const { return m_recordingSerial; }
@@ -328,6 +328,9 @@ private:
     // Exportable fence signalled by an empty submission after earlier work.
     VkFence m_completionFence = VK_NULL_HANDLE;
     PFN_vkGetFenceFdKHR m_getFenceFd = nullptr;
+    VkSemaphore m_completionSemaphore = VK_NULL_HANDLE;
+    PFN_vkGetSemaphoreFdKHR m_getSemaphoreFd = nullptr;
+    PFN_vkDestroySemaphore m_destroySemaphore = nullptr;
     PFN_vkResetFences m_resetSubmissionFence = nullptr;
     PFN_vkGetFenceStatus m_submissionFenceStatus = nullptr;
     PFN_vkWaitForFences m_waitSubmissionFence = nullptr;

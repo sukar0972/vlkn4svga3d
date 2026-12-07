@@ -292,7 +292,7 @@ Svga3VlknStatus svga3_vlkn_device_export_completion_fd(Svga3VlknDevice *dev, int
     if (!dev || !dev->backend || !fd) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
     if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
-    return dev->backend->exportCompletionFd(fd);
+    return dev->backend->exportCompletionFd(fd, dev->guestBacked);
 }
 
 Svga3VlknStatus svga3_vlkn_device_wait_idle(Svga3VlknDevice *dev)

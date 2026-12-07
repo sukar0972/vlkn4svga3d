@@ -173,6 +173,9 @@ void VlknBackend::shutdown() {
     if (m_completionFence) m_dispatch.vkDestroyFence(m_device, m_completionFence, nullptr);
     m_completionFence = VK_NULL_HANDLE;
     m_getFenceFd = nullptr;
+    if (m_completionSemaphore) m_destroySemaphore(m_device, m_completionSemaphore, nullptr);
+    m_completionSemaphore = VK_NULL_HANDLE;
+    m_getSemaphoreFd = nullptr;
     for (auto &slot : m_submissions) {
         if (slot.fence) m_dispatch.vkDestroyFence(m_device, slot.fence, nullptr);
         slot.fence = VK_NULL_HANDLE;
@@ -648,7 +651,7 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
     lineFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT;
     const char *feedbackExtension = VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME;
     const char *borderExtension = VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME;
-    bool syncFdFences = false;
+    bool syncFdFences = false, syncFdSemaphores = false;
     VkPhysicalDeviceShaderDrawParametersFeatures drawParameters{};
     drawParameters.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES;
     const uint32_t requestedVersion = config && config->apiVersion ? config->apiVersion : VK_API_VERSION_1_1;
@@ -734,6 +737,21 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
                             syncFdFences = (result.externalFenceFeatures & VK_EXTERNAL_FENCE_FEATURE_EXPORTABLE_BIT) != 0;
                         }
                     }
+                    if (m_props.apiVersion >= VK_API_VERSION_1_1 &&
+                        strcmp(extension.extensionName, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME) == 0) {
+                        auto externalSemaphore = (PFN_vkGetPhysicalDeviceExternalSemaphoreProperties)
+                            m_dispatch.vkGetInstanceProcAddr(m_instance, "vkGetPhysicalDeviceExternalSemaphoreProperties");
+                        if (externalSemaphore) {
+                            VkPhysicalDeviceExternalSemaphoreInfo info{};
+                            info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO;
+                            info.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+                            VkExternalSemaphoreProperties result{};
+                            result.sType = VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES;
+                            externalSemaphore(m_physicalDevice, &info, &result);
+                            syncFdSemaphores = (result.externalSemaphoreFeatures &
+                                                VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT) != 0;
+                        }
+                    }
                     if (requestedVersion >= VK_API_VERSION_1_1 && m_props.apiVersion >= VK_API_VERSION_1_1 &&
                         strcmp(extension.extensionName, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME) == 0) {
                         auto properties = (PFN_vkGetPhysicalDeviceProperties2)m_dispatch.vkGetInstanceProcAddr(m_instance, "vkGetPhysicalDeviceProperties2");
@@ -764,6 +782,7 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
     }
     std::vector<const char *> deviceExtensions;
     if (syncFdFences) deviceExtensions.push_back(VK_KHR_EXTERNAL_FENCE_FD_EXTENSION_NAME);
+    if (syncFdSemaphores) deviceExtensions.push_back(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
     if (m_imageFormatList) deviceExtensions.push_back(VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME);
     if (maxPushDescriptors) deviceExtensions.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
     if (m_hostImportAlignment) deviceExtensions.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
@@ -871,6 +890,25 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
             m_getFenceFd = getFd;
         else
             m_completionFence = VK_NULL_HANDLE;
+    }
+
+    if (syncFdSemaphores && m_dispatch.vkGetDeviceProcAddr) {
+        auto createSemaphore = (PFN_vkCreateSemaphore)m_dispatch.vkGetDeviceProcAddr(m_device, "vkCreateSemaphore");
+        auto destroySemaphore = (PFN_vkDestroySemaphore)m_dispatch.vkGetDeviceProcAddr(m_device, "vkDestroySemaphore");
+        auto getFd = (PFN_vkGetSemaphoreFdKHR)m_dispatch.vkGetDeviceProcAddr(m_device, "vkGetSemaphoreFdKHR");
+        VkExportSemaphoreCreateInfo exportInfo{};
+        exportInfo.sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO;
+        exportInfo.handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+        VkSemaphoreCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        info.pNext = &exportInfo;
+        if (createSemaphore && destroySemaphore && getFd &&
+            createSemaphore(m_device, &info, nullptr, &m_completionSemaphore) == VK_SUCCESS) {
+            m_getSemaphoreFd = getFd;
+            m_destroySemaphore = destroySemaphore;
+        } else {
+            m_completionSemaphore = VK_NULL_HANDLE;
+        }
     }
 
     /* Create Descriptor Pool for shader uniform buffers and texture samplers */
@@ -1656,11 +1694,32 @@ VkResult VlknBackend::waitForSubmission(VkFence fence) {
     return result == VK_NOT_READY ? m_waitSubmissionFence(m_device, 1, &fence, VK_TRUE, UINT64_MAX) : result;
 }
 
-Svga3VlknStatus VlknBackend::exportCompletionFd(int *fd) {
+Svga3VlknStatus VlknBackend::exportCompletionFd(int *fd, bool combineSubmission) {
     if (!fd) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     *fd = -1;
-    Svga3VlknStatus status = submitCommandBuffer();
+    const VkSemaphore signal = combineSubmission && m_cmdBufferRecording ? m_completionSemaphore : VK_NULL_HANDLE;
+    const uint64_t precedingSerial = m_lastSubmittedSerial;
+    Svga3VlknStatus status = submitCommandBuffer(signal);
     if (status != SVGA3_VLKN_SUCCESS) return status;
+    if (signal && m_lastSubmittedSerial != precedingSerial) {
+        VkSemaphoreGetFdInfoKHR info{};
+        info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR;
+        info.semaphore = signal;
+        info.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+        const VkResult result = m_getSemaphoreFd(m_device, &info, fd);
+        // SYNC_FD export transfers the signal payload, so subsequent
+        // submissions may reuse the semaphore while QEMU watches the file.
+        if (result == VK_SUCCESS) return SVGA3_VLKN_SUCCESS;
+        *fd = -1;
+        observeDeviceResult(result);
+        status = drainSubmissions();
+        if (status == SVGA3_VLKN_SUCCESS) {
+            m_destroySemaphore(m_device, m_completionSemaphore, nullptr);
+            m_completionSemaphore = VK_NULL_HANDLE;
+        }
+        return status;
+    }
+    if (combineSubmission) pollCompletedSubmissions();
     bool pending = false;
     for (const auto &slot : m_submissions) pending |= slot.pending;
     if (!pending) return SVGA3_VLKN_SUCCESS;
@@ -1698,7 +1757,7 @@ Svga3VlknStatus VlknBackend::flushCommandBuffer() {
     return drainSubmissions();
 }
 
-Svga3VlknStatus VlknBackend::submitCommandBuffer() {
+Svga3VlknStatus VlknBackend::submitCommandBuffer(VkSemaphore completionSignal) {
     if (m_deviceLost) return SVGA3_VLKN_ERROR_DEVICE_LOST;
     if (!m_cmdBufferRecording) return SVGA3_VLKN_SUCCESS;
 
@@ -1747,6 +1806,10 @@ Svga3VlknStatus VlknBackend::submitCommandBuffer() {
     submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     submitInfo.commandBufferCount = 1;
     submitInfo.pCommandBuffers = &m_cmdBuffer;
+    if (completionSignal) {
+        submitInfo.signalSemaphoreCount = 1;
+        submitInfo.pSignalSemaphores = &completionSignal;
+    }
 
     res = m_dispatch.vkQueueSubmit(m_queue, 1, &submitInfo, slot.fence);
     if (res != VK_SUCCESS) {

@@ -32,7 +32,7 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                                   uint32_t cmd,
                                   const uint8_t *payload,
                                   size_t payloadSize,
-                                  size_t *bytesRead, uint32_t dxContext, bool deferPresent)
+                                  size_t *bytesRead, uint32_t dxContext, bool commandBuffer)
 {
     *bytesRead = 0;
 
@@ -914,7 +914,8 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                 return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
             }
             if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
-            if (dev->backend && !dev->backend->isDeviceLost()) {
+            // A command-buffer host exports completion at this packet boundary.
+            if (!(commandBuffer && dev->asyncFences) && dev->backend && !dev->backend->isDeviceLost()) {
                 // Async hosts learn completion via export_completion_fd.
                 Svga3VlknStatus fst = dev->asyncFences ? dev->backend->submitCommandBuffer()
                                                        : dev->backend->flushCommandBuffer();
@@ -958,7 +959,7 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                     *bytesRead = payloadSize;
                     return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
                 }
-                return svga3_gb_dispatch(dev, cmd, payload, payloadSize, bytesRead, deferPresent);
+                return svga3_gb_dispatch(dev, cmd, payload, payloadSize, bytesRead, commandBuffer);
             }
             if (cmd >= SVGA_3D_CMD_DX_BASE && cmd < SVGA_3D_CMD_DX_MAX) {
                 return svga3_dx_dispatch(dev, cmd, payload, payloadSize, bytesRead, dxContext);
