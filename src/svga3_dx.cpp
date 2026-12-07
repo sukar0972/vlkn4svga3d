@@ -765,10 +765,12 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
                    length == 4 && ins[1] == 0x001010f2 && ins[2] < 32 && ins[3] == 1) {
             inputs |= 1u << ins[2];
         } else if ((op == 96 || op == 97) && type == 1 && drawParameters &&
-                   length == 4 && ins[1] == 0x00101012 && ins[2] < 32 && (ins[3] == 6 || ins[3] == 8)) {
+                   length == 4 && (ins[1] == 0x00101012 || ins[1] == 0x001010f2) &&
+                   ins[2] < 32 && (ins[3] == 6 || ins[3] == 8)) {
             inputs |= 1u << ins[2];
         } else if ((opcode == 99 || opcode == 100) && (op >> 11) <= 1 && type == 2 &&
-                   length == 4 && ins[1] == 0x00101012 && ins[2] < 32 && ins[3] == 9) {
+                   length == 4 && (ins[1] == 0x00101012 || ins[1] == 0x001010f2) &&
+                   ins[2] < 32 && ins[3] == 9) {
             inputs |= 1u << ins[2];
         } else if (type == 3 && opcode == 93 && length == 1) {
             if (geometry.inputVertices) return false;
