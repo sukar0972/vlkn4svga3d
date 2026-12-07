@@ -94,6 +94,13 @@ public:
     }
     uint64_t lastBoundDrawSerial() const { return m_lastBoundDrawSerial; }
     void markBoundForDraw(uint64_t serial) { m_lastBoundDrawSerial = serial; }
+    struct IndexBounds {
+        uint32_t minimum = UINT32_MAX, maximum = 0;
+        bool hasIndices = false;
+    };
+    Svga3VlknStatus indexBounds(uint32_t offset, uint32_t count, uint32_t elementBytes,
+                               bool restart, IndexBounds &bounds);
+    void invalidateIndexBounds() { m_indexBounds.count = 0; }
     struct StreamOutputRange {
         uint32_t first = 0, end = 0, stride = 0;
     };
@@ -101,6 +108,7 @@ public:
     void markStreamOutputWrite(uint64_t serial, StreamOutputRange range) {
         markBoundForDraw(serial);
         m_lastStreamOutputWrite = serial;
+        invalidateIndexBounds();
         m_streamOutputRange = range;
     }
 
@@ -236,6 +244,13 @@ private:
         VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
     };
     ScanoutBackup m_scanoutBackup;
+
+    struct IndexBoundsCache {
+        uint32_t offset = 0, count = 0, elementBytes = 0;
+        bool restart = false;
+        IndexBounds bounds;
+    };
+    IndexBoundsCache m_indexBounds;
 
     std::vector<SurfaceMipLevel> m_mips;
     std::unordered_map<uint64_t, VkImageView> m_rtViews;

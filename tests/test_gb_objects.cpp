@@ -263,6 +263,17 @@ int main() {
     };
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, drawVariants, sizeof(drawVariants), &badOffset) ==
           SVGA3_VLKN_SUCCESS);
+    const SVGA3dBox changedIndex{sizeof(triangle), 0, 0, sizeof(uint16_t), 1, 1};
+    const uint32_t indexedDraw[] = {1153, 12, 3, 0, 0};
+    const uint16_t oversizedIndex = 31;
+    CHECK(svga3_vlkn_surface_dma_upload(d, 19, 0, &changedIndex, &oversizedIndex, sizeof(oversizedIndex)) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, indexedDraw, sizeof(indexedDraw), &badOffset) ==
+          SVGA3_VLKN_ERROR_INVALID_PARAM);
+    CHECK(svga3_vlkn_surface_dma_upload(d, 19, 0, &changedIndex, indices, sizeof(indices[0])) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, indexedDraw, sizeof(indexedDraw), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
     const uint32_t strip[] = {
         1176, 20, 5, 0x3f800000, 0, 0, 0x3f800000,
         1160, 4, SVGA3D_PRIMITIVE_TRIANGLESTRIP, 1153, 12, 7, 0, 0,

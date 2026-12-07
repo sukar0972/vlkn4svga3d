@@ -186,21 +186,15 @@ Svga3VlknStatus indexInput(::Svga3VlknDevice *dev, const DxContext &context, con
         offset - context.indexBuffer.offset + bytes > context.indexBuffer.size)
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
 
-    std::vector<uint8_t> data(bytes);
-    const SVGA3dBox box{uint32_t(offset), 0, 0, bytes, 1, 1};
-    const auto status = surface->dmaDownload(0, &box, data.data(), bytes, true);
+    VlknSurface::IndexBounds range;
+    const auto status = surface->indexBounds(uint32_t(offset), draw.count, elementBytes, restart, range);
     if (status != SVGA3_VLKN_SUCCESS) return status;
-    const uint32_t cutIndex = elementBytes == 2 ? UINT16_MAX : UINT32_MAX;
-    uint32_t maxIndex = 0;
-    for (uint32_t i = 0; i < draw.count; ++i) {
-        uint32_t value = 0;
-        memcpy(&value, data.data() + i * elementBytes, elementBytes);
-        if (restart && value == cutIndex) continue;
-        const int64_t vertex = int64_t(value) + draw.baseVertex;
-        if (vertex < 0 || vertex >= UINT32_MAX) return SVGA3_VLKN_ERROR_INVALID_PARAM;
-        maxIndex = std::max(maxIndex, uint32_t(vertex));
-    }
-    index = {surface, format == r16Uint ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32, maxIndex};
+    const int64_t minimum = int64_t(range.minimum) + draw.baseVertex;
+    const int64_t maximum = int64_t(range.maximum) + draw.baseVertex;
+    if (range.hasIndices && (minimum < 0 || maximum >= UINT32_MAX))
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    index = {surface, format == r16Uint ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32,
+             range.hasIndices ? uint32_t(maximum) : 0};
     return SVGA3_VLKN_SUCCESS;
 }
 

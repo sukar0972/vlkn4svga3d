@@ -1346,6 +1346,7 @@ Svga3VlknStatus VlknSurface::dmaUpload(uint32_t mipLevel,
             if (m_bufferMapped) {
                 size_t copyLen = std::min(static_cast<size_t>(len), m_bufferSize - offset);
                 memcpy(static_cast<uint8_t*>(m_bufferMapped) + offset, guestData, copyLen);
+                invalidateIndexBounds();
             } else {
                 log_msg("[libqemu_svga3d] dmaUpload error: vkMapMemory failed (sid=%u, bufSize=%zu)\n",
                         m_sid, m_bufferSize);
@@ -1759,6 +1760,38 @@ Svga3VlknStatus VlknSurface::dmaDownloadToStaging(uint32_t mipLevel,
     *outRowPitch = copyRowBytes;
     outLock = std::move(lock);
 
+    return SVGA3_VLKN_SUCCESS;
+}
+
+Svga3VlknStatus VlknSurface::indexBounds(uint32_t offset, uint32_t count, uint32_t elementBytes,
+                                        bool restart, IndexBounds &bounds)
+{
+    if (!count || (elementBytes != 2 && elementBytes != 4) ||
+        uint64_t(offset) + uint64_t(count) * elementBytes > m_bufferSize)
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    const auto &cached = m_indexBounds;
+    if (cached.offset == offset && cached.count == count && cached.elementBytes == elementBytes &&
+        cached.restart == restart) {
+        bounds = cached.bounds;
+        return SVGA3_VLKN_SUCCESS;
+    }
+
+    const auto bytes = count * elementBytes;
+    std::vector<uint8_t> data(bytes);
+    const SVGA3dBox box{offset, 0, 0, bytes, 1, 1};
+    const auto status = dmaDownload(0, &box, data.data(), bytes, true);
+    if (status != SVGA3_VLKN_SUCCESS) return status;
+    const uint32_t cut = elementBytes == 2 ? UINT16_MAX : UINT32_MAX;
+    bounds = {};
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t value = 0;
+        memcpy(&value, data.data() + i * elementBytes, elementBytes);
+        if (restart && value == cut) continue;
+        bounds.minimum = std::min(bounds.minimum, value);
+        bounds.maximum = std::max(bounds.maximum, value);
+        bounds.hasIndices = true;
+    }
+    m_indexBounds = {offset, count, elementBytes, restart, bounds};
     return SVGA3_VLKN_SUCCESS;
 }
 
@@ -2253,6 +2286,7 @@ Svga3VlknStatus VlknSurfaceManager::copy(uint32_t srcSid,
                     if (srcMap) {
                         auto *mapped = static_cast<uint8_t*>(srcMap);
                         memmove(mapped + b.x, mapped + b.srcx, copyBytes);
+                        dst->invalidateIndexBounds();
                         if (needUnmap) {
                             m_backend->dispatch().vkUnmapMemory(m_backend->device(), src->bufferMemory());
                         }
@@ -2263,6 +2297,7 @@ Svga3VlknStatus VlknSurfaceManager::copy(uint32_t srcSid,
                     bufCopy.dstOffset = b.x;
                     bufCopy.size = copyBytes;
                     m_backend->dispatch().vkCmdCopyBuffer(cb, src->buffer(), dst->buffer(), 1, &bufCopy);
+                    dst->invalidateIndexBounds();
                 }
             }
         }
