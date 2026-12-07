@@ -139,6 +139,22 @@ int main() {
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(std::all_of(host1.begin(), host1.end(), [](uint32_t pixel) { return pixel == 0xff224488; }));
 
+    const Svga3GbDefineSurface overlapSurface{38, 0, SVGA3D_A8R8G8B8, 1, 0, 0, {4, 1, 1}};
+    CHECK(packet(d, 1097, overlapSurface) == SVGA3_VLKN_SUCCESS);
+    const std::array<uint32_t, 4> stripes{0xffff0000, 0xff00ff00, 0xff0000ff, 0xffffffff};
+    CHECK(svga3_vlkn_surface_dma_upload(d, 38, 0, nullptr, stripes.data(), sizeof(stripes)) ==
+          SVGA3_VLKN_SUCCESS);
+    const uint32_t copyInPlace[] = {
+        SVGA_3D_CMD_INTRA_SURFACE_COPY, 48, 38, 0, 0, 1, 0, 0, 3, 1, 1, 0, 0, 0,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, copyInPlace, sizeof(copyInPlace), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    std::array<uint32_t, 4> shifted{};
+    CHECK(svga3_vlkn_surface_dma_download(d, 38, 0, nullptr, shifted.data(), sizeof(shifted)) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK((shifted == std::array<uint32_t, 4>{stripes[0], stripes[0], stripes[1], stripes[2]}));
+    CHECK(packet(d, 1098, Svga3GbSid{38}) == SVGA3_VLKN_SUCCESS);
+
     VkFormatProperties normalizedColor{};
     d->backend->dispatch().vkGetPhysicalDeviceFormatProperties(d->backend->physicalDevice(),
         VK_FORMAT_R16G16B16A16_UNORM, &normalizedColor);

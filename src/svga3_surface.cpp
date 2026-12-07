@@ -2230,7 +2230,8 @@ Svga3VlknStatus VlknSurfaceManager::copy(uint32_t srcSid,
     std::unique_ptr<VlknSurface> snapshot;
     if (hasImageOverlap) {
         SVGA3dSize size{srcMipInfo->width, srcMipInfo->height, srcMipInfo->depth};
-        snapshot = std::make_unique<VlknSurface>(m_backend, SVGA3D_INVALID_ID, 0, src->svgaFormat(), &size, 1);
+        const uint32_t flags = src->flags() & SVGA3D_SURFACE_1D;
+        snapshot = std::make_unique<VlknSurface>(m_backend, SVGA3D_INVALID_ID, flags, src->svgaFormat(), &size, 1);
         size_t bytes = snapshot->budgetedBytes();
         if (!m_backend->resourceBudgets().tryReserveSurfaceBytes(bytes)) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
         snapshotBytes = bytes;

@@ -1406,6 +1406,23 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
         if (status == SVGA3_VLKN_SUCCESS) *bytesRead = sizeof(copy);
         return status;
     }
+    if (cmd == SVGA_3D_CMD_INTRA_SURFACE_COPY) {
+        struct IntraSurfaceCopy {
+            SVGA3dSurfaceImageId image;
+            SVGA3dCopyBox box;
+        } copy;
+        static_assert(sizeof(copy) == 48);
+        if (payloadSize != sizeof(copy)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        memcpy(&copy, payload, sizeof(copy));
+        const auto *surface = dev->surfaceMgr->getSurface(copy.image.sid);
+        if (!surface) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        if (!surface->image() || !copy.box.w || !copy.box.h || !copy.box.d)
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        const auto status = dev->surfaceMgr->copy(copy.image.sid, copy.image.sid, &copy.box, 1,
+            copy.image.mipmap, copy.image.face, copy.image.mipmap, copy.image.face);
+        if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
+        return status;
+    }
     if (cmd == SVGA_3D_CMD_DX_PRED_COPY_REGION) {
         SVGA3dCmdDXPredCopyRegion copy;
         if (payloadSize != sizeof(copy)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;

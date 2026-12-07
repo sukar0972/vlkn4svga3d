@@ -29,6 +29,7 @@
 #define VLKN_CAP_GBOBJECTS                 0x08000000u
 #define VLKN_CAP_DX                        0x10000000u
 #define VLKN_CAP_CAP2_REGISTER             0x80000000u
+#define VLKN_CAP2_INTRA_SURFACE_COPY      0x00000002u
 #define VLKN_CAP2_DX2                     0x00000004u
 #define VLKN_DEVCAP_DXCONTEXT             95u
 #define VLKN_REG_CAP2                     59u
@@ -529,7 +530,7 @@ uint32_t vlkn_svga_reg(VlknSvga *s, uint32_t reg)
     }
     if (!s->guest_backed) return 0;
     switch (reg) {
-    case VLKN_REG_CAP2: return s->dx_capable ? VLKN_CAP2_DX2 : 0;
+    case VLKN_REG_CAP2: return s->dx_capable ? VLKN_CAP2_INTRA_SURFACE_COPY | VLKN_CAP2_DX2 : 0;
     case VLKN_REG_DEV_CAP: {
         bool supported;
         uint32_t value = devcap_value(s, s->dev_cap_index, &supported);

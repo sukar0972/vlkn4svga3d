@@ -117,7 +117,7 @@ class TestMachine:
         assert device_caps & (1 << 14), 'SVGA_CAP_3D missing'
         dx_caps = (1 << 24) | (1 << 28) | (1 << 31)
         assert device_caps & dx_caps == (dx_caps if self.dx else 0)
-        assert self.reg(59) == (4 if self.dx else 0)
+        assert self.reg(59) == (6 if self.dx else 0)
         self.reg(52, 95)
         assert self.reg(52) == int(self.dx), 'DXCONTEXT devcap must match vlkn-dx'
         self.reg(52, 244)
