@@ -16,6 +16,10 @@
 #include "qemu/timer.h"
 #include "qemu/memalign.h"
 #include <poll.h>
+#ifdef __linux__
+#include <linux/sync_file.h>
+#include <sys/ioctl.h>
+#endif
 #include "vlkn-svga.h"
 #undef PCI_VENDOR_ID_VMWARE
 #include <svga3_vlkn.h>
@@ -94,7 +98,7 @@ struct VlknSvga {
      * SVGA_REG_DEV_CAP and scans out through screen targets. */
     bool guest_backed;
     bool dx_capable;
-    bool dx_fence_timeout;
+    bool fence_fault;
     uint32_t dev_cap_index;
     uint32_t command_high;
     bool command_context_enabled;
@@ -107,7 +111,7 @@ struct VlknSvga {
 };
 
 #define VLKN_SVGA_FENCE_REARM_MS 20
-#define VLKN_DX_FENCE_TIMEOUT_MS 2000
+#define VLKN_FENCE_TIMEOUT_MS 2000
 
 /* Callbacks run under the BQL. Only ordinary RAM is accessible: routing a
  * guest-supplied GMR through MMIO could reenter this device under core locks.
@@ -225,7 +229,7 @@ static void fence_rearm(void *opaque)
 {
     VlknSvga *s = opaque;
     uint32_t mask = s->irq_mask & VLKN_SVGA_FENCE_IRQS;
-    if (!mask) return;
+    if (!mask || s->fence_fault) return;
     uint32_t flags = mask & (SVGA_IRQFLAG_ANY_FENCE | reached_goal_irq(s));
     if (flags) raise_irq(s, flags);
     timer_mod(s->fence_rearm, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + VLKN_SVGA_FENCE_REARM_MS);
@@ -240,38 +244,58 @@ static void watch_oldest_fence(VlknSvga *s)
     if (fd >= 0) qemu_set_fd_handler(fd, fence_ready, NULL, s);
 }
 
-/* Retire queued fences whose work has completed, oldest first. With wait set,
- * block until at least the oldest completes. A sync_file that signalled with
- * an error still retires: the guest must not hang on a lost device. */
-static void retire_fences(VlknSvga *s, bool wait)
+static void discard_fences(VlknSvga *s);
+
+static void fence_fault(VlknSvga *s, const char *reason)
 {
+    if (!s->fence_fault) {
+        error_report("SVGA3D: %s; disabling command processing until reset", reason);
+        s->fence_fault = true;
+        discard_fences(s);
+    }
+    raise_irq(s, VLKN_IRQ_COMMAND_ERROR);
+}
+
+/* Readable sync files may carry a GPU error. Only status 1 proves completion. */
+static bool sync_file_completed(int fd)
+{
+#ifdef __linux__
+    struct sync_file_info info = { 0 };
+    return ioctl(fd, SYNC_IOC_FILE_INFO, &info) == 0 && info.status == 1;
+#else
+    return false;
+#endif
+}
+
+typedef enum VlknFenceWait {
+    VLKN_FENCE_POLL,
+    VLKN_FENCE_WAIT_ONE,
+    VLKN_FENCE_WAIT_ALL,
+} VlknFenceWait;
+
+static void retire_fences(VlknSvga *s, VlknFenceWait mode)
+{
+    bool wait = mode != VLKN_FENCE_POLL;
     bool retired = false;
     uint32_t value = 0;
-    const bool bounded = wait && s->guest_backed;
-    const int64_t deadline = bounded ?
-        qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + VLKN_DX_FENCE_TIMEOUT_MS : 0;
+    const int64_t deadline = wait ?
+        qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + VLKN_FENCE_TIMEOUT_MS : 0;
     while (s->fence_count) {
         int fd = s->fences[s->fence_head].fd;
         struct pollfd request = { .fd = fd, .events = POLLIN };
         int ready;
         do {
-            const int timeout = !wait ? 0 : !bounded ? -1 :
-                MAX(0, deadline - qemu_clock_get_ms(QEMU_CLOCK_REALTIME));
+            const int timeout = wait ? MAX(0, deadline - qemu_clock_get_ms(QEMU_CLOCK_REALTIME)) : 0;
             ready = poll(&request, 1, timeout);
-            if (ready < 0 && errno == EINTR && bounded && wait &&
-                qemu_clock_get_ms(QEMU_CLOCK_REALTIME) >= deadline) {
-                ready = 0;
-            }
-        } while (ready < 0 && errno == EINTR);
-        if (ready == 0) {
-            if (wait && bounded) {
-                s->dx_fence_timeout = true;
-                error_report_once("SVGA3D DX fence timed out; suspending rendering until it completes");
-                raise_irq(s, VLKN_IRQ_COMMAND_ERROR);
-            }
+        } while (ready < 0 && errno == EINTR && wait &&
+                 qemu_clock_get_ms(QEMU_CLOCK_REALTIME) < deadline);
+        if (ready < 0 && errno == EINTR && !wait) break;
+        if (ready == 0 && !wait) break;
+        if (ready <= 0 || request.revents != POLLIN || !sync_file_completed(fd)) {
+            fence_fault(s, ready == 0 ? "fence timed out" : "fence completion could not be verified");
             break;
         }
-        wait = false;
+        wait = mode == VLKN_FENCE_WAIT_ALL;
         if (fd == s->watched_fd) {
             qemu_set_fd_handler(fd, NULL, NULL, NULL);
             s->watched_fd = -1;
@@ -282,14 +306,13 @@ static void retire_fences(VlknSvga *s, bool wait)
         s->fence_count--;
         retired = true;
     }
-    if (!s->fence_count) s->dx_fence_timeout = false;
     if (retired) signal_fence(s, value);
     watch_oldest_fence(s);
 }
 
 static void fence_ready(void *opaque)
 {
-    retire_fences(opaque, false);
+    retire_fences(opaque, VLKN_FENCE_POLL);
 }
 
 static void discard_fences(VlknSvga *s)
@@ -305,31 +328,26 @@ static void discard_fences(VlknSvga *s)
         s->fence_count--;
     }
     s->fence_head = 0;
-    s->dx_fence_timeout = false;
 }
 
 static bool queue_fence(VlknSvga *s, uint32_t value)
 {
+    if (s->fence_count == VLKN_SVGA_MAX_PENDING_FENCES) {
+        retire_fences(s, VLKN_FENCE_WAIT_ONE);
+        if (s->fence_fault) return false;
+    }
     int fd = -1;
-    /* Export fails only once the device is lost. Signal anyway: the guest
-     * must not wait forever on work that will never complete. */
-    if (svga3_vlkn_device_export_completion_fd(s->device, &fd) != SVGA3_VLKN_SUCCESS)
-        error_report_once("SVGA3D device lost; signalling fences without completion");
+    if (svga3_vlkn_device_export_completion_fd(s->device, &fd) != SVGA3_VLKN_SUCCESS) {
+        fence_fault(s, "fence export failed");
+        return false;
+    }
     if (fd < 0) {
-        /* Everything submitted has finished, so every queued fence has too. */
-        while (s->fence_count && !s->dx_fence_timeout) retire_fences(s, true);
-        if (s->dx_fence_timeout) return false;
+        // Older empty export submissions may still be pending even after
+        // all tracked rendering slots finish. Verify them under one deadline.
+        retire_fences(s, VLKN_FENCE_WAIT_ALL);
+        if (s->fence_fault) return false;
         signal_fence(s, value);
         return true;
-    }
-    if (s->fence_count == VLKN_SVGA_MAX_PENDING_FENCES) retire_fences(s, true);
-    if (s->dx_fence_timeout) {
-        /* The new fd covers all earlier submissions on the same queue. */
-        unsigned newest = (s->fence_head + s->fence_count - 1) % VLKN_SVGA_MAX_PENDING_FENCES;
-        close(s->fences[newest].fd);
-        s->fences[newest].fd = fd;
-        s->fences[newest].value = value;
-        return false;
     }
     unsigned tail = (s->fence_head + s->fence_count) % VLKN_SVGA_MAX_PENDING_FENCES;
     s->fences[tail].fd = fd;
@@ -420,6 +438,7 @@ VlknSvga *vlkn_svga_new(PCIDevice *pci, QemuConsole *console,
         g_free(s);
         return NULL;
     }
+    svga3_vlkn_device_enable_bounded_waits(s->device);
     set_guest_adapter(s);
     error_setg(&s->migration_blocker,
                "SVGA3D Vulkan state cannot be migrated or snapshotted");
@@ -439,8 +458,10 @@ void vlkn_svga_free(VlknSvga *s)
     discard_fences(s);
     if (s->fence_rearm) timer_free(s->fence_rearm);
     migrate_del_blocker(&s->migration_blocker);
+    const bool idle = svga3_vlkn_device_wait_idle(s->device) == SVGA3_VLKN_SUCCESS;
     svga3_vlkn_device_destroy(s->device);
-    if (s->scanout_mem) qemu_vfree(s->scanout_mem);
+    /* A timed-out submission may still reference the imported scanout. */
+    if (idle && s->scanout_mem) qemu_vfree(s->scanout_mem);
     g_free(s);
 }
 
@@ -460,8 +481,10 @@ void vlkn_svga_reset(VlknSvga *s)
     s->irq_mask = s->irq_status = 0;
     s->has_completed_fence = false;
     update_irq(s);
-    if (svga3_vlkn_device_reset(s->device) != SVGA3_VLKN_SUCCESS) {
-        error_report("SVGA3D reset failed; restart QEMU to recreate the Vulkan device");
+    if (svga3_vlkn_device_reset(s->device) == SVGA3_VLKN_SUCCESS) {
+        s->fence_fault = false;
+    } else {
+        fence_fault(s, "reset failed; restart QEMU to recreate the Vulkan device");
     }
 }
 
@@ -520,13 +543,14 @@ bool vlkn_svga_owns_display(VlknSvga *s)
 
 void vlkn_svga_deliver_presents(VlknSvga *s)
 {
-    if (s) svga3_vlkn_device_deliver_presents(s->device);
+    if (s && !s->fence_fault) svga3_vlkn_device_deliver_presents(s->device);
 }
 
 void vlkn_svga_finish_presents(VlknSvga *s)
 {
-    if (s && svga3_vlkn_device_finish_presents(s->device) != SVGA3_VLKN_SUCCESS)
-        error_report_once("SVGA3D: waiting for a screen present failed");
+    if (s && !s->fence_fault &&
+        svga3_vlkn_device_finish_presents(s->device) != SVGA3_VLKN_SUCCESS)
+        fence_fault(s, "Vulkan screen present did not complete");
 }
 
 void vlkn_svga_set_guest_backed(VlknSvga *s, bool enabled)
@@ -716,17 +740,19 @@ static bool screen_command(VlknSvga *s, uint32_t cmd, const uint8_t *p, size_t s
         if (to_screen) {
             /* A GPU present must not land on top of the blit. */
             ok = svga3_vlkn_device_finish_presents(s->device) == SVGA3_VLKN_SUCCESS;
-            if (!ok) error_report_once("SVGA3D: waiting for a screen present failed");
-            if (ok || !s->guest_backed) {
+            if (!ok) fence_fault(s, "Vulkan screen present did not complete");
+            if (ok) {
                 ok = vram_blit(s, s->gmrfb.ptr.offset, s->gmrfb.bytesPerLine, gx, gy,
                                0, screen_pitch, x0, y0, x1 - x0, y1 - y0);
             }
             if (ok) dpy_gfx_update(s->console, x0, y0, x1 - x0, y1 - y0);
         } else {
             /* 3D presents write the screen on the GPU; finish them first. */
-            ok = svga3_vlkn_device_wait_idle(s->device) == SVGA3_VLKN_SUCCESS &&
-                 vram_blit(s, 0, screen_pitch, x0, y0, s->gmrfb.ptr.offset,
-                           s->gmrfb.bytesPerLine, gx, gy, x1 - x0, y1 - y0);
+            ok = svga3_vlkn_device_wait_idle(s->device) == SVGA3_VLKN_SUCCESS;
+            if (!ok) fence_fault(s, "Vulkan screen readback did not complete");
+            if (ok)
+                ok = vram_blit(s, 0, screen_pitch, x0, y0, s->gmrfb.ptr.offset,
+                               s->gmrfb.bytesPerLine, gx, gy, x1 - x0, y1 - y0);
         }
         if (!ok) error_report_once("SVGA3D: rejected out-of-bounds screen blit");
         return ok;
@@ -751,12 +777,7 @@ static int execute_packet(VlknSvga *s, uint8_t *fifo, const uint8_t *packet,
     const bool command_buffer = error_offset != NULL;
     if (error_offset) *error_offset = 0;
     const uint32_t cmd = ldl_le_p(packet);
-    if (s->dx_fence_timeout) {
-        if (!command_buffer && cmd == SVGA_CMD_FENCE && packet_size >= 8)
-            s->fences[(s->fence_head + s->fence_count - 1) %
-                      VLKN_SVGA_MAX_PENDING_FENCES].value = ldl_le_p(packet + 4);
-        return command_buffer ? -1 : (int)packet_size;
-    }
+    if (s->fence_fault) return -1;
     if (is_screen_command(cmd)) {
         if (!screen_command(s, cmd, packet, packet_size) && command_buffer) return -1;
         return (int)packet_size;
@@ -812,6 +833,8 @@ static int execute_packet(VlknSvga *s, uint8_t *fifo, const uint8_t *packet,
     Svga3VlknStatus status = command_buffer ?
         svga3_vlkn_command_buffer_execute(s->device, dx_context, packet, packet_size, &consumed) :
         svga3_vlkn_fifo_execute(s->device, packet, packet_size, &consumed);
+    if (status == SVGA3_VLKN_ERROR_DEVICE_LOST)
+        fence_fault(s, "Vulkan command execution failed");
     if (status != SVGA3_VLKN_SUCCESS) {
         uint32_t failed = cmd;
         if (command_buffer && consumed < packet_size) {
@@ -837,7 +860,7 @@ static int execute_packet(VlknSvga *s, uint8_t *fifo, const uint8_t *packet,
             return -1;
         }
         if (s->async_fences) {
-            if (!queue_fence(s, ldl_le_p(packet + 4)) && command_buffer) return -1;
+            if (!queue_fence(s, ldl_le_p(packet + 4))) return -1;
         } else if (fifo) {
             stl_le_p(fifo + SVGA_FIFO_FENCE * 4, ldl_le_p(packet + 4));
         }
@@ -852,6 +875,7 @@ static int execute_packet(VlknSvga *s, uint8_t *fifo, const uint8_t *packet,
 int vlkn_svga_dispatch(VlknSvga *s, uint8_t *fifo, uint32_t min,
                        uint32_t max, uint32_t next, uint32_t stop)
 {
+    if (s->fence_fault) return -1;
     if (min < 4 * (SVGA_FIFO_STOP + 1) || min >= max ||
         stop < min || stop >= max || next < min || next >= max ||
         ((min | max | stop | next) & 3) != 0) {
@@ -927,7 +951,7 @@ static void submit_command_buffer(VlknSvga *s, uint32_t low)
     uint32_t status = VLKN_CB_HEADER_ERROR;
 
     /* Only physical buffers in queue 0 and the device context are supported. */
-    if (s->dx_fence_timeout) {
+    if (s->fence_fault) {
         status = VLKN_CB_SUBMISSION_ERROR;
     } else if (!ldl_le_p(header) && !(flags & ~(VLKN_CB_FLAG_NO_IRQ | VLKN_CB_FLAG_DX_CONTEXT)) &&
         length && length <= 512 * KiB && !(length & 3) && !offset &&
@@ -970,12 +994,14 @@ static void submit_command_buffer(VlknSvga *s, uint32_t low)
                         }
                         offset += batch_size;
                     }
-                    if (s->dx_fence_timeout) {
+                    if (s->fence_fault) {
                         status = VLKN_CB_SUBMISSION_ERROR;
                     } else {
                         if (offset == length) status = VLKN_CB_COMPLETED;
-                        if (svga3_vlkn_device_submit(s->device) != SVGA3_VLKN_SUCCESS)
+                        if (svga3_vlkn_device_submit(s->device) != SVGA3_VLKN_SUCCESS) {
+                            fence_fault(s, "Vulkan command buffer submission failed");
                             status = VLKN_CB_SUBMISSION_ERROR;
+                        }
                         vlkn_svga_deliver_presents(s);
                     }
                 }
@@ -1004,8 +1030,8 @@ static void submit_command_buffer(VlknSvga *s, uint32_t low)
 void vlkn_svga_submit(VlknSvga *s, uint8_t *fifo, uint32_t min)
 {
     if (!s) return;
-    if (!s->dx_fence_timeout && svga3_vlkn_device_submit(s->device) != SVGA3_VLKN_SUCCESS)
-        error_report_once("SVGA3D queue submission failed");
+    if (!s->fence_fault && svga3_vlkn_device_submit(s->device) != SVGA3_VLKN_SUCCESS)
+        fence_fault(s, "Vulkan FIFO submission failed");
     /* vmwgfx rings SVGA_REG_SYNC only after it wins a 0->1 swap of FIFO_BUSY,
      * and expects the device to clear it once the batch is consumed. Without
      * this the guest stops pinging and its fence waits sleep until the next
@@ -1015,7 +1041,7 @@ void vlkn_svga_submit(VlknSvga *s, uint8_t *fifo, uint32_t min)
         stl_le_p(fifo + SVGA_FIFO_BUSY * 4, 0);
     }
     if (s->async_fences) {
-        retire_fences(s, false);
+        retire_fences(s, VLKN_FENCE_POLL);
         raise_irq(s, SVGA_IRQFLAG_FIFO_PROGRESS);
     }
     vlkn_svga_deliver_presents(s);
