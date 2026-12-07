@@ -314,7 +314,8 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, DxContext &context, co
             const auto sampler = context.samplers.find(context.activeSamplers[stage][binding.guestSlot]);
             if (sampler == context.samplers.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
             const auto &info = sampler->second.info;
-            if (std::abs(info.mipLodBias) > limits.maxSamplerLodBias || info.compareEnable ||
+            const bool compare = (shader.comparisonSamplers & (1u << binding.guestSlot)) != 0;
+            if (std::abs(info.mipLodBias) > limits.maxSamplerLodBias || bool(info.compareEnable) != compare ||
                 (info.anisotropyEnable && (!dev->backend->features().samplerAnisotropy ||
                     info.maxAnisotropy < 1 || info.maxAnisotropy > limits.maxSamplerAnisotropy)))
                 return unsupportedDraw("shader resource binding");
@@ -332,7 +333,7 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, DxContext &context, co
             auto *surface = dev->surfaceMgr->getSurface(range.sid);
             if (!surface || !surface->image()) return SVGA3_VLKN_ERROR_NOT_FOUND;
             if (std::find(colors.surfaces.begin(), colors.surfaces.end(), surface) != colors.surfaces.end() ||
-                surface == depth ||
+                surface == depth || (shader.comparisonResources[binding.guestSlot] && !surface->isDepthStencil()) ||
                 shader.unsignedResources[binding.guestSlot] != (surface->svgaFormat() == SVGA3D_R10G10B10A2_UINT))
                 return unsupportedDraw("shader resource binding");
             VkImageView image = VK_NULL_HANDLE;
@@ -349,6 +350,23 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, DxContext &context, co
             if (!image) return unsupportedDraw("shader resource binding");
             descriptors.images.back() = {VK_NULL_HANDLE, image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             descriptors.imageSurfaces.push_back(surface);
+            uint16_t sampledBy = shader.resourceSamplers[binding.guestSlot];
+            for (; sampledBy; sampledBy &= sampledBy - 1) {
+                const auto slot = __builtin_ctz(sampledBy);
+                const auto sampler = context.samplers.find(context.activeSamplers[stage][slot]);
+                if (sampler == context.samplers.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+                const auto &info = sampler->second.info;
+                if (!info.compareEnable && (info.minFilter == VK_FILTER_LINEAR || info.magFilter == VK_FILTER_LINEAR ||
+                    info.anisotropyEnable || info.mipmapMode == VK_SAMPLER_MIPMAP_MODE_LINEAR)) {
+                    VkFormatProperties properties{};
+                    auto &backend = *dev->backend;
+                    backend.dispatch().vkGetPhysicalDeviceFormatProperties(backend.physicalDevice(),
+                        surface->viewFormat(range.srgb), &properties);
+                    if (!(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
+                        return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
+                    break;
+                }
+            }
             continue;
         }
 
@@ -811,21 +829,6 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     if (gs) {
         status = appendDescriptors(dev, context, *gs, 2, colors, depth.surface, descriptors);
         if (status != SVGA3_VLKN_SUCCESS) return status;
-    }
-    const bool linear = std::any_of(descriptors.samplers.begin(), descriptors.samplers.end(),
-        [](const DxSampler *sampler) {
-            if (!sampler) return false;
-            const auto &info = sampler->info;
-            return info.minFilter == VK_FILTER_LINEAR || info.magFilter == VK_FILTER_LINEAR ||
-                   info.anisotropyEnable || info.mipmapMode == VK_SAMPLER_MIPMAP_MODE_LINEAR;
-        });
-    if (linear) {
-        for (auto *image : descriptors.imageSurfaces) {
-            VkFormatProperties properties{};
-            backend.dispatch().vkGetPhysicalDeviceFormatProperties(backend.physicalDevice(), image->vkFormat(), &properties);
-            if (!(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
-                return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
-        }
     }
     DxShaderCode captureShader;
     CaptureState capture;

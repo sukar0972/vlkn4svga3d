@@ -629,7 +629,9 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
     }
     uint32_t inputs = 0, outputs = 0;
     std::array<uint32_t, 16> constants{};
-    std::array<bool, 128> resources{};
+    std::array<uint8_t, 128> resources{};
+    std::array<bool, 128> unsignedResources{};
+    uint32_t comparisonSamplers = 0;
     uint32_t samplers = 0, temps = 0, immediateVectors = 0;
     bool position = false, executable = false;
     uint32_t geometryOutput = 0, geometryMaxVertices = 0, geometryEmits = 0;
@@ -700,11 +702,13 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             type != 3 && length == 4 &&
             ins[1] == 0x00107000 && ins[2] < resources.size() && (ins[3] == 0x5555 || ins[3] == 0x4444) &&
             !resources[ins[2]]) {
-            resources[ins[2]] = true;
-        } else if (op == 90 && type != 3 && length == 3 && ins[1] == 0x00106000 &&
+            resources[ins[2]] = uint8_t(resourceDim);
+            unsignedResources[ins[2]] = ins[3] == 0x4444;
+        } else if ((op == 90 || (type == 2 && op == (90 | 1u << 11))) && type != 3 && length == 3 && ins[1] == 0x00106000 &&
                    ins[2] < 16 && !(samplers & (1u << ins[2]))) {
             samplers |= 1u << ins[2];
-        } else if ((op == 72 && type != 3) || ((op == 69 || op == 73 || op == 74) && type == 2)) {
+            if (op != 90) comparisonSamplers |= 1u << ins[2];
+        } else if ((op == 72 && type != 3) || ((op >= 69 && op <= 74) && type == 2)) {
             if (length < 9) return false;
             const bool dest = (ins[1] == 0x001000f2 && ins[2] < temps) ||
                               (ins[1] == 0x001020f2 && ins[2] < 8 && (outputs & (1u << ins[2])));
@@ -714,6 +718,10 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             if (bindings[0] != 0x00107e46 || bindings[1] >= resources.size() ||
                 !resources[bindings[1]] || bindings[2] != 0x00106000 ||
                 bindings[3] >= 16 || !(samplers & (1u << bindings[3]))) return false;
+            const bool compare = op == 70 || op == 71;
+            if (compare != bool(comparisonSamplers & (1u << bindings[3])) ||
+                (compare && (resources[bindings[1]] == 5 || unsignedResources[bindings[1]])))
+                return false;
             size_t remaining = length - 7 - coordWords;
             const auto *argument = bindings + 4;
             const size_t argumentCount = op == 69 ? 0 : op == 73 ? 2 : 1;

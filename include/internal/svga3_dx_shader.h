@@ -33,6 +33,9 @@ struct DxShaderCode {
     uint32_t outputMask = 0;
     uint32_t unsignedOutputMask = 0;
     std::array<bool, 128> unsignedResources{};
+    std::array<bool, 128> comparisonResources{};
+    std::array<uint16_t, 128> resourceSamplers{};
+    uint16_t comparisonSamplers = 0;
     uint32_t pushConstantBytes = 0;
     std::vector<uint32_t> spirv;
     std::vector<DxShaderBinding> bindings;

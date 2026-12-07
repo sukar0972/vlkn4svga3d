@@ -450,6 +450,22 @@ int main() {
           SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFFFF0000u);
+    uint32_t compareShader[std::size(psSample)];
+    std::copy(std::begin(psSample), std::end(psSample), compareShader);
+    compareShader[9] = 0x0300085a; // dcl_sampler comparison
+    compareShader[22] = 0x0b000047; // sample_c_lz
+    compareShader[32] = 0x3f000000; // reference depth 0.5, less than the sampled 1.0
+    memcpy(page(ppnOf(60)) + 2800, compareShader, sizeof(compareShader));
+    const uint32_t compareDepth[] = {
+        1201, 12, 11, 2, sizeof(compareShader), 1203, 16, 4, 11, 18, 2800, 1150, 8, 11, 2,
+        1185, 32, 3, 34, SVGA3D_R32_FLOAT, 3, 0, 0, 1, 1, 1149, 12, 0, 2, 3,
+        1199, 44, 2, 128, 0x00030303, 0, 0x0200, 0, 0, 0, 0, 0, 0,
+        1151, 12, 0, 2, 2, 1152, 8, 3, 0, 1200, 4, 2, 1186, 4, 3, 1202, 4, 11,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, compareDepth, sizeof(compareDepth), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0xFFFFFFFFu);
     CHECK(packet(d, 1098, Svga3GbSid{34}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1098, Svga3GbSid{29}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{29}) == SVGA3_VLKN_SUCCESS);

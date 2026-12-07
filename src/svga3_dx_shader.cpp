@@ -122,13 +122,27 @@ Svga3VlknStatus compileDxShader(const uint32_t *words, size_t count, uint32_t ty
         result.stage = compiled->info.stage;
         result.inputMask = compiled->info.inputMask;
         result.outputMask = compiled->info.outputMask;
-        for (size_t i = 2; i < codeWords;) {
-            const uint32_t token = words[i];
-            const size_t length = (token & 0x7ff) == 53 && i + 1 < codeWords ? words[i + 1] : token >> 24;
-            if (!length || length > codeWords - i) break;
-            if ((token & 0x7ff) == 88 && length == 4 && words[i + 2] < result.unsignedResources.size())
-                result.unsignedResources[words[i + 2]] = words[i + 3] == 0x4444;
-            i += length;
+        uint16_t usedSamplers = 0;
+        dxvk::DxbcCodeSlice instructions(words + 2, words + codeWords);
+        dxvk::DxbcDecodeContext decoder;
+        while (!instructions.atEnd()) {
+            decoder.decodeInstruction(instructions);
+            const auto &instruction = decoder.getInstruction();
+            using Opcode = dxvk::DxbcOpcode;
+            if (instruction.op == Opcode::DclResource) {
+                result.unsignedResources.at(instruction.dst[0].idx[0].offset) = instruction.imm[0].u32 == 0x4444;
+            } else if (instruction.op >= Opcode::Sample && instruction.op <= Opcode::SampleB) {
+                const auto resource = instruction.src[1].idx[0].offset;
+                const auto sampler = instruction.src[2].idx[0].offset;
+                if (sampler >= 16) return SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER;
+                const uint16_t bit = uint16_t(1u << sampler);
+                result.resourceSamplers.at(resource) |= bit;
+                usedSamplers |= bit;
+                if (instruction.op == Opcode::SampleC || instruction.op == Opcode::SampleClz) {
+                    result.comparisonResources.at(resource) = true;
+                    result.comparisonSamplers |= bit;
+                }
+            }
         }
         if (type == 2) {
             const auto signature = module.osgn();
@@ -145,8 +159,11 @@ Svga3VlknStatus compileDxShader(const uint32_t *words, size_t count, uint32_t ty
             uint32_t offset = stageOffset;
             if (binding.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER) offset += dxvk::DxbcSamplerBindingIndex;
             if (binding.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) offset += dxvk::DxbcResourceBindingIndex;
+            const uint32_t slot = binding.resourceBinding - offset;
+            if (binding.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER &&
+                (slot >= 16 || !(usedSamplers & (1u << slot)))) continue;
             result.bindings.push_back({binding.descriptorType, binding.resourceBinding,
-                                       binding.resourceBinding - offset, binding.viewType,
+                                       slot, binding.viewType,
                                        binding.access, binding.uboSet != 0});
         }
         out = std::move(result);
