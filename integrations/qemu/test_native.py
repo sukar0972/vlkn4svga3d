@@ -190,6 +190,22 @@ def test_command_buffers(binary, directory):
         assert not int(machine.qt('inl 0xc008'), 0) & 0x08
         assert submit(packet(1143, 7)) == (1, 0)
         assert int(machine.qt('inl 0xc008'), 0) & 0x08
+        machine.qt('outl 0xc008 0xffffffff')
+        machine.reg(49, 0)
+        machine.reg(48, 0xd0000000)                                # inaccessible header
+        assert int(machine.qt('inl 0xc008'), 0) & 0x10
+        machine.qt('outl 0xc008 0xffffffff')
+        rom_header = 0xffffffc0
+        rom = machine.read(rom_header, 64)
+        assert rom != bytes(64)
+        machine.reg(48, rom_header)                                # readable firmware ROM
+        assert int(machine.qt('inl 0xc008'), 0) & 0x10
+        assert machine.read(rom_header, 64) == rom
+        rejected_screen = dwords(34, 40, 1, 0, 16, 16, 0, 0, 0xfffffffe, 0, 64)
+        assert submit(packet(1160, 5) + rejected_screen, flags=2, cid=7) == (3, 12)
+        rejected_blit = dwords(37, 0, 0, 0, 0, 16, 16, 1)
+        assert submit(rejected_blit) == (3, 0)
+        assert int(machine.qt('inl 0xc008'), 0) & 0x10
         assert submit(packet(1160, 5), flags=2, cid=7) == (1, 0)
         viewport = dwords(1174, 28, 0) + struct.pack('<6f', 0, 0, 16, 16, 0, 1)
         assert submit(viewport + packet(1175, 0, 0, 0, 16, 16), flags=2, cid=7) == (1, 0)

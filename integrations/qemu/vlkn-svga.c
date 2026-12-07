@@ -94,6 +94,7 @@ struct VlknSvga {
      * SVGA_REG_DEV_CAP and scans out through screen targets. */
     bool guest_backed;
     bool dx_capable;
+    bool dx_fence_timeout;
     uint32_t dev_cap_index;
     uint32_t command_high;
     bool command_context_enabled;
@@ -106,6 +107,7 @@ struct VlknSvga {
 };
 
 #define VLKN_SVGA_FENCE_REARM_MS 20
+#define VLKN_DX_FENCE_TIMEOUT_MS 2000
 
 /* Callbacks run under the BQL. Only ordinary RAM is accessible: routing a
  * guest-supplied GMR through MMIO could reenter this device under core locks.
@@ -114,7 +116,7 @@ static bool guest_transfer(VlknSvga *s, uint64_t gpa, void *data, size_t size, b
 {
     if (size && gpa > UINT64_MAX - (size - 1)) return false;
     RCU_READ_LOCK_GUARD();
-    for (unsigned pass = 0; pass < 2; ++pass) {
+    for (unsigned pass = 0; pass < (data ? 2 : 1); ++pass) {
         size_t done = 0;
         while (done < size) {
             hwaddr offset, length = size - done;
@@ -124,7 +126,7 @@ static bool guest_transfer(VlknSvga *s, uint64_t gpa, void *data, size_t size, b
             /* A single translation preflights the whole DX transfer when
              * the command buffer or MOB page fits in one RAM region. */
             const bool contiguous = s->guest_backed && length == size;
-            if (pass || contiguous) {
+            if (data && (pass || contiguous)) {
                 uint8_t *ram = memory_region_get_ram_ptr(mr);
                 if (write) {
                     memcpy(ram + offset, (uint8_t *)data + done, length);
@@ -132,6 +134,7 @@ static bool guest_transfer(VlknSvga *s, uint64_t gpa, void *data, size_t size, b
                 } else memcpy((uint8_t *)data + done, ram + offset, length);
                 if (contiguous) return true;
             }
+            if (!data && contiguous) return true;
             done += length;
         }
     }
@@ -244,14 +247,30 @@ static void retire_fences(VlknSvga *s, bool wait)
 {
     bool retired = false;
     uint32_t value = 0;
+    const bool bounded = wait && s->guest_backed;
+    const int64_t deadline = bounded ?
+        qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + VLKN_DX_FENCE_TIMEOUT_MS : 0;
     while (s->fence_count) {
         int fd = s->fences[s->fence_head].fd;
         struct pollfd request = { .fd = fd, .events = POLLIN };
         int ready;
         do {
-            ready = poll(&request, 1, wait ? -1 : 0);
+            const int timeout = !wait ? 0 : !bounded ? -1 :
+                MAX(0, deadline - qemu_clock_get_ms(QEMU_CLOCK_REALTIME));
+            ready = poll(&request, 1, timeout);
+            if (ready < 0 && errno == EINTR && bounded && wait &&
+                qemu_clock_get_ms(QEMU_CLOCK_REALTIME) >= deadline) {
+                ready = 0;
+            }
         } while (ready < 0 && errno == EINTR);
-        if (ready == 0) break;
+        if (ready == 0) {
+            if (wait && bounded) {
+                s->dx_fence_timeout = true;
+                error_report_once("SVGA3D DX fence timed out; suspending rendering until it completes");
+                raise_irq(s, VLKN_IRQ_COMMAND_ERROR);
+            }
+            break;
+        }
         wait = false;
         if (fd == s->watched_fd) {
             qemu_set_fd_handler(fd, NULL, NULL, NULL);
@@ -263,6 +282,7 @@ static void retire_fences(VlknSvga *s, bool wait)
         s->fence_count--;
         retired = true;
     }
+    if (!s->fence_count) s->dx_fence_timeout = false;
     if (retired) signal_fence(s, value);
     watch_oldest_fence(s);
 }
@@ -285,9 +305,10 @@ static void discard_fences(VlknSvga *s)
         s->fence_count--;
     }
     s->fence_head = 0;
+    s->dx_fence_timeout = false;
 }
 
-static void queue_fence(VlknSvga *s, uint32_t value)
+static bool queue_fence(VlknSvga *s, uint32_t value)
 {
     int fd = -1;
     /* Export fails only once the device is lost. Signal anyway: the guest
@@ -296,16 +317,26 @@ static void queue_fence(VlknSvga *s, uint32_t value)
         error_report_once("SVGA3D device lost; signalling fences without completion");
     if (fd < 0) {
         /* Everything submitted has finished, so every queued fence has too. */
-        while (s->fence_count) retire_fences(s, true);
+        while (s->fence_count && !s->dx_fence_timeout) retire_fences(s, true);
+        if (s->dx_fence_timeout) return false;
         signal_fence(s, value);
-        return;
+        return true;
     }
     if (s->fence_count == VLKN_SVGA_MAX_PENDING_FENCES) retire_fences(s, true);
+    if (s->dx_fence_timeout) {
+        /* The new fd covers all earlier submissions on the same queue. */
+        unsigned newest = (s->fence_head + s->fence_count - 1) % VLKN_SVGA_MAX_PENDING_FENCES;
+        close(s->fences[newest].fd);
+        s->fences[newest].fd = fd;
+        s->fences[newest].value = value;
+        return false;
+    }
     unsigned tail = (s->fence_head + s->fence_count) % VLKN_SVGA_MAX_PENDING_FENCES;
     s->fences[tail].fd = fd;
     s->fences[tail].value = value;
     s->fence_count++;
     watch_oldest_fence(s);
+    return true;
 }
 
 void vlkn_svga_set_async_fences(VlknSvga *s, bool enabled)
@@ -619,13 +650,13 @@ static size_t screen_command_min_size(uint32_t cmd)
     }
 }
 
-static void screen_command(VlknSvga *s, uint32_t cmd, const uint8_t *p, size_t size)
+static bool screen_command(VlknSvga *s, uint32_t cmd, const uint8_t *p, size_t size)
 {
     const uint32_t *w = (const uint32_t *)p;  /* p is a g_malloc'd copy */
 #define W(i) ldl_le_p(&w[i])
     if (size < screen_command_min_size(cmd)) {
         error_report_once("SVGA3D: truncated screen command %u", cmd);
-        return;
+        return false;
     }
     switch (cmd) {
     case SVGA_CMD_DEFINE_SCREEN: {
@@ -633,36 +664,37 @@ static void screen_command(VlknSvga *s, uint32_t cmd, const uint8_t *p, size_t s
         const uint32_t gmr = W(8), offset = W(9), pitch = W(10);
         if (id != 0) {
             error_report_once("SVGA3D: only the primary screen is supported (id %u)", id);
-            return;
+            return false;
         }
         if (flags & SVGA_SCREEN_DEACTIVATE || !width || !height) {
             s->screen_active = false;
-            return;
+            return true;
         }
         /* QEMU's console scans out packed 32-bit pixels from VRAM offset 0. */
         if (gmr != SVGA_GMR_FRAMEBUFFER || offset != 0 || width > 8192 || height > 8192 ||
             pitch != width * 4 || (uint64_t)pitch * height > memory_region_size(s->vram)) {
             error_report_once("SVGA3D: unsupported screen backing gmr=%u offset=%u pitch=%u %ux%u",
                               gmr, offset, pitch, width, height);
-            return;
+            return false;
         }
         s->screen_width = width;
         s->screen_height = height;
         s->screen_active = true;
         s->set_mode(s->mode_opaque, width, height);
         dpy_gfx_update(s->console, 0, 0, width, height);
-        return;
+        return true;
     }
     case SVGA_CMD_DESTROY_SCREEN:
-        if (W(1) == 0) s->screen_active = false;
-        return;
+        if (W(1) != 0) return false;
+        s->screen_active = false;
+        return true;
     case SVGA_CMD_DEFINE_GMRFB:
         s->gmrfb.ptr.gmrId = W(1);
         s->gmrfb.ptr.offset = W(2);
         s->gmrfb.bytesPerLine = W(3);
         s->gmrfb.format.value = W(4);
         s->gmrfb_defined = true;
-        return;
+        return true;
     case SVGA_CMD_BLIT_GMRFB_TO_SCREEN:
     case SVGA_CMD_BLIT_SCREEN_TO_GMRFB: {
         const bool to_screen = cmd == SVGA_CMD_BLIT_GMRFB_TO_SCREEN;
@@ -671,20 +703,24 @@ static void screen_command(VlknSvga *s, uint32_t cmd, const uint8_t *p, size_t s
         int64_t right = (int32_t)W(5), bottom = (int32_t)W(6);
         if (!s->screen_active || W(7) != 0 || !gmrfb_usable(s)) {
             error_report_once("SVGA3D: screen blit needs the primary screen and a 32-bpp VRAM GMRFB");
-            return;
+            return false;
         }
         /* Clip to the screen; clipping the screen side moves the GMRFB origin. */
         const int64_t x0 = MAX(left, 0), y0 = MAX(top, 0);
         const int64_t x1 = MIN(right, (int64_t)s->screen_width);
         const int64_t y1 = MIN(bottom, (int64_t)s->screen_height);
-        if (x1 <= x0 || y1 <= y0) return;
+        if (x1 <= x0 || y1 <= y0) return true;
         const int64_t gx = ox + (x0 - left), gy = oy + (y0 - top);
         const uint32_t screen_pitch = s->screen_width * 4;
         bool ok;
         if (to_screen) {
-            vlkn_svga_finish_presents(s);   /* a GPU present must not land on top */
-            ok = vram_blit(s, s->gmrfb.ptr.offset, s->gmrfb.bytesPerLine, gx, gy,
-                           0, screen_pitch, x0, y0, x1 - x0, y1 - y0);
+            /* A GPU present must not land on top of the blit. */
+            ok = svga3_vlkn_device_finish_presents(s->device) == SVGA3_VLKN_SUCCESS;
+            if (!ok) error_report_once("SVGA3D: waiting for a screen present failed");
+            if (ok || !s->guest_backed) {
+                ok = vram_blit(s, s->gmrfb.ptr.offset, s->gmrfb.bytesPerLine, gx, gy,
+                               0, screen_pitch, x0, y0, x1 - x0, y1 - y0);
+            }
             if (ok) dpy_gfx_update(s->console, x0, y0, x1 - x0, y1 - y0);
         } else {
             /* 3D presents write the screen on the GPU; finish them first. */
@@ -693,10 +729,10 @@ static void screen_command(VlknSvga *s, uint32_t cmd, const uint8_t *p, size_t s
                            s->gmrfb.bytesPerLine, gx, gy, x1 - x0, y1 - y0);
         }
         if (!ok) error_report_once("SVGA3D: rejected out-of-bounds screen blit");
-        return;
+        return ok;
     }
     default:
-        return;  /* annotations are hints and may be ignored */
+        return true;  /* annotations are hints and may be ignored */
     }
 #undef W
 }
@@ -715,8 +751,14 @@ static int execute_packet(VlknSvga *s, uint8_t *fifo, const uint8_t *packet,
     const bool command_buffer = error_offset != NULL;
     if (error_offset) *error_offset = 0;
     const uint32_t cmd = ldl_le_p(packet);
+    if (s->dx_fence_timeout) {
+        if (!command_buffer && cmd == SVGA_CMD_FENCE && packet_size >= 8)
+            s->fences[(s->fence_head + s->fence_count - 1) %
+                      VLKN_SVGA_MAX_PENDING_FENCES].value = ldl_le_p(packet + 4);
+        return command_buffer ? -1 : (int)packet_size;
+    }
     if (is_screen_command(cmd)) {
-        screen_command(s, cmd, packet, packet_size);
+        if (!screen_command(s, cmd, packet, packet_size) && command_buffer) return -1;
         return (int)packet_size;
     }
     /* The primary screen target becomes the console mode before the library
@@ -795,7 +837,7 @@ static int execute_packet(VlknSvga *s, uint8_t *fifo, const uint8_t *packet,
             return -1;
         }
         if (s->async_fences) {
-            queue_fence(s, ldl_le_p(packet + 4));
+            if (!queue_fence(s, ldl_le_p(packet + 4)) && command_buffer) return -1;
         } else if (fifo) {
             stl_le_p(fifo + SVGA_FIFO_FENCE * 4, ldl_le_p(packet + 4));
         }
@@ -869,7 +911,12 @@ static void submit_command_buffer(VlknSvga *s, uint32_t low)
     uint32_t context = low & VLKN_CB_CONTEXT_MASK;
     uint64_t address = ((uint64_t)s->command_high << 32) | (low & ~VLKN_CB_CONTEXT_MASK);
     uint8_t header[64];
-    if (!guest_read(s, address, header, sizeof(header))) return;
+    if (!guest_read(s, address, header, sizeof(header)) ||
+        !guest_transfer(s, address, NULL, 2 * sizeof(uint32_t), true)) {
+        error_report_once("SVGA3D command buffer header lacks readable and writable completion memory");
+        raise_irq(s, VLKN_IRQ_COMMAND_ERROR);
+        return;
+    }
 
     uint32_t flags = ldl_le_p(header + 16);
     uint32_t length = ldl_le_p(header + 20);
@@ -880,7 +927,9 @@ static void submit_command_buffer(VlknSvga *s, uint32_t low)
     uint32_t status = VLKN_CB_HEADER_ERROR;
 
     /* Only physical buffers in queue 0 and the device context are supported. */
-    if (!ldl_le_p(header) && !(flags & ~(VLKN_CB_FLAG_NO_IRQ | VLKN_CB_FLAG_DX_CONTEXT)) &&
+    if (s->dx_fence_timeout) {
+        status = VLKN_CB_SUBMISSION_ERROR;
+    } else if (!ldl_le_p(header) && !(flags & ~(VLKN_CB_FLAG_NO_IRQ | VLKN_CB_FLAG_DX_CONTEXT)) &&
         length && length <= 512 * KiB && !(length & 3) && !offset &&
         !(commands_address & 3) && !ldq_le_p(header + 40) &&
         !ldq_le_p(header + 48) && !ldq_le_p(header + 56) &&
@@ -921,10 +970,14 @@ static void submit_command_buffer(VlknSvga *s, uint32_t low)
                         }
                         offset += batch_size;
                     }
-                    if (offset == length) status = VLKN_CB_COMPLETED;
-                    if (svga3_vlkn_device_submit(s->device) != SVGA3_VLKN_SUCCESS)
+                    if (s->dx_fence_timeout) {
                         status = VLKN_CB_SUBMISSION_ERROR;
-                    vlkn_svga_deliver_presents(s);
+                    } else {
+                        if (offset == length) status = VLKN_CB_COMPLETED;
+                        if (svga3_vlkn_device_submit(s->device) != SVGA3_VLKN_SUCCESS)
+                            status = VLKN_CB_SUBMISSION_ERROR;
+                        vlkn_svga_deliver_presents(s);
+                    }
                 }
             }
         } else {
@@ -934,12 +987,16 @@ static void submit_command_buffer(VlknSvga *s, uint32_t low)
 
     uint32_t completion;
     stl_le_p(&completion, status == VLKN_CB_COMMAND_ERROR ? offset : 0);
-    if (!guest_write(s, address + 4, &completion, sizeof(completion))) return;
+    if (!guest_write(s, address + 4, &completion, sizeof(completion)))
+        status = VLKN_CB_SUBMISSION_ERROR;
 
     /* The guest may poll status from another vCPU before the interrupt. */
     smp_wmb();
     stl_le_p(&completion, status);
-    if (!guest_write(s, address, &completion, sizeof(completion))) return;
+    if (!guest_write(s, address, &completion, sizeof(completion)))
+        status = VLKN_CB_SUBMISSION_ERROR;
+    if (status == VLKN_CB_SUBMISSION_ERROR)
+        error_report_once("SVGA3D command buffer submission or completion failed");
     if (status != VLKN_CB_COMPLETED) raise_irq(s, VLKN_IRQ_COMMAND_ERROR);
     else if (!(flags & VLKN_CB_FLAG_NO_IRQ)) raise_irq(s, VLKN_IRQ_COMMAND_BUFFER);
 }
@@ -947,7 +1004,7 @@ static void submit_command_buffer(VlknSvga *s, uint32_t low)
 void vlkn_svga_submit(VlknSvga *s, uint8_t *fifo, uint32_t min)
 {
     if (!s) return;
-    if (svga3_vlkn_device_submit(s->device) != SVGA3_VLKN_SUCCESS)
+    if (!s->dx_fence_timeout && svga3_vlkn_device_submit(s->device) != SVGA3_VLKN_SUCCESS)
         error_report_once("SVGA3D queue submission failed");
     /* vmwgfx rings SVGA_REG_SYNC only after it wins a 0->1 swap of FIFO_BUSY,
      * and expects the device to clear it once the batch is consumed. Without
