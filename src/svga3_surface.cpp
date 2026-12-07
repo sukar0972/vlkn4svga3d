@@ -18,7 +18,7 @@ static VkComponentMapping sampleComponents(SVGA3dSurfaceFormat format) {
     VkComponentMapping identity = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
         VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
     switch (format) {
-        case SVGA3D_X8R8G8B8: case SVGA3D_X1R5G5B5:
+        case SVGA3D_X8R8G8B8: case SVGA3D_X1R5G5B5: case SVGA3D_B8G8R8X8_UNORM:
             identity.a = VK_COMPONENT_SWIZZLE_ONE; return identity;
         case SVGA3D_LUMINANCE8: case SVGA3D_LUMINANCE16:
             return {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_ONE};
@@ -54,6 +54,8 @@ size_t svga3_format_bytes_per_pixel(SVGA3dSurfaceFormat format) {
 
         case SVGA3D_X8R8G8B8:
         case SVGA3D_A8R8G8B8:
+        case SVGA3D_B8G8R8A8_UNORM:
+        case SVGA3D_B8G8R8X8_UNORM:
         case SVGA3D_Z_D32:
         case SVGA3D_Z_D24S8:
         case SVGA3D_Z_D24X8:
@@ -168,7 +170,7 @@ VlknSurface::VlknSurface(VlknBackend *backend,
     , m_bufferMemory(VK_NULL_HANDLE)
     , m_bufferSize(0)
 {
-    m_vkFormat = (VkFormat)svga3d_to_vk_format((uint32_t)format);
+    m_vkFormat = svga3_format_to_vk(format);
 
     m_isDepthStencil = svga3_format_is_depth_stencil(format);
     m_isCubeMap = (surfaceFlags & SVGA3D_SURFACE_CUBEMAP) != 0;

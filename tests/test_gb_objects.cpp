@@ -801,7 +801,7 @@ int main() {
     svga3_vlkn_device_wait_idle(d);
     CHECK((fb[9 * 32 + 9] & 0x00FFFFFF) == 0x123456);
     CHECK((fb[31 * 32 + 31] & 0x00FFFFFF) == (mip0[31 * 32 + 31] & 0x00FFFFFF));
-    const Svga3GbDefineSurface screenCopy{28, 0, SVGA3D_A8R8G8B8, 1, 0, 0, {32, 32, 1}};
+    const Svga3GbDefineSurface screenCopy{28, 0, SVGA3D_B8G8R8X8_UNORM, 1, 0, 0, {32, 32, 1}};
     CHECK(packet(d, 1097, screenCopy) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1126, Svga3GbBindScreenTarget{0, {28, 0, 0}}) == SVGA3_VLKN_SUCCESS);
     struct {
