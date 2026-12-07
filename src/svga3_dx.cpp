@@ -1004,13 +1004,19 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
             shader->second.code = {};
             shader->second.words.clear();
             shader->second.geometry = {};
+            shader->second.mobid = SVGA3D_INVALID_ID;
+            shader->second.offset = 0;
             return SVGA3_VLKN_SUCCESS;
         }
         std::vector<uint32_t> words(shader->second.bytes / sizeof(uint32_t));
         auto status = dev->guestMem->readGuest(GuestMemoryManager::mobPtr(bind[2], bind[3]),
                                                words.data(), shader->second.bytes);
         if (status != SVGA3_VLKN_SUCCESS) return status;
-        if (words == shader->second.words) return SVGA3_VLKN_SUCCESS;
+        if (words == shader->second.words) {
+            shader->second.mobid = bind[2];
+            shader->second.offset = bind[3];
+            return SVGA3_VLKN_SUCCESS;
+        }
         DxGeometryInfo geometry;
         size_t instructionOffset = 0;
         const bool supported = supportedGuestShader(words.data(), words.size(), shader->second.type,
@@ -1033,6 +1039,8 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
             shader->second.words = std::move(words);
             shader->second.geometry = geometry;
             shader->second.generation = ++context.shaderGeneration;
+            shader->second.mobid = bind[2];
+            shader->second.offset = bind[3];
         }
         return status;
     }
@@ -1331,7 +1339,7 @@ struct CotableElementLayout {
     std::array<uint32_t, 62> padding{};
 };
 static_assert(sizeof(CotableElementLayout) == 1024);
-constexpr uint32_t elementLayoutCotable = 3, samplerCotable = 7;
+constexpr uint32_t elementLayoutCotable = 3, samplerCotable = 7, shaderCotable = 10;
 constexpr uint32_t maxCotableIds = UINT16_MAX - 2;
 
 static Svga3VlknStatus elementLayoutCotableTransfer(::Svga3VlknDevice *dev, DxContext &context,
@@ -1371,11 +1379,58 @@ static Svga3VlknStatus elementLayoutCotableTransfer(::Svga3VlknDevice *dev, DxCo
     return SVGA3_VLKN_SUCCESS;
 }
 
+struct CotableShader {
+    uint32_t type = 0, bytes = 0, offset = 0, mobid = SVGA3D_INVALID_ID;
+    std::array<uint32_t, 4> padding{};
+};
+static_assert(sizeof(CotableShader) == 32);
+
+static Svga3VlknStatus shaderCotableTransfer(::Svga3VlknDevice *dev, DxContext &context,
+                                           uint32_t mob, uint32_t bytes, bool readback)
+{
+    if (bytes % sizeof(CotableShader) || bytes / sizeof(CotableShader) > UINT16_MAX + 1u)
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    std::vector<CotableShader> table(bytes / sizeof(CotableShader));
+    const auto ptr = GuestMemoryManager::mobPtr(mob, 0);
+    if (readback) {
+        for (const auto &[id, shader] : context.shaders) {
+            if (id >= table.size()) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+            table[id] = {shader.type, shader.bytes, shader.offset, shader.mobid, {}};
+        }
+        return dev->guestMem->writeGuest(ptr, table.data(), bytes);
+    }
+    const auto read = dev->guestMem->readGuest(ptr, table.data(), bytes);
+    if (read != SVGA3_VLKN_SUCCESS) return read;
+    DxContext restored;
+    restored.shaderGeneration = context.shaderGeneration;
+    for (uint32_t id = 0; id < table.size(); ++id) {
+        const auto &entry = table[id];
+        if (!entry.type && !entry.bytes) continue;
+        const uint32_t define[] = {id, entry.type, entry.bytes};
+        auto status = shaderCommand(dev, restored, SVGA_3D_CMD_DX_DEFINE_SHADER,
+            reinterpret_cast<const uint8_t *>(define), sizeof(define));
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+        if (entry.mobid != SVGA3D_INVALID_ID) {
+            const uint32_t bind[] = {SVGA3D_INVALID_ID, id, entry.mobid, entry.offset};
+            status = shaderCommand(dev, restored, SVGA_3D_CMD_DX_BIND_SHADER,
+                reinterpret_cast<const uint8_t *>(bind), sizeof(bind));
+            if (status != SVGA3_VLKN_SUCCESS) return status;
+        }
+    }
+    context.shaders.swap(restored.shaders);
+    context.shaderGeneration = restored.shaderGeneration;
+    for (auto &shader : context.activeShaders) {
+        if (!context.shaders.count(shader)) shader = SVGA3D_INVALID_ID;
+    }
+    return SVGA3_VLKN_SUCCESS;
+}
+
 static Svga3VlknStatus transferCotable(::Svga3VlknDevice *dev, DxContext &context, uint32_t type,
                                        uint32_t mob, uint32_t bytes, bool readback)
 {
     if (type == elementLayoutCotable) return elementLayoutCotableTransfer(dev, context, mob, bytes, readback);
     if (type == samplerCotable) return svga3_dx_sampler_cotable_transfer(dev, context, mob, bytes, readback);
+    if (type == shaderCotable) return shaderCotableTransfer(dev, context, mob, bytes, readback);
     return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
 }
 

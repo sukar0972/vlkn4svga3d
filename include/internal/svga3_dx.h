@@ -173,6 +173,7 @@ struct DxShader {
     std::vector<uint32_t> words;
     DxGeometryInfo geometry;
     uint64_t generation = 0;
+    uint32_t mobid = SVGA3D_INVALID_ID, offset = 0;
 };
 
 struct DxRasterizerState {

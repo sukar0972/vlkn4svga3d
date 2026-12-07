@@ -419,6 +419,12 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
             for (auto &table : context.cotableMobs) {
                 if (table == c.mobid) table = SVGA3D_MOBID_INVALID;
             }
+            for (auto &[id, shader] : context.shaders) {
+                if (shader.mobid == c.mobid) {
+                    shader.mobid = SVGA3D_MOBID_INVALID;
+                    shader.offset = 0;
+                }
+            }
             for (auto &[id, query] : context.queries) {
                 if (query.mobid == c.mobid) query.mobid = SVGA3D_MOBID_INVALID;
             }

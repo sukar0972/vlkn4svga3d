@@ -227,7 +227,11 @@ int main() {
     const Svga3GbDefineSurface vertices{19, 0, SVGA3D_BUFFER, 1, 0, 0, {sizeof(triangle) + sizeof(indices), 1, 1}};
     CHECK(packet(d, 1097, vertices) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1099, Svga3GbBindSurface{19, 19}) == SVGA3_VLKN_SUCCESS);
-    const uint32_t bindShaderTable[] = {1207, 16, 4, 18, 10, 0};
+    CHECK(packet(d, 1135, Svga3GbDefineMob64{43, SVGA3D_MOBFMT_PT64_0, ppnOf(124), 4096}) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1135, Svga3GbDefineMob64{44, SVGA3D_MOBFMT_RANGE, ppnOf(125), 8192}) ==
+          SVGA3_VLKN_SUCCESS);
+    const uint32_t bindShaderTable[] = {1207, 16, 4, 43, 10, 0};
     CHECK(svga3_vlkn_command_buffer_execute(d, SVGA3D_INVALID_ID, bindShaderTable,
           sizeof(bindShaderTable), &badOffset) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1135, Svga3GbDefineMob64{40, SVGA3D_MOBFMT_PT64_0, ppnOf(120), 4096}) ==
@@ -267,6 +271,18 @@ int main() {
     CHECK(d->dxContexts.at(4).inputLayout == 1 && d->dxContexts.at(4).cotableMobs[3] == 41);
     CHECK(packet(d, 1094, Svga3GbMobId{40}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{41}) == SVGA3_VLKN_SUCCESS);
+    const uint32_t readShaderTable[] = {1208, 8, 4, 10};
+    CHECK(svga3_vlkn_command_buffer_execute(d, SVGA3D_INVALID_ID, readShaderTable,
+                                          sizeof(readShaderTable), &badOffset) == SVGA3_VLKN_SUCCESS);
+    uint32_t shaderEntry[4]{};
+    memcpy(shaderEntry, page(ppnOf(124)) + 2 * 32, sizeof(shaderEntry));
+    CHECK(shaderEntry[0] == 2 && shaderEntry[1] == sizeof(psGreen) &&
+          shaderEntry[2] == 256 && shaderEntry[3] == 18);
+    memcpy(page(ppnOf(125)), page(ppnOf(124)), 4096);
+    const uint32_t restoreShaderTable[] = {1207, 16, 4, 44, 10, 4096};
+    CHECK(svga3_vlkn_command_buffer_execute(d, SVGA3D_INVALID_ID, restoreShaderTable,
+                                          sizeof(restoreShaderTable), &badOffset) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(4).activeShaders[1] == 2);
     const uint32_t growShaderTable[] = {1237, 16, 4, 1, 10, 4096};
     CHECK(svga3_vlkn_command_buffer_execute(d, SVGA3D_INVALID_ID, growShaderTable,
           sizeof(growShaderTable), &badOffset) == SVGA3_VLKN_SUCCESS);
@@ -274,6 +290,8 @@ int main() {
     CHECK(svga3_vlkn_command_buffer_execute(d, SVGA3D_INVALID_ID, shrinkShaderTable,
           sizeof(shrinkShaderTable), &badOffset) == SVGA3_VLKN_ERROR_INVALID_PARAM);
     CHECK(d->dxContexts.at(4).cotableMobs[10] == 1);
+    CHECK(packet(d, 1094, Svga3GbMobId{43}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1094, Svga3GbMobId{44}) == SVGA3_VLKN_SUCCESS);
     const uint32_t truncatedDraw[] = {1152, 8, 3, 1};
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, truncatedDraw, sizeof(truncatedDraw), &badOffset) ==
           SVGA3_VLKN_ERROR_INVALID_PARAM);
