@@ -449,6 +449,26 @@ int main() {
     CHECK(samplerHandle != VK_NULL_HANDLE);
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, draw, sizeof(draw), &badOffset) == SVGA3_VLKN_SUCCESS);
     CHECK(d->dxContexts.at(4).samplers.at(2).handle == samplerHandle);
+    std::vector<uint32_t> extraSamplers;
+    for (uint32_t id = 100; id < 400; ++id) {
+        const uint32_t define[] = {1199, 44, id, 0, 0x00030303, 0, 0, 0, 0, 0, 0, 0, 0};
+        extraSamplers.insert(extraSamplers.end(), std::begin(define), std::end(define));
+    }
+    for (uint32_t id = 100; id < 167; ++id) {
+        const uint32_t drawSampler[] = {1151, 12, 0, 2, id, 1152, 8, 3, 0};
+        extraSamplers.insert(extraSamplers.end(), std::begin(drawSampler), std::end(drawSampler));
+    }
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, extraSamplers.data(), extraSamplers.size() * sizeof(uint32_t),
+          &badOffset) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(4).samplers.size() == 301);
+    CHECK(d->dxContexts.at(4).residentSamplers.size() == 64);
+    extraSamplers.clear();
+    for (uint32_t id = 100; id < 400; ++id) {
+        const uint32_t destroy[] = {1200, 4, id};
+        extraSamplers.insert(extraSamplers.end(), std::begin(destroy), std::end(destroy));
+    }
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, extraSamplers.data(), extraSamplers.size() * sizeof(uint32_t),
+          &badOffset) == SVGA3_VLKN_SUCCESS);
     const uint32_t destroySamplerAndView[] = {1200, 4, 2, 1186, 4, 3};
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, destroySamplerAndView, sizeof(destroySamplerAndView),
           &badOffset) == SVGA3_VLKN_SUCCESS);

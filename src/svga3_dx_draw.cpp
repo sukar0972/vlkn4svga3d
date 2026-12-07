@@ -437,7 +437,41 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, DxContext &context, co
     return SVGA3_VLKN_SUCCESS;
 }
 
-Svga3VlknStatus createDescriptors(DrawObjects &objects, DescriptorState &descriptors)
+Svga3VlknStatus makeSamplerResident(VlknBackend &backend, DxContext &context, DxSampler &sampler,
+                                     const std::vector<DxSampler *> &requested)
+{
+    if (sampler.handle) return SVGA3_VLKN_SUCCESS;
+    // At most 16 samplers per graphics stage are needed by one DX draw.
+    constexpr size_t maxResident = 64;
+    auto &resident = context.residentSamplers;
+    if (resident.size() == maxResident) {
+        auto oldest = resident.end();
+        for (auto it = resident.begin(); it != resident.end(); ++it) {
+            if (std::find(requested.begin(), requested.end(), *it) != requested.end()) continue;
+            if (oldest == resident.end() || (*it)->serial < (*oldest)->serial) oldest = it;
+        }
+        if (oldest == resident.end()) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+        backend.retireDxSampler(std::exchange((*oldest)->handle, VK_NULL_HANDLE), (*oldest)->serial);
+        resident.erase(oldest);
+    }
+
+    if (resident.capacity() < maxResident) resident.reserve(maxResident);
+    auto info = sampler.info;
+    VkSamplerCustomBorderColorCreateInfoEXT border{};
+    if (info.borderColor == VK_BORDER_COLOR_FLOAT_CUSTOM_EXT) {
+        border.sType = VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT;
+        std::copy(sampler.border.begin(), sampler.border.end(), border.customBorderColor.float32);
+        border.format = VK_FORMAT_UNDEFINED;
+        info.pNext = &border;
+    }
+    const auto &vk = backend.dispatch();
+    if (vk.vkCreateSampler(backend.device(), &info, nullptr, &sampler.handle) != VK_SUCCESS)
+        return SVGA3_VLKN_ERROR_PIPELINE_CREATION;
+    resident.push_back(&sampler);
+    return SVGA3_VLKN_SUCCESS;
+}
+
+Svga3VlknStatus createDescriptors(DrawObjects &objects, DxContext &context, DescriptorState &descriptors)
 {
     if (descriptors.layout.empty()) return SVGA3_VLKN_SUCCESS;
     const auto &vk = objects.backend.dispatch();
@@ -464,18 +498,8 @@ Svga3VlknStatus createDescriptors(DrawObjects &objects, DescriptorState &descrip
         write.descriptorCount = 1;
         write.descriptorType = descriptors.layout[i].descriptorType;
         if (auto *sampler = descriptors.samplers[i]) {
-            if (!sampler->handle) {
-                auto info = sampler->info;
-                VkSamplerCustomBorderColorCreateInfoEXT border{};
-                if (info.borderColor == VK_BORDER_COLOR_FLOAT_CUSTOM_EXT) {
-                    border.sType = VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT;
-                    std::copy(sampler->border.begin(), sampler->border.end(), border.customBorderColor.float32);
-                    border.format = VK_FORMAT_UNDEFINED;
-                    info.pNext = &border;
-                }
-                if (vk.vkCreateSampler(device, &info, nullptr, &sampler->handle) != VK_SUCCESS)
-                    return SVGA3_VLKN_ERROR_PIPELINE_CREATION;
-            }
+            const auto status = makeSamplerResident(objects.backend, context, *sampler, descriptors.samplers);
+            if (status != SVGA3_VLKN_SUCCESS) return status;
             descriptors.images[i].sampler = sampler->handle;
         }
         write.pBufferInfo = &descriptors.buffers[i];
@@ -917,7 +941,7 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     status = prepareCapture(dev, context, draw, input, index, descriptors, captureShader, capture);
     if (status != SVGA3_VLKN_SUCCESS) return status;
     DrawObjects objects{backend};
-    status = createDescriptors(objects, descriptors);
+    status = createDescriptors(objects, context, descriptors);
     if (status != SVGA3_VLKN_SUCCESS) return status;
     // Stream-output variants depend on the bound declarations and use the
     // uncached path. The ordinary pipeline key excludes Vulkan dynamic state.

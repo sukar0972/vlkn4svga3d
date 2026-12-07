@@ -1,6 +1,7 @@
 #include "svga3_device.h"
 #include "svga3_dx.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -136,7 +137,10 @@ Svga3VlknStatus defineSampler(const VlknBackend &backend, DxContext &context, co
             return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
         }
     }
-    return defineState(context.samplers, wire.id, DxSampler{sampler, wire.border});
+    constexpr uint32_t maxCotableIds = UINT16_MAX - 2;
+    if (wire.id >= maxCotableIds) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    return context.samplers.emplace(wire.id, DxSampler{sampler, wire.border}).second ?
+        SVGA3_VLKN_SUCCESS : SVGA3_VLKN_ERROR_ALREADY_EXISTS;
 }
 
 Svga3VlknStatus defineBlend(DxContext &context, const uint8_t *payload, size_t size)
@@ -177,9 +181,10 @@ Svga3VlknStatus defineBlend(DxContext &context, const uint8_t *payload, size_t s
 void svga3_dx_release_samplers(::Svga3VlknDevice *dev, DxContext &context)
 {
     if (dev->backend) {
-        for (const auto &entry : context.samplers)
-            dev->backend->retireDxSampler(entry.second.handle, entry.second.serial);
+        for (const auto *sampler : context.residentSamplers)
+            dev->backend->retireDxSampler(sampler->handle, sampler->serial);
     }
+    context.residentSamplers.clear();
     context.samplers.clear();
 }
 
@@ -197,6 +202,8 @@ Svga3VlknStatus svga3_dx_render_state(::Svga3VlknDevice *dev, DxContext &context
         const auto sampler = context.samplers.find(id);
         if (sampler == context.samplers.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
         if (dev->backend) dev->backend->retireDxSampler(sampler->second.handle, sampler->second.serial);
+        auto &resident = context.residentSamplers;
+        resident.erase(std::remove(resident.begin(), resident.end(), &sampler->second), resident.end());
         context.samplers.erase(sampler);
         for (auto &stage : context.activeSamplers) {
             for (auto &active : stage) {

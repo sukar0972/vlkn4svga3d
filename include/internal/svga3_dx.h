@@ -251,6 +251,7 @@ struct DxContext {
     std::array<std::array<uint32_t, 128>, 6> shaderResources;
     std::array<std::array<DxConstantBuffer, 16>, 6> constantBuffers{};
     std::unordered_map<uint32_t, DxSampler> samplers;
+    std::vector<DxSampler *> residentSamplers;
     std::array<std::array<uint32_t, 16>, 6> activeSamplers;
 
     DxContext()
