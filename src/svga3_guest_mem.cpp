@@ -5,6 +5,7 @@
  */
 
 #include "svga3_guest_mem.h"
+#include <algorithm>
 #include <iostream>
 #include <new>
 
@@ -28,8 +29,25 @@ static bool rangeWithin(uint64_t gpa, size_t size, uint64_t base, uint64_t exten
     return static_cast<uint64_t>(size) <= extent - off;
 }
 
+static size_t contiguousMobBytes(const GuestMemoryRegion &region, size_t index,
+                                 size_t pageOffset, size_t bytesLeft)
+{
+    const size_t firstPageBytes = SVGA3_PAGE_SIZE - pageOffset;
+    size_t bytes = std::min(bytesLeft, firstPageBytes);
+    // Some host adapters translate only part of a physically contiguous run.
+    const size_t limit = std::min(bytesLeft, size_t(256 * 1024));
+    while (bytes < limit && index + 1 < region.ppns.size() &&
+           region.ppns[index] < (UINT64_MAX >> SVGA3_PAGE_SHIFT) &&
+           region.ppns[index + 1] == region.ppns[index] + 1) {
+        ++index;
+        bytes += std::min(limit - bytes, size_t(SVGA3_PAGE_SIZE));
+    }
+    return bytes;
+}
+
 GuestMemoryManager::GuestMemoryManager() {
     m_fb = FramebufferInfo{};
+    m_vram = FramebufferInfo{};
 }
 
 GuestMemoryManager::~GuestMemoryManager() {
@@ -88,6 +106,7 @@ void GuestMemoryManager::clear() {
     m_totalMobPages = 0;
     m_mobBytes.clear();
     m_fb = FramebufferInfo{};
+    m_vram = FramebufferInfo{};
 }
 
 /* MOBs are bounded by their declared byte size, not their last page. */
@@ -202,12 +221,21 @@ bool GuestMemoryManager::mobReadable(uint32_t mobid, uint64_t bytes) {
     auto it = m_gmrs.find(SVGA3_MOB_GMR_TAG | mobid);
     if (mobid > SVGA3_MAX_MOB_ID || it == m_gmrs.end() || bytes > regionBytesLocked(it->first, it->second))
         return false;
-    const uint64_t pages = (bytes + SVGA3_PAGE_SIZE - 1) >> SVGA3_PAGE_SHIFT;
-    for (uint64_t i = 0; i < pages && i < it->second.ppns.size(); ++i) {
+    const auto &region = it->second;
+    const size_t pages = (bytes + SVGA3_PAGE_SIZE - 1) >> SVGA3_PAGE_SHIFT;
+    for (size_t i = 0; i < pages && i < region.ppns.size();) {
+        const uint64_t base = region.ppns[i] << SVGA3_PAGE_SHIFT;
+        if (m_hasAdapter && m_adapter.guestRamMap) {
+            const size_t chunk = contiguousMobBytes(region, i, 0, (pages - i) * SVGA3_PAGE_SIZE);
+            if (m_adapter.guestRamMap(m_adapter.opaque, base, chunk, false)) {
+                i += chunk >> SVGA3_PAGE_SHIFT;
+                continue;
+            }
+        }
         uint8_t probe;
-        const uint64_t base = it->second.ppns[size_t(i)] << SVGA3_PAGE_SHIFT;
         if (!readPhysicalLocked(base, &probe, 1) || !readPhysicalLocked(base + SVGA3_PAGE_SIZE - 1, &probe, 1))
             return false;
+        ++i;
     }
     return true;
 }
@@ -282,6 +310,16 @@ Svga3VlknStatus GuestMemoryManager::setFramebuffer(void *hva,
     m_fb.pitch = pitch;
     m_fb.bpp = bytesPerPixel;
     m_fb.scanoutOffset = scanoutOffset;
+    return SVGA3_VLKN_SUCCESS;
+}
+
+Svga3VlknStatus GuestMemoryManager::setVram(void *hva, uint64_t gpa, size_t size) {
+    if (hva && !size) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_vram = FramebufferInfo{};
+    m_vram.hva = static_cast<uint8_t *>(hva);
+    m_vram.gpa = gpa;
+    m_vram.size = hva ? size : 0;
     return SVGA3_VLKN_SUCCESS;
 }
 
@@ -623,10 +661,11 @@ Svga3VlknStatus GuestMemoryManager::readGuest(const SVGAGuestPtr &ptr, void *dst
     }
 
     if (ptr.gmrId == SVGA_GMR_FRAMEBUFFER) {
-        if (!m_fb.hva || ptr.offset >= m_fb.size || size > (m_fb.size - ptr.offset)) {
+        const FramebufferInfo &vram = getVram();
+        if (!vram.hva || ptr.offset >= vram.size || size > (vram.size - ptr.offset)) {
             return SVGA3_VLKN_ERROR_INVALID_PARAM;
         }
-        memcpy(dstHost, m_fb.hva + ptr.offset, size);
+        memcpy(dstHost, vram.hva + ptr.offset, size);
         return SVGA3_VLKN_SUCCESS;
     }
 
@@ -678,7 +717,13 @@ Svga3VlknStatus GuestMemoryManager::readGuest(const SVGAGuestPtr &ptr, void *dst
         size_t chunk = std::min(bytesLeft, static_cast<size_t>(SVGA3_PAGE_SIZE - pageOffset));
         uint64_t gpa = (ppn << SVGA3_PAGE_SHIFT) + pageOffset;
 
-        if (!readPhysicalLocked(gpa, curDst, chunk)) {
+        bool transferred = false;
+        if (ptr.gmrId & SVGA3_MOB_GMR_TAG) {
+            const size_t span = contiguousMobBytes(region, pageIndex, pageOffset, bytesLeft);
+            transferred = span > chunk && readPhysicalLocked(gpa, curDst, span);
+            if (transferred) chunk = span;
+        }
+        if (!transferred && !readPhysicalLocked(gpa, curDst, chunk)) {
             static uint32_t read_phys_err_cnt = 0;
             if (++read_phys_err_cnt <= 10) {
                 log_msg("[libqemu_svga3d] readGuest error: readPhysicalLocked failed for GPA 0x%lx\n",
@@ -706,10 +751,11 @@ Svga3VlknStatus GuestMemoryManager::writeGuest(const SVGAGuestPtr &ptr, const vo
     }
 
     if (ptr.gmrId == SVGA_GMR_FRAMEBUFFER) {
-        if (!m_fb.hva || ptr.offset >= m_fb.size || size > (m_fb.size - ptr.offset)) {
+        const FramebufferInfo &vram = getVram();
+        if (!vram.hva || ptr.offset >= vram.size || size > (vram.size - ptr.offset)) {
             return SVGA3_VLKN_ERROR_INVALID_PARAM;
         }
-        memcpy(m_fb.hva + ptr.offset, srcHost, size);
+        memcpy(vram.hva + ptr.offset, srcHost, size);
         return SVGA3_VLKN_SUCCESS;
     }
 
@@ -743,7 +789,13 @@ Svga3VlknStatus GuestMemoryManager::writeGuest(const SVGAGuestPtr &ptr, const vo
         size_t chunk = std::min(bytesLeft, static_cast<size_t>(SVGA3_PAGE_SIZE - pageOffset));
         uint64_t gpa = (ppn << SVGA3_PAGE_SHIFT) + pageOffset;
 
-        if (!writePhysicalLocked(gpa, curSrc, chunk)) {
+        bool transferred = false;
+        if (ptr.gmrId & SVGA3_MOB_GMR_TAG) {
+            const size_t span = contiguousMobBytes(region, pageIndex, pageOffset, bytesLeft);
+            transferred = span > chunk && writePhysicalLocked(gpa, curSrc, span);
+            if (transferred) chunk = span;
+        }
+        if (!transferred && !writePhysicalLocked(gpa, curSrc, chunk)) {
             return SVGA3_VLKN_ERROR_INVALID_PARAM;
         }
 
@@ -777,8 +829,9 @@ bool GuestMemoryManager::readPhysicalLocked(uint64_t gpa, void *dstHost, size_t 
     }
 
     /* 2. Framebuffer range */
-    if (m_fb.hva && rangeWithin(gpa, size, m_fb.gpa, m_fb.size)) {
-        memcpy(dstHost, m_fb.hva + (gpa - m_fb.gpa), size);
+    const FramebufferInfo &vram = getVram();
+    if (vram.hva && rangeWithin(gpa, size, vram.gpa, vram.size)) {
+        memcpy(dstHost, vram.hva + (gpa - vram.gpa), size);
         return true;
     }
 
@@ -811,8 +864,9 @@ bool GuestMemoryManager::writePhysicalLocked(uint64_t gpa, const void *srcHost, 
     }
 
     /* 2. Framebuffer range */
-    if (m_fb.hva && rangeWithin(gpa, size, m_fb.gpa, m_fb.size)) {
-        memcpy(m_fb.hva + (gpa - m_fb.gpa), srcHost, size);
+    const FramebufferInfo &vram = getVram();
+    if (vram.hva && rangeWithin(gpa, size, vram.gpa, vram.size)) {
+        memcpy(vram.hva + (gpa - vram.gpa), srcHost, size);
         return true;
     }
 

@@ -92,6 +92,11 @@ public:
                                   uint32_t scanoutOffset = 0);
     Svga3VlknStatus setScanoutOffset(uint32_t offset);
     const FramebufferInfo& getFramebuffer() const { return m_fb; }
+    /* Guest VRAM, when it is not also the scanout (guest-backed screens show
+     * a host-owned buffer). SVGA_GMR_FRAMEBUFFER pointers and guest physical
+     * addresses inside VRAM use it; without it they use the framebuffer. */
+    Svga3VlknStatus setVram(void *hva, uint64_t gpa, size_t size);
+    const FramebufferInfo& getVram() const { return m_vram.hva ? m_vram : m_fb; }
 
     /* GMR Management */
     Svga3VlknStatus defineGMR2(uint32_t gmrId, uint32_t numPages);
@@ -140,6 +145,7 @@ private:
     uint64_t m_totalMobPages = 0;
     std::unordered_map<uint32_t, uint32_t> m_mobBytes;
     FramebufferInfo m_fb;
+    FramebufferInfo m_vram;   /* only hva, gpa and size are used */
 
     Svga3HostAdapter m_adapter{};
     bool m_hasAdapter = false;

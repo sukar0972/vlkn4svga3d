@@ -102,6 +102,7 @@ typedef struct VlknDispatchTable {
     PFN_vkCmdBindIndexBuffer                 vkCmdBindIndexBuffer;
     PFN_vkCmdDraw                            vkCmdDraw;
     PFN_vkCmdDrawIndexed                     vkCmdDrawIndexed;
+    PFN_vkCmdClearDepthStencilImage          vkCmdClearDepthStencilImage;
     PFN_vkCmdClearColorImage                 vkCmdClearColorImage;
     PFN_vkCmdClearAttachments                vkCmdClearAttachments;
     PFN_vkCmdPipelineBarrier                 vkCmdPipelineBarrier;
@@ -115,6 +116,7 @@ typedef struct VlknDispatchTable {
     PFN_vkDestroyQueryPool                   vkDestroyQueryPool;
     PFN_vkCmdBeginQuery                      vkCmdBeginQuery;
     PFN_vkCmdEndQuery                        vkCmdEndQuery;
+    PFN_vkCmdWriteTimestamp                 vkCmdWriteTimestamp;
     PFN_vkCmdResetQueryPool                  vkCmdResetQueryPool;
     PFN_vkGetQueryPoolResults                vkGetQueryPoolResults;
 

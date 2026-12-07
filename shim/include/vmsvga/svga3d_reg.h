@@ -159,18 +159,76 @@ typedef enum SVGA3dSurfaceFormat {
    /* Video format with alpha */
    SVGA3D_AYUV                         = 45,
 
+   SVGA3D_R32G32B32_FLOAT               = 50,
+   SVGA3D_R16G16B16A16_SNORM            = 55,
+   SVGA3D_R32G8X24_TYPELESS            = 60,
+   SVGA3D_D32_FLOAT_S8X24_UINT         = 61,
+   SVGA3D_R32_FLOAT_X8X24              = 62,
+   SVGA3D_X32_G8X24_UINT              = 63,
+   SVGA3D_R10G10B10A2_UINT             = 65,
+   SVGA3D_R11G11B10_FLOAT              = 66,
+   SVGA3D_R8G8B8A8_TYPELESS            = 67,
    SVGA3D_R8G8B8A8_UNORM               = 68, /// @todo use headers from newer Mesa
+   SVGA3D_R8G8B8A8_UNORM_SRGB          = 69,
+   SVGA3D_R32_TYPELESS                 = 75,
+   SVGA3D_D32_FLOAT                    = 76,
+   SVGA3D_R24G8_TYPELESS                = 79,
+   SVGA3D_D24_UNORM_S8_UINT             = 80,
+   SVGA3D_R24_UNORM_X8                 = 81,
+   SVGA3D_X24_G8_UINT                 = 82,
+   SVGA3D_R8G8_UNORM                   = 84,
+   SVGA3D_R16_TYPELESS                 = 87,
+   SVGA3D_R16_UNORM                     = 88,
+   SVGA3D_R16_SNORM                     = 90,
+   SVGA3D_R8_UNORM                     = 93,
 
-   SVGA3D_BC4_UNORM                    = 108,
-   SVGA3D_BC5_UNORM                    = 111,
+   SVGA3D_R8_SNORM                      = 95,
+   SVGA3D_R9G9B9E5_SHAREDEXP            = 98,
+   SVGA3D_BC1_TYPELESS                = 101,
+   SVGA3D_BC1_UNORM_SRGB               = 102,
+   SVGA3D_BC2_TYPELESS                = 103,
+   SVGA3D_BC2_UNORM_SRGB               = 104,
+   SVGA3D_BC3_TYPELESS                = 105,
+   SVGA3D_BC3_UNORM_SRGB               = 106,
+   SVGA3D_BC4_TYPELESS                = 107,
+   SVGA3D_BC4_UNORM                   = 108, /* legacy ATI1 */
+   SVGA3D_BC4_SNORM                   = 109,
+   SVGA3D_BC5_TYPELESS                = 110,
+   SVGA3D_BC5_UNORM                   = 111, /* legacy ATI2 */
+   SVGA3D_BC5_SNORM                   = 112,
+   SVGA3D_B8G8R8A8_TYPELESS            = 114,
+   SVGA3D_B8G8R8A8_UNORM_SRGB          = 115,
+   SVGA3D_B8G8R8X8_TYPELESS            = 116,
+   SVGA3D_B8G8R8X8_UNORM_SRGB          = 117,
 
    /* Advanced D3D9 depth formats. */
    SVGA3D_Z_DF16                       = 118,
    SVGA3D_Z_DF24                       = 119,
    SVGA3D_Z_D24S8_INT                  = 120,
 
+   SVGA3D_R32G32B32A32_FLOAT           = 122,
+   SVGA3D_R16G16B16A16_FLOAT           = 123,
+   SVGA3D_R16G16B16A16_UNORM            = 124,
+   SVGA3D_R32G32_FLOAT                  = 125,
+   SVGA3D_R10G10B10A2_UNORM             = 126,
    SVGA3D_R8G8B8A8_SNORM               = 127, /// @todo use headers from newer Mesa
+   SVGA3D_R16G16_FLOAT                  = 128,
    SVGA3D_R16G16_UNORM                 = 129, /// @todo use headers from newer Mesa
+   SVGA3D_R16G16_SNORM                  = 130,
+   SVGA3D_R32_FLOAT                    = 131,
+   SVGA3D_R8G8_SNORM                    = 132,
+   SVGA3D_R16_FLOAT                     = 133,
+   SVGA3D_D16_UNORM                     = 134,
+   SVGA3D_A8_UNORM                     = 135,
+   SVGA3D_BC1_UNORM                   = 136,
+   SVGA3D_BC2_UNORM                   = 137,
+   SVGA3D_BC3_UNORM                   = 138,
+   SVGA3D_B5G6R5_UNORM                = 139,
+   SVGA3D_B5G5R5A1_UNORM              = 140,
+   SVGA3D_B8G8R8A8_UNORM               = 141,
+   SVGA3D_B8G8R8X8_UNORM               = 142,
+   SVGA3D_DX_BC4_UNORM                = 143,
+   SVGA3D_DX_BC5_UNORM                = 144,
 
    SVGA3D_FORMAT_MAX
 } SVGA3dSurfaceFormat;
@@ -922,6 +980,10 @@ typedef enum {
    SVGA3D_PRIMITIVE_LINESTRIP                   = 4,
    SVGA3D_PRIMITIVE_TRIANGLESTRIP               = 5,
    SVGA3D_PRIMITIVE_TRIANGLEFAN                 = 6,
+   SVGA3D_PRIMITIVE_LINELIST_ADJ                = 7,
+   SVGA3D_PRIMITIVE_LINESTRIP_ADJ               = 8,
+   SVGA3D_PRIMITIVE_TRIANGLELIST_ADJ            = 9,
+   SVGA3D_PRIMITIVE_TRIANGLESTRIP_ADJ           = 10,
    SVGA3D_PRIMITIVE_MAX
 } SVGA3dPrimitiveType;
 
@@ -1159,7 +1221,10 @@ typedef enum {
    SVGA3D_SURFACE_HINT_DEPTHSTENCIL    = (1 << 7),
    SVGA3D_SURFACE_HINT_WRITEONLY       = (1 << 8),
    SVGA3D_SURFACE_MASKABLE_ANTIALIAS   = (1 << 9),
-   SVGA3D_SURFACE_AUTOGENMIPMAPS       = (1 << 10)
+   SVGA3D_SURFACE_AUTOGENMIPMAPS       = (1 << 10),
+   SVGA3D_SURFACE_VOLUME               = (1 << 15),
+   SVGA3D_SURFACE_SCREENTARGET         = (1 << 16),
+   SVGA3D_SURFACE_1D                   = (1 << 18)
 } SVGA3dSurfaceFlags;
 
 typedef

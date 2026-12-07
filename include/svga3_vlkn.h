@@ -109,6 +109,8 @@ Svga3VlknStatus  svga3_vlkn_device_wait_idle(Svga3VlknDevice *dev);
  * eligible image transfers stay queued; the host must not report a fence as
  * passed until svga3_vlkn_device_export_completion_fd says the work behind it
  * has finished. Disabled by default: every fence drains the GPU. */
+/* Bound synchronous Vulkan fence waits. A timeout disables rendering on this device. */
+void svga3_vlkn_device_enable_bounded_waits(Svga3VlknDevice *dev);
 Svga3VlknStatus svga3_vlkn_device_set_async_fences(Svga3VlknDevice *dev, bool enabled);
 /* Submits recorded work and stores in *fd a sync_file that becomes readable
  * once everything submitted so far has completed, or -1 when it already has.
@@ -213,6 +215,13 @@ Svga3VlknStatus  svga3_vlkn_fifo_execute(Svga3VlknDevice *dev,
                                          const void *commandBuffer,
                                          size_t bufferSizeBytes,
                                          size_t *bytesConsumed);
+
+/* Execute a guest-backed command buffer. Pass SVGA3D_INVALID_ID for a
+ * context-free buffer. The offset identifies the first rejected packet on
+ * error, or the end of the command buffer on success. Submit queued GPU
+ * work before returning command-buffer completion to the guest. */
+Svga3VlknStatus svga3_vlkn_command_buffer_execute(Svga3VlknDevice *dev, uint32_t dxContext,
+                                                  const void *commands, size_t bytes, size_t *errorOffset);
 
 /*
  * Context State Inspection & Direct Manipulation (used by testing and diagnostic tools)
@@ -419,6 +428,20 @@ Svga3VlknStatus svga3_vlkn_device_set_framebuffer(
  * CPU. Presents then complete asynchronously; display updates may briefly
  * show the previous contents. Falls back to readback when unavailable. */
 Svga3VlknStatus svga3_vlkn_device_set_framebuffer_import(Svga3VlknDevice *dev, bool enabled);
+
+/* Register guest VRAM separately from the scanout framebuffer, for devices
+ * whose display is not VRAM (screen targets). SVGA_GMR_FRAMEBUFFER pointers
+ * and guest physical addresses inside VRAM then use it. NULL unregisters:
+ * VRAM is the framebuffer again. */
+Svga3VlknStatus svga3_vlkn_device_set_vram(Svga3VlknDevice *dev, void *hva, uint64_t gpa, size_t size);
+
+/* With framebuffer import, presents complete asynchronously: the display
+ * update callback fires for a region only once its GPU copy has finished.
+ * deliver_presents reports finished presents without blocking (call it
+ * periodically, e.g. on display refresh); finish_presents waits for all in
+ * flight first (call it before writing the framebuffer from the CPU). */
+Svga3VlknStatus svga3_vlkn_device_finish_presents(Svga3VlknDevice *dev);
+Svga3VlknStatus svga3_vlkn_device_deliver_presents(Svga3VlknDevice *dev);
 
 /* Accept guest-backed object commands (MOBs, GB surfaces/contexts/shaders,
  * screen targets). Only enable when the device advertises SVGA_CAP_GBOBJECTS;

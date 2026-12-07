@@ -10,10 +10,10 @@
 #include "svga3_surface.h"
 #include "svga3_context.h"
 #include "svga3_guest_mem.h"
+#include "svga3_dx.h"
 #include <memory>
 #include <mutex>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace svga3_vlkn {
@@ -44,7 +44,7 @@ struct Svga3VlknDevice {
     std::unique_ptr<svga3_vlkn::VlknContextManager> contextMgr;
     std::unique_ptr<svga3_vlkn::GuestMemoryManager> guestMem;
 
-    std::unordered_set<uint32_t> dxContexts;
+    std::unordered_map<uint32_t, svga3_vlkn::DxContext> dxContexts;
     size_t dxContextLimit = 256;
     bool asyncFences = false;  // FENCE submits; the host reports completion
     bool guestBacked = false;  // GB commands are rejected unless advertised
@@ -74,7 +74,7 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                                   uint32_t cmd,
                                   const uint8_t *payload,
                                   size_t payloadSize,
-                                  size_t *bytesRead);
+                                  size_t *bytesRead, uint32_t dxContext = SVGA3D_INVALID_ID, bool commandBuffer = false);
 
 /* Present rendered client window surfaces to framebuffer */
 Svga3VlknStatus svga3_vlkn_present_client_surfaces(Svga3VlknDevice *dev, const char *reason);

@@ -36,13 +36,14 @@ struct PerformanceCounters {
     uint64_t queueSubmissions = 0;
     uint64_t queueWaitNanoseconds = 0;
     uint64_t identicalShaderDefinitions = 0;
+    uint64_t dxFramebufferCreations = 0;
 };
 
 struct GraphicsDrawState {
     VkViewport viewport{};
     VkRect2D scissor{};
-    uint32_t blendColor = 0;
-    float constantBias = 0, slopeBias = 0;
+    std::array<float, 4> blendConstants{};
+    float constantBias = 0, slopeBias = 0, biasClamp = 0;
     std::array<std::array<uint32_t, 2>, 3> stencil{};
 };
 
@@ -55,13 +56,22 @@ public:
     void shutdown();
     const char *initializationError() const { return m_initializationError; }
     Svga3VlknStatus waitIdle();
+    void enableBoundedWaits() { m_boundedWaits = true; }
+    bool usesBoundedWaits() const { return m_boundedWaits; }
     /* Submits recorded work, then stores in *fd a sync_file that signals once
      * everything submitted so far has completed, or -1 when that is already
      * true. The caller owns fd. Without SYNC_FD fence export this drains and
      * returns -1, preserving synchronous semantics. */
-    Svga3VlknStatus exportCompletionFd(int *fd);
+    Svga3VlknStatus exportCompletionFd(int *fd, bool combineSubmission);
     bool isDeviceLost() const { return m_deviceLost; }
     uint64_t completedSubmissionSerial() const { return m_completedSubmissionSerial; }
+    uint64_t lastSubmittedSerial() const { return m_lastSubmittedSerial; }
+    /* Serial of the newest recorded work: the open command buffer if one is
+     * recording, else the last submission. */
+    uint64_t newestWorkSerial() const { return m_cmdBufferRecording ? m_recordingSerial : m_lastSubmittedSerial; }
+    /* Non-blocking: has the submission with this serial (and all before it)
+     * finished on the GPU? */
+    bool submissionComplete(uint64_t serial) { pollCompletedSubmissions(); return m_completedSubmissionSerial >= serial; }
 
     /* Memory allocation helpers */
     /* Returns the memory type index, or -1 if no type in typeFilter has all
@@ -88,9 +98,24 @@ public:
     // Optional coherent import of the registered framebuffer. Every use is
     // completed before returning to its owner; registration changes release it.
     VkBuffer importFramebuffer(void *pointer, size_t size, size_t requiredSize = 0);
+    bool importScanoutImage(void *pointer, size_t size, uint32_t width, uint32_t height, uint32_t pitch,
+                            VkImage &image, VkDeviceMemory &memory);
+    void releaseScanoutImage();
     // Only platform-owned allocations valid through process exit may opt in:
     // the device-loss policy retains GPU allocations when completion is unknown.
     Svga3VlknStatus enableFramebufferImport(bool enabled);
+    bool hasGeometryShaders() const {
+        return m_features.geometryShader && m_features.shaderClipDistance && m_features.shaderCullDistance;
+    }
+    VkPhysicalDeviceTransformFeedbackPropertiesEXT transformFeedbackProperties{};
+    PFN_vkCmdPushDescriptorSetKHR pushGraphicsDescriptors = nullptr;
+    uint32_t maxPushDescriptors = 0;
+    PFN_vkCmdBindTransformFeedbackBuffersEXT bindTransformFeedbackBuffers = nullptr;
+    PFN_vkCmdBeginTransformFeedbackEXT beginTransformFeedback = nullptr;
+    PFN_vkCmdEndTransformFeedbackEXT endTransformFeedback = nullptr;
+    bool hasTransformFeedback() const {
+        return bindTransformFeedbackBuffers && beginTransformFeedback && endTransformFeedback;
+    }
     VkDeviceSize framebufferImportAlignment() const { return m_allowFramebufferImport ? m_hostImportAlignment : 0; }
     Svga3VlknStatus releaseFramebufferImport();
 
@@ -101,10 +126,10 @@ public:
 
     /* Command buffer management */
     VkCommandBuffer getActiveCommandBuffer();
-    void bindGraphicsPipeline(VkCommandBuffer commands, VkPipeline pipeline);
+    void bindGraphicsPipeline(VkCommandBuffer commands, VkPipeline pipeline, bool preserveDynamicState = true);
     void setGraphicsDrawState(VkCommandBuffer commands, const GraphicsDrawState &state);
     // Submit without draining. At most three command buffers are in flight.
-    Svga3VlknStatus submitCommandBuffer();
+    Svga3VlknStatus submitCommandBuffer(VkSemaphore completionSignal = VK_NULL_HANDLE);
     Svga3VlknStatus flushCommandBuffer();
     bool cmdBufferRecording() const { return m_cmdBufferRecording; }
     uint64_t recordingSerial() const { return m_recordingSerial; }
@@ -119,6 +144,15 @@ public:
     /* Destroyed once the command buffer currently being recorded (or, when
      * none is, the last submitted one) completes; at once if that has. */
     void retireFramebuffer(VkFramebuffer framebuffer);
+    Svga3VlknStatus prepareDxDraw();
+    VkFramebuffer getDxFramebuffer(const VkFramebufferCreateInfo &info);
+    void invalidateDxFramebufferViews(const std::vector<VkImageView> &views);
+    void retireCachedPipeline(VkPipeline pipeline, VkPipelineLayout layout,
+                              VkRenderPass renderPass, uint64_t serial, VkDescriptorSetLayout pushLayout);
+    void retireDxSampler(VkSampler sampler, uint64_t serial);
+    void retireDrawPipeline(VkPipeline pipeline, VkPipelineLayout layout,
+                            VkRenderPass renderPass, VkFramebuffer framebuffer, VkDescriptorSet set,
+                            VkDescriptorSetLayout pushLayout = VK_NULL_HANDLE);
     void retireDescriptorSets(std::vector<VkDescriptorSet> sets);
     /* Serial of the command buffer the next recorded command will join. */
     uint64_t nextCommandSerial() const { return m_cmdBufferRecording ? m_recordingSerial : m_recordingSerial + 1; }
@@ -156,6 +190,7 @@ public:
     VkQueue queue() const { return m_queue; }
     bool enableSubmissionFenceWait(uint32_t spinMicroseconds);
     uint32_t queueFamilyIndex() const { return m_queueFamilyIndex; }
+    uint32_t timestampValidBits() const { return m_timestampValidBits; }
     const VkPhysicalDeviceProperties& properties() const { return m_props; }
     /* Largest point the device rasterizes; 1 without the largePoints feature. */
     float maxPointSize() const {
@@ -173,6 +208,9 @@ public:
         return std::min(low, maxPointSize());
     }
     const VkPhysicalDeviceFeatures& features() const { return m_features; }
+    bool shaderDrawParameters() const { return m_shaderDrawParameters; }
+    bool provokingVertexLast() const { return m_provokingVertexLast; }
+    bool bresenhamLines() const { return m_bresenhamLines; }
     bool customBorderColors() const { return m_customBorderColors; }
     bool imageFormatList() const { return m_imageFormatList; }
     const VkPhysicalDeviceMemoryProperties& memoryProperties() const { return m_memProps; }
@@ -231,6 +269,7 @@ public:
 
 private:
     bool m_deviceLost = false;
+    bool m_boundedWaits = false;
     void observeDeviceResult(VkResult result);
     const char *m_initializationError = "Vulkan initialization failed";
     bool m_measurePerformance = false;
@@ -247,13 +286,22 @@ private:
     VkDevice m_device;
     VkQueue m_queue;
     uint32_t m_queueFamilyIndex;
+    uint32_t m_timestampValidBits = 0;
 
     VkPhysicalDeviceProperties m_props;
     VkPhysicalDeviceFeatures m_features;
+    bool m_shaderDrawParameters = false;
+    bool m_provokingVertexLast = false;
+    bool m_bresenhamLines = false;
     bool m_customBorderColors = false;
     bool m_imageFormatList = false;
     VkDeviceSize m_hostImportAlignment = 0;
     bool m_allowFramebufferImport = false;
+    const void *m_scanoutImagePointer = nullptr;
+    uint64_t m_scanoutImageSerial = 0;
+    bool scanoutImageInUse();
+    VkResult importHostMemory(void *pointer, size_t size, const VkMemoryRequirements &requirements,
+                              VkDeviceMemory &memory);
     PFN_vkGetMemoryHostPointerPropertiesEXT m_getHostPointerProperties = nullptr;
     VkBuffer m_framebufferBuffer = VK_NULL_HANDLE;
     VkDeviceMemory m_framebufferMemory = VK_NULL_HANDLE;
@@ -283,6 +331,9 @@ private:
     // Exportable fence signalled by an empty submission after earlier work.
     VkFence m_completionFence = VK_NULL_HANDLE;
     PFN_vkGetFenceFdKHR m_getFenceFd = nullptr;
+    VkSemaphore m_completionSemaphore = VK_NULL_HANDLE;
+    PFN_vkGetSemaphoreFdKHR m_getSemaphoreFd = nullptr;
+    PFN_vkDestroySemaphore m_destroySemaphore = nullptr;
     PFN_vkResetFences m_resetSubmissionFence = nullptr;
     PFN_vkGetFenceStatus m_submissionFenceStatus = nullptr;
     PFN_vkWaitForFences m_waitSubmissionFence = nullptr;
@@ -319,8 +370,14 @@ private:
         VkFramebuffer framebuffer;
         std::vector<VkDescriptorSet> sets;
         uint64_t serial;
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        VkPipelineLayout layout = VK_NULL_HANDLE;
+        VkRenderPass renderPass = VK_NULL_HANDLE;
+        VkSampler sampler = VK_NULL_HANDLE;
+        VkDescriptorSetLayout pushLayout = VK_NULL_HANDLE;
     };
     std::vector<RetiredObjects> m_retiredObjects;
+    uint32_t m_recordedDxDraws = 0;
     void cleanupRetiredObjects(bool forceAll);
 
     VkDescriptorPool m_descriptorPool;
@@ -358,6 +415,13 @@ private:
         uint32_t clearFlags;
     };
     std::vector<RenderPassEntry> m_renderPasses;
+    struct DxFramebuffer {
+        VkRenderPass renderPass;
+        std::array<VkImageView, 9> views;
+        uint32_t width, height;
+        VkFramebuffer handle;
+    };
+    std::vector<DxFramebuffer> m_dxFramebuffers;
     std::mutex m_mutex;
 
     /* Aggregate device resource budgets (see vlkn_resource_budgets.h). */

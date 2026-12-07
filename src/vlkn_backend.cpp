@@ -3,6 +3,8 @@
  */
 
 #include "vlkn_backend.h"
+#include <algorithm>
+#include <iterator>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -128,6 +130,9 @@ void VlknBackend::shutdown() {
     }
     cleanupRetiredBuffers(true);
     cleanupRetiredObjects(true);
+    for (const auto &framebuffer : m_dxFramebuffers)
+        m_dispatch.vkDestroyFramebuffer(m_device, framebuffer.handle, nullptr);
+    m_dxFramebuffers.clear();
     releaseFramebufferImport();
 
     for (auto &rp : m_renderPasses) {
@@ -168,6 +173,9 @@ void VlknBackend::shutdown() {
     if (m_completionFence) m_dispatch.vkDestroyFence(m_device, m_completionFence, nullptr);
     m_completionFence = VK_NULL_HANDLE;
     m_getFenceFd = nullptr;
+    if (m_completionSemaphore) m_destroySemaphore(m_device, m_completionSemaphore, nullptr);
+    m_completionSemaphore = VK_NULL_HANDLE;
+    m_getSemaphoreFd = nullptr;
     for (auto &slot : m_submissions) {
         if (slot.fence) m_dispatch.vkDestroyFence(m_device, slot.fence, nullptr);
         slot.fence = VK_NULL_HANDLE;
@@ -216,7 +224,30 @@ Svga3VlknStatus VlknBackend::waitIdle() {
     if (!m_dispatch.vkDeviceWaitIdle) return SVGA3_VLKN_ERROR_DEVICE_LOST;
     Svga3VlknStatus status = submitCommandBuffer();
     if (status != SVGA3_VLKN_SUCCESS) return status;
-    VkResult result = m_dispatch.vkDeviceWaitIdle(m_device);
+    VkResult result;
+    if (m_boundedWaits) {
+        // The marker covers command buffers and any pending empty export
+        // submissions. vkDeviceWaitIdle has no deadline.
+        VkFence marker = VK_NULL_HANDLE;
+        VkFenceCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        result = m_dispatch.vkCreateFence(m_device, &info, nullptr, &marker);
+        if (result == VK_SUCCESS) {
+            result = m_dispatch.vkQueueSubmit(m_queue, 0, nullptr, marker);
+            if (result == VK_SUCCESS) {
+                result = waitForSubmission(marker);
+                // Keep a potentially in-flight marker alive on failure.
+                if (result == VK_SUCCESS)
+                    m_dispatch.vkDestroyFence(m_device, marker, nullptr);
+                else
+                    observeDeviceResult(VK_ERROR_DEVICE_LOST);
+            } else {
+                m_dispatch.vkDestroyFence(m_device, marker, nullptr);
+            }
+        }
+    } else {
+        result = m_dispatch.vkDeviceWaitIdle(m_device);
+    }
     observeDeviceResult(result);
     if (result != VK_SUCCESS) return SVGA3_VLKN_ERROR_DEVICE_LOST;
     for (auto &slot : m_submissions) slot.pending = false;
@@ -271,6 +302,103 @@ void VlknBackend::retireFramebuffer(VkFramebuffer framebuffer) {
     if (m_recordingSerial <= m_completedSubmissionSerial) cleanupRetiredObjects(false);
 }
 
+Svga3VlknStatus VlknBackend::prepareDxDraw()
+{
+    // Bound transient pipelines retained by a single command buffer. The
+    // submission ring in turn bounds the number of batches in flight.
+    constexpr uint32_t maxDrawsPerBatch = 64;
+    if (m_cmdBufferRecording && m_recordedDxDraws >= maxDrawsPerBatch)
+        return submitCommandBuffer();
+    return SVGA3_VLKN_SUCCESS;
+}
+
+VkFramebuffer VlknBackend::getDxFramebuffer(const VkFramebufferCreateInfo &info)
+{
+    std::array<VkImageView, 9> views{};
+    if (info.attachmentCount > views.size()) return VK_NULL_HANDLE;
+    std::copy_n(info.pAttachments, info.attachmentCount, views.begin());
+    auto found = std::find_if(m_dxFramebuffers.begin(), m_dxFramebuffers.end(), [&](const auto &entry) {
+        return entry.renderPass == info.renderPass && entry.views == views &&
+               entry.width == info.width && entry.height == info.height;
+    });
+    if (found != m_dxFramebuffers.end()) {
+        const auto handle = found->handle;
+        std::rotate(found, std::next(found), m_dxFramebuffers.end());
+        return handle;
+    }
+    constexpr size_t maxFramebuffers = 32;
+    m_dxFramebuffers.reserve(maxFramebuffers);
+    VkFramebuffer handle = VK_NULL_HANDLE;
+    if (m_dispatch.vkCreateFramebuffer(m_device, &info, nullptr, &handle) != VK_SUCCESS)
+        return VK_NULL_HANDLE;
+    if (m_dxFramebuffers.size() == maxFramebuffers) {
+        retireFramebuffer(m_dxFramebuffers.front().handle);
+        m_dxFramebuffers.erase(m_dxFramebuffers.begin());
+    }
+    m_dxFramebuffers.push_back({info.renderPass, views, info.width, info.height, handle});
+    if (m_measurePerformance) ++m_performanceCounters.dxFramebufferCreations;
+    return handle;
+}
+
+void VlknBackend::invalidateDxFramebufferViews(const std::vector<VkImageView> &views)
+{
+    auto first = std::remove_if(m_dxFramebuffers.begin(), m_dxFramebuffers.end(), [&](const auto &entry) {
+        for (const auto view : views) {
+            if (view && std::find(entry.views.begin(), entry.views.end(), view) != entry.views.end()) {
+                retireFramebuffer(entry.handle);
+                return true;
+            }
+        }
+        return false;
+    });
+    m_dxFramebuffers.erase(first, m_dxFramebuffers.end());
+}
+
+void VlknBackend::retireCachedPipeline(VkPipeline pipeline, VkPipelineLayout layout,
+                                       VkRenderPass renderPass, uint64_t serial, VkDescriptorSetLayout pushLayout)
+{
+    if (!pipeline) return;
+    auto first = std::remove_if(m_dxFramebuffers.begin(), m_dxFramebuffers.end(), [&](const auto &entry) {
+        if (entry.renderPass != renderPass) return false;
+        retireFramebuffer(entry.handle);
+        return true;
+    });
+    m_dxFramebuffers.erase(first, m_dxFramebuffers.end());
+    if (serial <= m_completedSubmissionSerial) {
+        m_dispatch.vkDestroyPipeline(m_device, pipeline, nullptr);
+        m_dispatch.vkDestroyPipelineLayout(m_device, layout, nullptr);
+        m_dispatch.vkDestroyRenderPass(m_device, renderPass, nullptr);
+        if (pushLayout) m_dispatch.vkDestroyDescriptorSetLayout(m_device, pushLayout, nullptr);
+        return;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_retiredObjects.push_back({VK_NULL_HANDLE, {}, serial, pipeline, layout, renderPass, {}, pushLayout});
+}
+
+void VlknBackend::retireDxSampler(VkSampler sampler, uint64_t serial)
+{
+    if (!sampler) return;
+    if (serial <= m_completedSubmissionSerial) {
+        m_dispatch.vkDestroySampler(m_device, sampler, nullptr);
+        return;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_retiredObjects.push_back({VK_NULL_HANDLE, {}, serial, VK_NULL_HANDLE,
+                                VK_NULL_HANDLE, VK_NULL_HANDLE, sampler});
+}
+
+void VlknBackend::retireDrawPipeline(VkPipeline pipeline, VkPipelineLayout layout,
+                                     VkRenderPass renderPass, VkFramebuffer framebuffer, VkDescriptorSet set,
+                                     VkDescriptorSetLayout pushLayout)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<VkDescriptorSet> sets;
+    if (set) sets.push_back(set);
+    if (framebuffer || set || pipeline || layout || renderPass || pushLayout)
+        m_retiredObjects.push_back({framebuffer, std::move(sets), m_recordingSerial, pipeline, layout, renderPass, {}, pushLayout});
+    ++m_recordedDxDraws;
+}
+
 void VlknBackend::retireDescriptorSets(std::vector<VkDescriptorSet> sets) {
     if (sets.empty()) return;
     {
@@ -286,8 +414,13 @@ void VlknBackend::cleanupRetiredObjects(bool forceAll) {
         if (!forceAll && it->serial > m_completedSubmissionSerial) { ++it; continue; }
         if (it->framebuffer && m_dispatch.vkDestroyFramebuffer)
             m_dispatch.vkDestroyFramebuffer(m_device, it->framebuffer, nullptr);
+        if (it->pipeline) m_dispatch.vkDestroyPipeline(m_device, it->pipeline, nullptr);
+        if (it->layout) m_dispatch.vkDestroyPipelineLayout(m_device, it->layout, nullptr);
+        if (it->renderPass) m_dispatch.vkDestroyRenderPass(m_device, it->renderPass, nullptr);
         if (!it->sets.empty() && m_dispatch.vkFreeDescriptorSets)
             m_dispatch.vkFreeDescriptorSets(m_device, m_descriptorPool, uint32_t(it->sets.size()), it->sets.data());
+        if (it->sampler) m_dispatch.vkDestroySampler(m_device, it->sampler, nullptr);
+        if (it->pushLayout) m_dispatch.vkDestroyDescriptorSetLayout(m_device, it->pushLayout, nullptr);
         it = m_retiredObjects.erase(it);
     }
 }
@@ -318,12 +451,26 @@ Svga3VlknStatus VlknBackend::prepareSubmissionSlot() {
 Svga3VlknStatus VlknBackend::drainSubmissions() {
     if (m_deviceLost) return SVGA3_VLKN_ERROR_DEVICE_LOST;
     const auto start = std::chrono::steady_clock::now();
-    for (auto &slot : m_submissions) {
-        if (!slot.pending) continue;
-        VkResult result = waitForSubmission(slot.fence);
-        observeDeviceResult(result);
-        if (result != VK_SUCCESS) return SVGA3_VLKN_ERROR_DEVICE_LOST;
-        slot.pending = false;
+    if (m_boundedWaits) {
+        // Queue order makes the newest pending fence sufficient for the drain.
+        const SubmissionSlot *latest = nullptr;
+        for (const auto &slot : m_submissions) {
+            if (slot.pending && (!latest || slot.serial > latest->serial)) latest = &slot;
+        }
+        if (latest) {
+            const VkResult result = waitForSubmission(latest->fence);
+            observeDeviceResult(result);
+            if (result != VK_SUCCESS) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+            for (auto &slot : m_submissions) slot.pending = false;
+        }
+    } else {
+        for (auto &slot : m_submissions) {
+            if (!slot.pending) continue;
+            VkResult result = waitForSubmission(slot.fence);
+            observeDeviceResult(result);
+            if (result != VK_SUCCESS) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+            slot.pending = false;
+        }
     }
     if (m_measurePerformance)
         m_performanceCounters.queueWaitNanoseconds += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
@@ -483,6 +630,7 @@ Svga3VlknStatus VlknBackend::selectPhysicalDevice(const Svga3VlknConfig *config)
     for (uint32_t i = 0; i < queueFamilyCount; ++i) {
         if (queueFamilies[i].queueFlags & 0x00000001 /* GRAPHICS_BIT */) {
             m_queueFamilyIndex = i;
+            m_timestampValidBits = queueFamilies[i].timestampValidBits;
             foundGraphicsQueue = true;
             break;
         }
@@ -517,6 +665,12 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
     enabledFeatures.wideLines = m_features.wideLines;
     enabledFeatures.largePoints = m_features.largePoints;
     enabledFeatures.independentBlend = m_features.independentBlend;
+    enabledFeatures.occlusionQueryPrecise = m_features.occlusionQueryPrecise;
+    enabledFeatures.pipelineStatisticsQuery = m_features.pipelineStatisticsQuery;
+    const bool geometryShaders = m_features.geometryShader && m_features.shaderClipDistance && m_features.shaderCullDistance;
+    enabledFeatures.geometryShader = geometryShaders;
+    enabledFeatures.shaderClipDistance = geometryShaders;
+    enabledFeatures.shaderCullDistance = geometryShaders;
 
     VkDeviceCreateInfo deviceCreateInfo = {};
     deviceCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
@@ -526,24 +680,81 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
 
     VkPhysicalDeviceCustomBorderColorFeaturesEXT borderFeatures = {};
     borderFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT;
+    VkPhysicalDeviceTransformFeedbackFeaturesEXT feedbackFeatures{};
+    feedbackFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT;
+    VkPhysicalDeviceProvokingVertexFeaturesEXT provokingFeatures{};
+    provokingFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT;
+    VkPhysicalDeviceLineRasterizationFeaturesEXT lineFeatures{};
+    lineFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT;
+    const char *feedbackExtension = VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME;
     const char *borderExtension = VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME;
-    bool syncFdFences = false;
+    bool syncFdFences = false, syncFdSemaphores = false;
+    VkPhysicalDeviceShaderDrawParametersFeatures drawParameters{};
+    drawParameters.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES;
     const uint32_t requestedVersion = config && config->apiVersion ? config->apiVersion : VK_API_VERSION_1_1;
     if (requestedVersion >= VK_API_VERSION_1_1 && !m_dispatch.isMock && m_dispatch.vkGetInstanceProcAddr) {
         auto enumerate = (PFN_vkEnumerateDeviceExtensionProperties)m_dispatch.vkGetInstanceProcAddr(m_instance, "vkEnumerateDeviceExtensionProperties");
         auto getFeatures = (PFN_vkGetPhysicalDeviceFeatures2)m_dispatch.vkGetInstanceProcAddr(m_instance, "vkGetPhysicalDeviceFeatures2");
+        if (getFeatures && m_props.apiVersion >= VK_API_VERSION_1_1) {
+            VkPhysicalDeviceFeatures2 features{};
+            features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            features.pNext = &drawParameters;
+            getFeatures(m_physicalDevice, &features);
+        }
         uint32_t count = 0;
         if (enumerate && enumerate(m_physicalDevice, nullptr, &count, nullptr) == VK_SUCCESS) {
             std::vector<VkExtensionProperties> extensions(count);
             if (enumerate(m_physicalDevice, nullptr, &count, extensions.data()) == VK_SUCCESS) {
                 for (const auto &extension : extensions) {
                     const uint32_t requestedVersion = (config && config->apiVersion) ? config->apiVersion : VK_API_VERSION_1_1;
+                    if (strcmp(extension.extensionName, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME) == 0) {
+                        const auto getProperties = (PFN_vkGetPhysicalDeviceProperties2)
+                            m_dispatch.vkGetInstanceProcAddr(m_instance, "vkGetPhysicalDeviceProperties2");
+                        if (getProperties) {
+                            VkPhysicalDevicePushDescriptorPropertiesKHR push{};
+                            push.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR;
+                            VkPhysicalDeviceProperties2 properties{};
+                            properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+                            properties.pNext = &push;
+                            getProperties(m_physicalDevice, &properties);
+                            maxPushDescriptors = push.maxPushDescriptors;
+                        }
+                    }
                     if (getFeatures && strcmp(extension.extensionName, borderExtension) == 0) {
                         VkPhysicalDeviceFeatures2 features = {};
                         features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
                         features.pNext = &borderFeatures;
                         getFeatures(m_physicalDevice, &features);
                         m_customBorderColors = borderFeatures.customBorderColors && borderFeatures.customBorderColorWithoutFormat;
+                    }
+                    if (getFeatures && strcmp(extension.extensionName, VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME) == 0) {
+                        VkPhysicalDeviceFeatures2 features{};
+                        features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+                        features.pNext = &provokingFeatures;
+                        getFeatures(m_physicalDevice, &features);
+                    }
+                    if (getFeatures && strcmp(extension.extensionName, VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME) == 0) {
+                        VkPhysicalDeviceFeatures2 features{};
+                        features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+                        features.pNext = &lineFeatures;
+                        getFeatures(m_physicalDevice, &features);
+                    }
+                    if (getFeatures && strcmp(extension.extensionName, feedbackExtension) == 0) {
+                        VkPhysicalDeviceFeatures2 features{};
+                        features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+                        features.pNext = &feedbackFeatures;
+                        getFeatures(m_physicalDevice, &features);
+                        auto getProperties = (PFN_vkGetPhysicalDeviceProperties2)
+                            m_dispatch.vkGetInstanceProcAddr(m_instance, "vkGetPhysicalDeviceProperties2");
+                        if (feedbackFeatures.transformFeedback && getProperties) {
+                            VkPhysicalDeviceProperties2 properties{};
+                            properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+                            transformFeedbackProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT;
+                            properties.pNext = &transformFeedbackProperties;
+                            getProperties(m_physicalDevice, &properties);
+                        } else {
+                            feedbackFeatures.transformFeedback = VK_FALSE;
+                        }
                     }
                     // maintenance2, required by image_format_list, is core in 1.1.
                     if (requestedVersion >= VK_API_VERSION_1_1 && m_props.apiVersion >= VK_API_VERSION_1_1 &&
@@ -561,6 +772,21 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
                             result.sType = VK_STRUCTURE_TYPE_EXTERNAL_FENCE_PROPERTIES;
                             fenceProperties(m_physicalDevice, &info, &result);
                             syncFdFences = (result.externalFenceFeatures & VK_EXTERNAL_FENCE_FEATURE_EXPORTABLE_BIT) != 0;
+                        }
+                    }
+                    if (m_props.apiVersion >= VK_API_VERSION_1_1 &&
+                        strcmp(extension.extensionName, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME) == 0) {
+                        auto externalSemaphore = (PFN_vkGetPhysicalDeviceExternalSemaphoreProperties)
+                            m_dispatch.vkGetInstanceProcAddr(m_instance, "vkGetPhysicalDeviceExternalSemaphoreProperties");
+                        if (externalSemaphore) {
+                            VkPhysicalDeviceExternalSemaphoreInfo info{};
+                            info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO;
+                            info.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+                            VkExternalSemaphoreProperties result{};
+                            result.sType = VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES;
+                            externalSemaphore(m_physicalDevice, &info, &result);
+                            syncFdSemaphores = (result.externalSemaphoreFeatures &
+                                                VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT) != 0;
                         }
                     }
                     if (requestedVersion >= VK_API_VERSION_1_1 && m_props.apiVersion >= VK_API_VERSION_1_1 &&
@@ -593,11 +819,40 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
     }
     std::vector<const char *> deviceExtensions;
     if (syncFdFences) deviceExtensions.push_back(VK_KHR_EXTERNAL_FENCE_FD_EXTENSION_NAME);
+    if (syncFdSemaphores) deviceExtensions.push_back(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
     if (m_imageFormatList) deviceExtensions.push_back(VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME);
+    if (maxPushDescriptors) deviceExtensions.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
     if (m_hostImportAlignment) deviceExtensions.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
     if (m_customBorderColors) {
         deviceCreateInfo.pNext = &borderFeatures;
         deviceExtensions.push_back(borderExtension);
+    }
+    if (feedbackFeatures.transformFeedback) {
+        feedbackFeatures.geometryStreams = VK_FALSE;
+        feedbackFeatures.pNext = const_cast<void *>(deviceCreateInfo.pNext);
+        deviceCreateInfo.pNext = &feedbackFeatures;
+        deviceExtensions.push_back(feedbackExtension);
+    }
+    if (provokingFeatures.provokingVertexLast) {
+        provokingFeatures.pNext = const_cast<void *>(deviceCreateInfo.pNext);
+        deviceCreateInfo.pNext = &provokingFeatures;
+        deviceExtensions.push_back(VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME);
+        m_provokingVertexLast = true;
+    }
+    if (lineFeatures.bresenhamLines) {
+        VkPhysicalDeviceLineRasterizationFeaturesEXT enabledLines{};
+        enabledLines.sType = lineFeatures.sType;
+        enabledLines.bresenhamLines = VK_TRUE;
+        lineFeatures = enabledLines;
+        lineFeatures.pNext = const_cast<void *>(deviceCreateInfo.pNext);
+        deviceCreateInfo.pNext = &lineFeatures;
+        deviceExtensions.push_back(VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME);
+        m_bresenhamLines = true;
+    }
+    if (drawParameters.shaderDrawParameters) {
+        drawParameters.pNext = const_cast<void *>(deviceCreateInfo.pNext);
+        deviceCreateInfo.pNext = &drawParameters;
+        m_shaderDrawParameters = true;
     }
     deviceCreateInfo.enabledExtensionCount = deviceExtensions.size();
     deviceCreateInfo.ppEnabledExtensionNames = deviceExtensions.data();
@@ -613,6 +868,20 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
         return SVGA3_VLKN_ERROR_VULKAN_INIT_FAILED;
     }
 
+    if (maxPushDescriptors && m_dispatch.vkGetDeviceProcAddr) {
+        pushGraphicsDescriptors = (PFN_vkCmdPushDescriptorSetKHR)
+            m_dispatch.vkGetDeviceProcAddr(m_device, "vkCmdPushDescriptorSetKHR");
+    }
+
+    if (feedbackFeatures.transformFeedback) {
+        auto proc = m_dispatch.vkGetDeviceProcAddr;
+        bindTransformFeedbackBuffers = (PFN_vkCmdBindTransformFeedbackBuffersEXT)
+            proc(m_device, "vkCmdBindTransformFeedbackBuffersEXT");
+        beginTransformFeedback = (PFN_vkCmdBeginTransformFeedbackEXT)
+            proc(m_device, "vkCmdBeginTransformFeedbackEXT");
+        endTransformFeedback = (PFN_vkCmdEndTransformFeedbackEXT)
+            proc(m_device, "vkCmdEndTransformFeedbackEXT");
+    }
     m_dispatch.vkGetDeviceQueue(m_device, m_queueFamilyIndex, 0, &m_queue);
     if (m_hostImportAlignment)
         m_getHostPointerProperties = (PFN_vkGetMemoryHostPointerPropertiesEXT)m_dispatch.vkGetDeviceProcAddr(m_device, "vkGetMemoryHostPointerPropertiesEXT");
@@ -660,16 +929,37 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
             m_completionFence = VK_NULL_HANDLE;
     }
 
+    if (syncFdSemaphores && m_dispatch.vkGetDeviceProcAddr) {
+        auto createSemaphore = (PFN_vkCreateSemaphore)m_dispatch.vkGetDeviceProcAddr(m_device, "vkCreateSemaphore");
+        auto destroySemaphore = (PFN_vkDestroySemaphore)m_dispatch.vkGetDeviceProcAddr(m_device, "vkDestroySemaphore");
+        auto getFd = (PFN_vkGetSemaphoreFdKHR)m_dispatch.vkGetDeviceProcAddr(m_device, "vkGetSemaphoreFdKHR");
+        VkExportSemaphoreCreateInfo exportInfo{};
+        exportInfo.sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO;
+        exportInfo.handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+        VkSemaphoreCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        info.pNext = &exportInfo;
+        if (createSemaphore && destroySemaphore && getFd &&
+            createSemaphore(m_device, &info, nullptr, &m_completionSemaphore) == VK_SUCCESS) {
+            m_getSemaphoreFd = getFd;
+            m_destroySemaphore = destroySemaphore;
+        } else {
+            m_completionSemaphore = VK_NULL_HANDLE;
+        }
+    }
+
     /* Create Descriptor Pool for shader uniform buffers and texture samplers */
     VkDescriptorPoolSize poolSizes[] = {
         { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4096 },
         { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 8192 },
-        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096 * 16 }
+        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096 * 16 },
+        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 4096 },
+        { VK_DESCRIPTOR_TYPE_SAMPLER, 4096 },
     };
     VkDescriptorPoolCreateInfo descPoolInfo = {};
     descPoolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     descPoolInfo.maxSets = 4096;
-    descPoolInfo.poolSizeCount = 3;
+    descPoolInfo.poolSizeCount = uint32_t(std::size(poolSizes));
     descPoolInfo.pPoolSizes = poolSizes;
     descPoolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
 
@@ -1026,6 +1316,10 @@ Svga3VlknStatus VlknBackend::enableFramebufferImport(bool enabled) {
 }
 
 Svga3VlknStatus VlknBackend::releaseFramebufferImport() {
+    if (scanoutImageInUse()) {
+        const auto status = waitIdle();
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
     if (!m_framebufferBuffer) {
         m_framebufferPointer = nullptr;
         m_framebufferSize = 0;
@@ -1042,8 +1336,8 @@ Svga3VlknStatus VlknBackend::releaseFramebufferImport() {
 }
 
 VkBuffer VlknBackend::importFramebuffer(void *pointer, size_t size, size_t requiredSize) {
-    if (!m_allowFramebufferImport || m_deviceLost || !m_getHostPointerProperties || !m_hostImportAlignment || !pointer ||
-        uintptr_t(pointer) % m_hostImportAlignment || !size)
+    if (!m_allowFramebufferImport || m_deviceLost || !m_getHostPointerProperties || !m_hostImportAlignment ||
+        !pointer || (pointer == m_scanoutImagePointer && scanoutImageInUse()) || uintptr_t(pointer) % m_hostImportAlignment || !size)
         return VK_NULL_HANDLE;
     if (requiredSize) {
         if (requiredSize > size || requiredSize > SIZE_MAX - (m_hostImportAlignment - 1)) return VK_NULL_HANDLE;
@@ -1059,12 +1353,6 @@ VkBuffer VlknBackend::importFramebuffer(void *pointer, size_t size, size_t requi
     m_framebufferPointer = pointer;
     m_framebufferSize = size;
 
-    VkMemoryHostPointerPropertiesEXT host{};
-    host.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT;
-    VkResult result = m_getHostPointerProperties(m_device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
-                                                pointer, &host);
-    observeDeviceResult(result);
-    if (result != VK_SUCCESS) return VK_NULL_HANDLE;
     VkExternalMemoryBufferCreateInfo external{};
     external.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
     external.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
@@ -1076,28 +1364,12 @@ VkBuffer VlknBackend::importFramebuffer(void *pointer, size_t size, size_t requi
     info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
-    result = m_dispatch.vkCreateBuffer(m_device, &info, nullptr, &buffer);
+    VkResult result = m_dispatch.vkCreateBuffer(m_device, &info, nullptr, &buffer);
     observeDeviceResult(result);
     if (result != VK_SUCCESS) return VK_NULL_HANDLE;
     VkMemoryRequirements requirements{};
     m_dispatch.vkGetBufferMemoryRequirements(m_device, buffer, &requirements);
-    int type = findMemoryType(requirements.memoryTypeBits & host.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-        VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-    if (type < 0 || requirements.size > size) {
-        destroyBuffer(buffer, memory);
-        return VK_NULL_HANDLE;
-    }
-    VkImportMemoryHostPointerInfoEXT import{};
-    import.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT;
-    import.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
-    import.pHostPointer = pointer;
-    VkMemoryAllocateInfo allocation{};
-    allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    allocation.pNext = &import;
-    allocation.allocationSize = size;
-    allocation.memoryTypeIndex = type;
-    result = m_dispatch.vkAllocateMemory(m_device, &allocation, nullptr, &memory);
+    result = importHostMemory(pointer, size, requirements, memory);
     if (result == VK_SUCCESS) result = m_dispatch.vkBindBufferMemory(m_device, buffer, memory, 0);
     observeDeviceResult(result);
     if (result != VK_SUCCESS) {
@@ -1106,7 +1378,7 @@ VkBuffer VlknBackend::importFramebuffer(void *pointer, size_t size, size_t requi
     }
     m_framebufferBuffer = buffer;
     m_framebufferMemory = memory;
-    log_msg("[libqemu_svga3d] Imported coherent framebuffer: %p size=%zu memory_type=%d\n", pointer, size, type);
+    log_msg("[libqemu_svga3d] Imported coherent framebuffer: %p size=%zu\n", pointer, size);
     return buffer;
 }
 
@@ -1127,6 +1399,131 @@ void VlknBackend::recordHostReadBarrier(VkCommandBuffer commands, VkBuffer buffe
         VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1, &barrier, 0, nullptr);
 }
 
+VkResult VlknBackend::importHostMemory(void *pointer, size_t size, const VkMemoryRequirements &requirements,
+                                        VkDeviceMemory &memory)
+{
+    if (requirements.size > size) return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    VkMemoryHostPointerPropertiesEXT host{};
+    host.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT;
+    constexpr auto handle = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+    auto result = m_getHostPointerProperties(m_device, handle, pointer, &host);
+    if (result != VK_SUCCESS) return result;
+    const int type = findMemoryType(requirements.memoryTypeBits & host.memoryTypeBits,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    if (type < 0) return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    VkImportMemoryHostPointerInfoEXT import{};
+    import.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT;
+    import.handleType = handle;
+    import.pHostPointer = pointer;
+    VkMemoryAllocateInfo allocation{};
+    allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    allocation.pNext = &import;
+    allocation.allocationSize = size;
+    allocation.memoryTypeIndex = uint32_t(type);
+    return m_dispatch.vkAllocateMemory(m_device, &allocation, nullptr, &memory);
+}
+
+bool VlknBackend::importScanoutImage(void *pointer, size_t size, uint32_t width, uint32_t height, uint32_t pitch,
+                                     VkImage &image, VkDeviceMemory &memory)
+{
+    if (!m_allowFramebufferImport || m_deviceLost || !m_getHostPointerProperties || !m_hostImportAlignment ||
+        !pointer || scanoutImageInUse() || uintptr_t(pointer) % m_hostImportAlignment ||
+        size % m_hostImportAlignment || uint64_t(pitch) * height > size)
+        return false;
+
+    auto queryFormat = reinterpret_cast<PFN_vkGetPhysicalDeviceImageFormatProperties2>(
+        m_dispatch.vkGetInstanceProcAddr(m_instance, "vkGetPhysicalDeviceImageFormatProperties2"));
+    auto queryLayout = reinterpret_cast<PFN_vkGetImageSubresourceLayout>(
+        m_dispatch.vkGetDeviceProcAddr(m_device, "vkGetImageSubresourceLayout"));
+    if (!queryFormat || !queryLayout) return false;
+
+    constexpr auto handle = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+    constexpr auto usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                           VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    VkPhysicalDeviceExternalImageFormatInfo externalFormat{};
+    externalFormat.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO;
+    externalFormat.handleType = handle;
+    VkPhysicalDeviceImageFormatInfo2 query{};
+    query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2;
+    query.pNext = &externalFormat;
+    query.format = VK_FORMAT_B8G8R8A8_UNORM;
+    query.type = VK_IMAGE_TYPE_2D;
+    query.tiling = VK_IMAGE_TILING_LINEAR;
+    query.usage = usage;
+    query.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    VkExternalImageFormatProperties externalProperties{};
+    externalProperties.sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES;
+    VkImageFormatProperties2 properties{};
+    properties.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2;
+    properties.pNext = &externalProperties;
+    if (queryFormat(m_physicalDevice, &query, &properties) != VK_SUCCESS ||
+        width > properties.imageFormatProperties.maxExtent.width ||
+        height > properties.imageFormatProperties.maxExtent.height)
+        return false;
+    const auto features = externalProperties.externalMemoryProperties.externalMemoryFeatures;
+    if (!(features & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) ||
+        (features & VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT))
+        return false;
+
+    VkExternalMemoryImageCreateInfo externalImage{};
+    externalImage.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
+    externalImage.handleTypes = handle;
+    VkImageCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    info.pNext = &externalImage;
+    info.flags = query.flags;
+    info.imageType = query.type;
+    info.format = query.format;
+    info.extent = {width, height, 1};
+    info.mipLevels = info.arrayLayers = 1;
+    info.samples = VK_SAMPLE_COUNT_1_BIT;
+    info.tiling = query.tiling;
+    info.usage = usage;
+    info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    auto result = m_dispatch.vkCreateImage(m_device, &info, nullptr, &image);
+    observeDeviceResult(result);
+    if (result != VK_SUCCESS) return false;
+
+    const VkImageSubresource subresource{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
+    VkSubresourceLayout layout{};
+    queryLayout(m_device, image, &subresource, &layout);
+    VkMemoryRequirements requirements{};
+    m_dispatch.vkGetImageMemoryRequirements(m_device, image, &requirements);
+    if (requirements.size > size || layout.offset || layout.rowPitch != pitch ||
+        releaseFramebufferImport() != SVGA3_VLKN_SUCCESS) {
+        m_dispatch.vkDestroyImage(m_device, image, nullptr);
+        image = VK_NULL_HANDLE;
+        return false;
+    }
+    result = importHostMemory(pointer, size, requirements, memory);
+    if (result == VK_SUCCESS) result = m_dispatch.vkBindImageMemory(m_device, image, memory, 0);
+    observeDeviceResult(result);
+    if (result != VK_SUCCESS) {
+        m_dispatch.vkDestroyImage(m_device, image, nullptr);
+        if (memory) freeMemory(memory);
+        image = VK_NULL_HANDLE;
+        memory = VK_NULL_HANDLE;
+        return false;
+    }
+    m_scanoutImagePointer = pointer;
+    m_scanoutImageSerial = UINT64_MAX;
+    return true;
+}
+
+void VlknBackend::releaseScanoutImage()
+{
+    m_scanoutImageSerial = recordingSerial();
+}
+
+bool VlknBackend::scanoutImageInUse()
+{
+    if (!m_scanoutImagePointer) return false;
+    if (m_scanoutImageSerial == UINT64_MAX || !submissionComplete(m_scanoutImageSerial)) return true;
+    m_scanoutImagePointer = nullptr;
+    return false;
+}
+
 VkCommandBuffer VlknBackend::getActiveCommandBuffer() {
     if (m_deviceLost) return VK_NULL_HANDLE;
     if (!m_cmdBufferRecording) {
@@ -1145,7 +1542,8 @@ VkCommandBuffer VlknBackend::getActiveCommandBuffer() {
             uint64_t slotResults[16] = {};
             VkResult qRes = m_dispatch.vkGetQueryPoolResults(
                 m_device, m_activeQueryPool, 0, 16, sizeof(slotResults), slotResults,
-                sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+                sizeof(uint64_t), VK_QUERY_RESULT_64_BIT |
+                (m_boundedWaits ? 0 : VK_QUERY_RESULT_WAIT_BIT));
             observeDeviceResult(qRes);
             if (qRes != VK_SUCCESS) { m_activeQueryFailed = true; return VK_NULL_HANDLE; }
             for (uint64_t v : slotResults) m_activeQueryAccumulated += v;
@@ -1162,6 +1560,7 @@ VkCommandBuffer VlknBackend::getActiveCommandBuffer() {
         m_cmdBufferRecording = true;
         m_boundGraphicsPipeline = VK_NULL_HANDLE;
         m_graphicsDrawStateValid = false;
+        m_recordedDxDraws = 0;
         ++m_recordingSerial;
         if (m_activeQueryPool != VK_NULL_HANDLE && !m_activeQueryFailed) {
             m_activeQuerySlot = (m_activeQuerySlot == UINT32_MAX) ? 0 : (m_activeQuerySlot + 1);
@@ -1172,7 +1571,8 @@ VkCommandBuffer VlknBackend::getActiveCommandBuffer() {
     return m_cmdBuffer;
 }
 
-void VlknBackend::bindGraphicsPipeline(VkCommandBuffer commands, VkPipeline pipeline) {
+void VlknBackend::bindGraphicsPipeline(VkCommandBuffer commands, VkPipeline pipeline, bool preserveDynamicState) {
+    if (!preserveDynamicState) m_graphicsDrawStateValid = false;
     // Binding state belongs to the shared command buffer, not a context.
     // A new recording invalidates it; interleaved contexts update it here.
     if (pipeline != m_boundGraphicsPipeline) {
@@ -1182,7 +1582,7 @@ void VlknBackend::bindGraphicsPipeline(VkCommandBuffer commands, VkPipeline pipe
 }
 
 void VlknBackend::setGraphicsDrawState(VkCommandBuffer commands, const GraphicsDrawState &state) {
-    // All renderer pipelines declare these states dynamic. Values persist
+    // Rasterizing pipelines declare these states dynamic. Values persist
     // across compatible pipeline binds and render passes, but not recordings.
     const auto &old = m_graphicsDrawState;
     const bool first = !m_graphicsDrawStateValid;
@@ -1190,15 +1590,12 @@ void VlknBackend::setGraphicsDrawState(VkCommandBuffer commands, const GraphicsD
         m_dispatch.vkCmdSetViewport(commands, 0, 1, &state.viewport);
     if (first || memcmp(&state.scissor, &old.scissor, sizeof(state.scissor)))
         m_dispatch.vkCmdSetScissor(commands, 0, 1, &state.scissor);
-    if (first || state.blendColor != old.blendColor) {
-        const uint32_t color = state.blendColor;
-        const float values[4] = {float((color >> 16) & 255) / 255,
-            float((color >> 8) & 255) / 255, float(color & 255) / 255, float(color >> 24) / 255};
-        m_dispatch.vkCmdSetBlendConstants(commands, values);
-    }
+    if (first || state.blendConstants != old.blendConstants)
+        m_dispatch.vkCmdSetBlendConstants(commands, state.blendConstants.data());
     if (first || memcmp(&state.constantBias, &old.constantBias, sizeof(float)) ||
-        memcmp(&state.slopeBias, &old.slopeBias, sizeof(float)))
-        m_dispatch.vkCmdSetDepthBias(commands, state.constantBias, 0, state.slopeBias);
+        memcmp(&state.slopeBias, &old.slopeBias, sizeof(float)) ||
+        memcmp(&state.biasClamp, &old.biasClamp, sizeof(float)))
+        m_dispatch.vkCmdSetDepthBias(commands, state.constantBias, state.biasClamp, state.slopeBias);
     const PFN_vkCmdSetStencilReference setters[] = {m_dispatch.vkCmdSetStencilReference,
         m_dispatch.vkCmdSetStencilCompareMask, m_dispatch.vkCmdSetStencilWriteMask};
     for (size_t i = 0; i < state.stencil.size(); ++i) {
@@ -1227,6 +1624,7 @@ void VlknBackend::retireBuffer(VkBuffer buffer, VkDeviceMemory memory, void *map
 
 void VlknBackend::retireImage(VkImage image, VkDeviceMemory memory, std::vector<VkImageView> views,
                               size_t budgetBytes) {
+    invalidateDxFramebufferViews(views);
     if (budgetBytes) m_budgets.chargeSurfaceBytes(budgetBytes);
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -1325,20 +1723,51 @@ bool VlknBackend::enableSubmissionFenceWait(uint32_t spinMicroseconds) {
 }
 
 VkResult VlknBackend::waitForSubmission(VkFence fence) {
-    if (!m_waitSubmissionFence)
-        return m_dispatch.vkWaitForFences(m_device, 1, &fence, VK_TRUE, UINT64_MAX);
     VkResult result = VK_NOT_READY;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(m_fenceSpinMicroseconds);
     while (m_fenceSpinMicroseconds && result == VK_NOT_READY && std::chrono::steady_clock::now() < deadline)
         result = m_submissionFenceStatus(m_device, fence);
-    return result == VK_NOT_READY ? m_waitSubmissionFence(m_device, 1, &fence, VK_TRUE, UINT64_MAX) : result;
+    if (result == VK_NOT_READY) {
+        const auto wait = m_waitSubmissionFence ? m_waitSubmissionFence : m_dispatch.vkWaitForFences;
+        constexpr uint64_t timeoutNs = 2'000'000'000;
+        result = wait(m_device, 1, &fence, VK_TRUE, m_boundedWaits ? timeoutNs : UINT64_MAX);
+    }
+    if (m_boundedWaits && result != VK_SUCCESS) {
+        // Completion is unknown. Preserve serials and resources and stop
+        // issuing work rather than recycling a possibly in-flight slot.
+        if (result == VK_TIMEOUT)
+            log_msg("[libqemu_svga3d] Vulkan fence wait timed out\n");
+        observeDeviceResult(VK_ERROR_DEVICE_LOST);
+    }
+    return result;
 }
 
-Svga3VlknStatus VlknBackend::exportCompletionFd(int *fd) {
+Svga3VlknStatus VlknBackend::exportCompletionFd(int *fd, bool combineSubmission) {
     if (!fd) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     *fd = -1;
-    Svga3VlknStatus status = submitCommandBuffer();
+    const VkSemaphore signal = combineSubmission && m_cmdBufferRecording ? m_completionSemaphore : VK_NULL_HANDLE;
+    const uint64_t precedingSerial = m_lastSubmittedSerial;
+    Svga3VlknStatus status = submitCommandBuffer(signal);
     if (status != SVGA3_VLKN_SUCCESS) return status;
+    if (signal && m_lastSubmittedSerial != precedingSerial) {
+        VkSemaphoreGetFdInfoKHR info{};
+        info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR;
+        info.semaphore = signal;
+        info.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+        const VkResult result = m_getSemaphoreFd(m_device, &info, fd);
+        // SYNC_FD export transfers the signal payload, so subsequent
+        // submissions may reuse the semaphore while QEMU watches the file.
+        if (result == VK_SUCCESS) return SVGA3_VLKN_SUCCESS;
+        *fd = -1;
+        observeDeviceResult(result);
+        status = drainSubmissions();
+        if (status == SVGA3_VLKN_SUCCESS) {
+            m_destroySemaphore(m_device, m_completionSemaphore, nullptr);
+            m_completionSemaphore = VK_NULL_HANDLE;
+        }
+        return status;
+    }
+    if (combineSubmission) pollCompletedSubmissions();
     bool pending = false;
     for (const auto &slot : m_submissions) pending |= slot.pending;
     if (!pending) return SVGA3_VLKN_SUCCESS;
@@ -1362,7 +1791,7 @@ Svga3VlknStatus VlknBackend::exportCompletionFd(int *fd) {
     // it so later exports start from an unsignalled fence.
     *fd = -1;
     observeDeviceResult(result);
-    result = m_dispatch.vkWaitForFences(m_device, 1, &m_completionFence, VK_TRUE, UINT64_MAX);
+    result = waitForSubmission(m_completionFence);
     observeDeviceResult(result);
     if (result != VK_SUCCESS) return SVGA3_VLKN_ERROR_DEVICE_LOST;
     result = m_dispatch.vkResetFences(m_device, 1, &m_completionFence);
@@ -1376,7 +1805,7 @@ Svga3VlknStatus VlknBackend::flushCommandBuffer() {
     return drainSubmissions();
 }
 
-Svga3VlknStatus VlknBackend::submitCommandBuffer() {
+Svga3VlknStatus VlknBackend::submitCommandBuffer(VkSemaphore completionSignal) {
     if (m_deviceLost) return SVGA3_VLKN_ERROR_DEVICE_LOST;
     if (!m_cmdBufferRecording) return SVGA3_VLKN_SUCCESS;
 
@@ -1425,6 +1854,10 @@ Svga3VlknStatus VlknBackend::submitCommandBuffer() {
     submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     submitInfo.commandBufferCount = 1;
     submitInfo.pCommandBuffers = &m_cmdBuffer;
+    if (completionSignal) {
+        submitInfo.signalSemaphoreCount = 1;
+        submitInfo.pSignalSemaphores = &completionSignal;
+    }
 
     res = m_dispatch.vkQueueSubmit(m_queue, 1, &submitInfo, slot.fence);
     if (res != VK_SUCCESS) {

@@ -7,6 +7,7 @@
 
 #include "svga3_vlkn.h"
 #include "vlkn_backend.h"
+#include <map>
 #include <unordered_map>
 #include <vector>
 #include <memory>
@@ -24,6 +25,7 @@ constexpr uint32_t SVGA3_MAX_RT_VIEWS = 256;               /* Max cached RT view
 class VlknContextManager;
 
 class GuestMemoryManager;
+struct FramebufferInfo;
 
 struct SurfaceMipLevel {
     uint32_t width;
@@ -43,7 +45,8 @@ public:
                 const SVGA3dSize *sizes,
                 uint32_t numSizes,
                 uint32_t multisampleCount = 1,
-                SVGA3dTextureFilter autogenFilter = SVGA3D_TEX_FILTER_NONE);
+                SVGA3dTextureFilter autogenFilter = SVGA3D_TEX_FILTER_NONE,
+                uint32_t arrayLayers = 1);
     ~VlknSurface();
 
     Svga3VlknStatus allocate();
@@ -58,7 +61,13 @@ public:
     VkImageView imageView() const { return m_imageView; }
     VkImageView getRenderTargetView(uint32_t mip, uint32_t face, bool srgb = false);
     VkFormat viewFormat(bool srgb) const;
+    bool copyCompatibleFormat(const VlknSurface &destination) const;
     VkImageView sampledView(bool srgb);
+    bool isScanoutImage() const { return m_scanoutBackup.image != VK_NULL_HANDLE; }
+    void attachScanout(const FramebufferInfo &framebuffer);
+    Svga3VlknStatus detachScanout();
+    VkImageView sampledView(VkImageViewType type, uint32_t baseMip, uint32_t mipCount,
+                            uint32_t baseLayer, uint32_t layerCount, bool srgb, bool stencil = false);
     VkImageLayout currentLayout() const {
         if (m_subresourceLayouts.empty()) return m_currentLayout;
         for (auto layout:m_subresourceLayouts) if (layout!=m_subresourceLayouts[0]) return VK_IMAGE_LAYOUT_UNDEFINED;
@@ -79,13 +88,40 @@ public:
     void* bufferMapped() const { return m_bufferMapped; }
     size_t bufferSize() const { return m_bufferSize; }
     Svga3VlknStatus ensureBufferSize(size_t requiredSize);
+    static constexpr uint32_t streamOutputFlag = 1u << 26;
+    bool supportsStreamOutput() const {
+        return m_svgaFormat == SVGA3D_BUFFER && (m_flags & streamOutputFlag) &&
+               m_backend->hasTransformFeedback();
+    }
     uint64_t lastBoundDrawSerial() const { return m_lastBoundDrawSerial; }
-    void markBoundForDraw(uint64_t serial) { m_lastBoundDrawSerial = serial; }
+    void markBoundForDraw(uint64_t serial) {
+        m_lastBoundDrawSerial = serial;
+        m_boundRangeEnd = 0;
+    }
+    void markBoundRangeForDraw(uint64_t serial, size_t offset, size_t size);
+    struct IndexBounds {
+        uint32_t minimum = UINT32_MAX, maximum = 0;
+        bool hasIndices = false;
+    };
+    Svga3VlknStatus indexBounds(uint32_t offset, uint32_t count, uint32_t elementBytes,
+                               bool restart, IndexBounds &bounds);
+    void invalidateIndexBounds() { m_indexBounds.count = 0; }
+    struct StreamOutputRange {
+        uint32_t first = 0, end = 0, stride = 0;
+    };
+    const StreamOutputRange &streamOutputRange() const { return m_streamOutputRange; }
+    void markStreamOutputWrite(uint64_t serial, StreamOutputRange range) {
+        markBoundForDraw(serial);
+        m_lastStreamOutputWrite = serial;
+        invalidateIndexBounds();
+        m_streamOutputRange = range;
+    }
 
     uint32_t width() const { return m_width; }
     uint32_t height() const { return m_height; }
     uint32_t depth() const { return m_depth; }
     bool isVolumeImage() const { return m_depth > 1 || m_volumeImage; }
+    bool is1DImage() const { return m_flags & SVGA3D_SURFACE_1D; }
     uint32_t mipLevels() const { return m_mipLevels; }
     uint32_t viewMipLevels() const { return m_viewMipLevels; }
     /* Expand the sampled view to cover `levels` mip levels. Returns false
@@ -108,6 +144,7 @@ public:
     void setActive(bool active) { m_active = active; }
 
     const SurfaceMipLevel* getMipInfo(uint32_t mipLevel) const;
+    bool usesLinearDma(uint32_t mipLevel, uint32_t x = 0, uint32_t width = 0) const;
 
     /* Bytes currently charged against the device-wide surface budget for
      * this surface (initial estimate, grown by ensureBufferSize). */
@@ -153,7 +190,9 @@ public:
 
 private:
     bool isPackedDepth() const {
-        return m_svgaFormat == SVGA3D_Z_D24S8 || m_svgaFormat == SVGA3D_Z_D24S8_INT || m_svgaFormat == SVGA3D_Z_D24X8 || m_svgaFormat == SVGA3D_Z_DF24;
+        return m_svgaFormat == SVGA3D_Z_D24S8 || m_svgaFormat == SVGA3D_Z_D24S8_INT || m_svgaFormat == SVGA3D_Z_D24X8 || m_svgaFormat == SVGA3D_Z_DF24 ||
+               m_svgaFormat == SVGA3D_R24G8_TYPELESS || m_svgaFormat == SVGA3D_D24_UNORM_S8_UINT ||
+               m_svgaFormat == SVGA3D_D32_FLOAT_S8X24_UINT;
     }
     Svga3VlknStatus dmaPackedDepth(bool upload, uint32_t mipLevel, const SVGA3dBox *box,
                                   void *guestData, size_t guestStride, uint32_t face);
@@ -191,7 +230,9 @@ private:
     void *m_bufferMapped = nullptr;
     bool m_uploadDiscard = false, m_uploadUnsynchronized = false;
     size_t m_bufferSize;
-    uint64_t m_lastBoundDrawSerial = 0;
+    uint64_t m_lastBoundDrawSerial = 0, m_lastStreamOutputWrite = 0;
+    size_t m_boundRangeStart = 0, m_boundRangeEnd = 0;
+    StreamOutputRange m_streamOutputRange;
 
 
     /* Set when the constructor rejects guest parameters; allocate() then
@@ -201,9 +242,26 @@ private:
     /* Bytes charged against the device aggregate surface budget. */
     size_t m_budgetedBytes = 0;
     size_t estimatedBytes() const;
+    VkImageViewType defaultSampledViewType() const;
+
+    struct ScanoutBackup {
+        VkImage image = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    };
+    ScanoutBackup m_scanoutBackup;
+
+    struct IndexBoundsCache {
+        uint32_t offset = 0, count = 0, elementBytes = 0;
+        bool restart = false;
+        IndexBounds bounds;
+    };
+    IndexBoundsCache m_indexBounds;
 
     std::vector<SurfaceMipLevel> m_mips;
     std::unordered_map<uint64_t, VkImageView> m_rtViews;
+    std::map<std::array<uint32_t, 6>, VkImageView> m_sampledViews;
 };
 
 class VlknSurfaceManager {
@@ -223,7 +281,8 @@ public:
                                     uint32_t multisampleCount,
                                     SVGA3dTextureFilter autogenFilter,
                                     const SVGA3dSize *sizes,
-                                    uint32_t numSizes);
+                                    uint32_t numSizes,
+                                    uint32_t arrayLayers = 1);
 
     Svga3VlknStatus destroySurface(uint32_t sid);
     VlknSurface* getSurface(uint32_t sid);
@@ -241,7 +300,8 @@ public:
                          uint32_t srcMip = 0,
                          uint32_t srcFace = 0,
                          uint32_t dstMip = 0,
-                         uint32_t dstFace = 0);
+                         uint32_t dstFace = 0,
+                         bool dxImageCopy = false);
 
     Svga3VlknStatus stretchBlt(uint32_t srcSid,
                                uint32_t dstSid,
@@ -260,8 +320,13 @@ public:
                                const void *guestBuffer = nullptr,
                                size_t guestBufferSize = 0);
 
-    Svga3VlknStatus generateMipmaps(uint32_t sid, SVGA3dTextureFilter filter);
+    Svga3VlknStatus generateMipmaps(uint32_t sid, SVGA3dTextureFilter filter,
+                                    uint32_t firstMip = 0, uint32_t mipCount = VK_REMAINING_MIP_LEVELS,
+                                    uint32_t firstLayer = 0, uint32_t layerCount = VK_REMAINING_ARRAY_LAYERS,
+                                    bool deferCompletion = false);
 
+    Svga3VlknStatus presentScanoutImage(VlknSurface &surface, const FramebufferInfo &framebuffer,
+                                        const SVGA3dCopyRect &rect, bool deferSubmit);
     Svga3VlknStatus blitSurfaceToScreen(const SVGA3dSurfaceImageId &srcImage,
                                         const SVGASignedRect &srcRect,
                                         uint32_t destScreenId,
@@ -283,7 +348,21 @@ public:
     size_t count() const;
     uint32_t capacity() const { return m_capacity; }
 
+    /* Direct presents write the framebuffer asynchronously, and the display
+     * learns about a region only once its present has finished on the GPU.
+     * deliverPresents reports finished ones without blocking; finishPresents
+     * waits for any in flight that overlap framebuffer bytes [lo, hi) before
+     * the CPU touches them, then reports them. */
+    void deliverPresents(GuestMemoryManager *guestMem);
+    Svga3VlknStatus finishPresents(GuestMemoryManager *guestMem, size_t lo = 0, size_t hi = SIZE_MAX);
+
 private:
+    /* A GPU access to framebuffer bytes [lo, hi) in flight; when `notify`,
+     * `rect` is shown once it completes. */
+    struct PendingPresent { uint64_t serial; SVGA3dCopyRect rect; size_t lo, hi; bool notify; };
+    void notePendingPresent(size_t lo, size_t hi, const SVGA3dCopyRect &rect, bool notify);
+    void notePendingPresent(const FramebufferInfo &fb, const SVGA3dCopyRect &rect);
+    std::vector<PendingPresent> m_pendingPresents;
     VlknBackend *m_backend;
     VlknContextManager *m_contextMgr = nullptr;
     bool m_batchImageTransfers = false;

@@ -1,6 +1,7 @@
 /* Real wire numbers, namespace isolation, malformed packets and reset. */
 #include "svga3_device.h"
 #include "svga3_dx.h"
+#include "svga3_dx_shader.h"
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -18,6 +19,32 @@ static Svga3VlknStatus packet(Svga3VlknDevice *d, uint32_t cmd,
     return st;
 }
 int main() {
+    // ps_4_0: dcl_output o0.xyzw; mov o0.xyzw, l(1, 0, 0, 1); ret.
+    const uint32_t pixelShader[] = {
+        0x40, 14, 0x03000065, 0x001020f2, 0,
+        0x08000036, 0x001020f2, 0, 0x00004002, 0x3f800000, 0, 0, 0x3f800000,
+        0x0100003e,
+        0x08a92d12, 0, 1, 0, 0, 0, 15, 3, 0,
+    };
+    svga3_vlkn::DxShaderCode shader;
+    const size_t shaderWords = sizeof(pixelShader) / sizeof(*pixelShader);
+    CHECK(svga3_vlkn::compileDxShader(pixelShader, shaderWords, 2, shader) == SVGA3_VLKN_SUCCESS);
+    CHECK(shader.stage == VK_SHADER_STAGE_FRAGMENT_BIT);
+    CHECK(shader.outputMask == 1);
+    CHECK(!shader.spirv.empty() && shader.spirv.front() == 0x07230203);
+    CHECK(svga3_vlkn::compileDxShader(pixelShader, shaderWords, 1, shader) == SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER);
+    CHECK(svga3_vlkn::compileDxShader(pixelShader, shaderWords - 1, 2, shader) == SVGA3_VLKN_ERROR_SHADER_TRANSLATION);
+    CHECK(shader.stage == VK_SHADER_STAGE_FRAGMENT_BIT);
+
+    // mov o0.xyzw, x4096[0].xyzw, with no matching declaration.
+    const uint32_t invalidTemp[] = {
+        0x40, 12, 0x03000065, 0x001020f2, 0,
+        0x06000036, 0x001020f2, 0, 0x00203e46, 4096, 0,
+        0x0100003e,
+    };
+    CHECK(svga3_vlkn::compileDxShader(invalidTemp, std::size(invalidTemp), 2, shader) ==
+          SVGA3_VLKN_ERROR_SHADER_TRANSLATION);
+
     Svga3VlknConfig cfg{};
     cfg.forceMockBackend = true;
     cfg.maxContexts = 2;
@@ -27,12 +54,86 @@ int main() {
     CHECK(svga3_vlkn_context_create(d, cid) == SVGA3_VLKN_SUCCESS);
     // Literal wire opcodes ensure the fixtures do not mirror invented constants.
     CHECK(packet(d, 1143, &cid, 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.empty());
+    struct {
+        SVGA3dCmdDefineSurface command;
+        SVGA3dSize mip;
+    } surface{};
+    surface.command.sid = 1;
+    surface.command.format = SVGA3D_R32G32B32A32_FLOAT;
+    surface.command.face[0].numMipLevels = 1;
+    surface.mip = {4, 4, 1};
+    CHECK(packet(d, SVGA_3D_CMD_SURFACE_DEFINE, &surface, sizeof(surface)) ==
+          SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT);
+    CHECK(svga3_vlkn_device_set_guest_backed(d, true) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, SVGA_3D_CMD_SURFACE_DEFINE, &surface, sizeof(surface)) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1143, &cid, 4) == SVGA3_VLKN_SUCCESS);
     CHECK(d->dxContexts.count(cid) == 1);
     CHECK(d->contextMgr->getContext(cid) != nullptr);
     CHECK(packet(d, 1143, &cid, 4) == SVGA3_VLKN_ERROR_ALREADY_EXISTS);
     uint32_t second = 8, third = 9;
     CHECK(packet(d, 1143, &second, 4) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1143, &third, 4) == SVGA3_VLKN_ERROR_OUT_OF_MEMORY);
+    uint32_t bind[] = {cid, 3, 0};
+    CHECK(packet(d, 1145, bind, 8) == SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER);
+    CHECK(packet(d, 1145, bind, sizeof(bind)) == SVGA3_VLKN_ERROR_NOT_FOUND);
+    const uint32_t mob[] = {3, 7, 0, 0};
+    CHECK(packet(d, 1093, mob, sizeof(mob)) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1145, bind, sizeof(bind)) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(cid).mobid == 3);
+    const uint32_t restore[] = {second, 3, 1};
+    size_t read = 123;
+    CHECK(svga3_vlkn::svga3_dx_dispatch(d, 1145, (const uint8_t*)restore,
+                                       sizeof(restore), &read) == SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND);
+    CHECK(read == 0);
+    CHECK(d->dxContexts.at(second).mobid == SVGA3D_INVALID_ID);
+    bind[1] = SVGA3D_INVALID_ID;
+    CHECK(packet(d, 1145, bind, sizeof(bind)) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(cid).mobid == SVGA3D_INVALID_ID);
+    bind[1] = 3;
+    CHECK(packet(d, 1145, bind, sizeof(bind)) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1094, &mob[0], 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(cid).mobid == SVGA3D_INVALID_ID);
+    uint32_t batch[] = {1160, 4, 5, 1160, 4, 99, 1160, 4, 3};
+    size_t offset = 0;
+    CHECK(svga3_vlkn_command_buffer_execute(d, cid, batch, sizeof(batch), &offset) ==
+          SVGA3_VLKN_ERROR_INVALID_PARAM);
+    CHECK(offset == 12);
+    CHECK(d->dxContexts.at(cid).topology == 5);
+    CHECK(d->dxContexts.at(second).topology == 0);
+    CHECK(svga3_vlkn_command_buffer_execute(d, second, batch + 6, 12, &offset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(offset == 12);
+    CHECK(d->dxContexts.at(second).topology == 3);
+    CHECK(svga3_vlkn_command_buffer_execute(d, third, batch, sizeof(batch), &offset) ==
+          SVGA3_VLKN_ERROR_NOT_FOUND);
+    CHECK(offset == 0);
+    const svga3_vlkn::DxViewport viewports[] = {
+        {-2, 3, 640, 480, 1, 0}, {0, 0, 64, 64, 0, 1},
+    };
+    uint32_t viewportPacket[3 + sizeof(viewports) / 4] = {1174, 4 + sizeof(viewports), 0};
+    memcpy(viewportPacket + 3, viewports, sizeof(viewports));
+    CHECK(svga3_vlkn_command_buffer_execute(d, cid, viewportPacket, sizeof(viewportPacket), &offset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(cid).viewportCount == 2);
+    CHECK(d->dxContexts.at(cid).viewports[0].minDepth == 1);
+    CHECK(d->dxContexts.at(cid).viewports[1].width == 64);
+    CHECK(d->dxContexts.at(second).viewportCount == 0);
+    viewportPacket[3 + 6 + 2] = 0x7fc00000; // NaN width in the second viewport
+    CHECK(svga3_vlkn_command_buffer_execute(d, cid, viewportPacket, sizeof(viewportPacket), &offset) ==
+          SVGA3_VLKN_ERROR_INVALID_PARAM);
+    CHECK(offset == 0);
+    CHECK(d->dxContexts.at(cid).viewports[1].width == 64);
+
+    uint32_t scissorPacket[] = {1175, 20, 0, 0, 1, 80, 60};
+    CHECK(svga3_vlkn_command_buffer_execute(d, second, scissorPacket, sizeof(scissorPacket), &offset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(second).scissorCount == 1);
+    CHECK(d->dxContexts.at(second).scissors[0].right == 80);
+    const uint32_t scissorEmpty[] = {1175, 4, 0};
+    CHECK(svga3_vlkn_command_buffer_execute(d, second, scissorEmpty, sizeof(scissorEmpty), &offset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(second).scissorCount == 0);
     CHECK(packet(d, 1144, &cid, 4) == SVGA3_VLKN_SUCCESS);
     CHECK(d->contextMgr->getContext(cid) != nullptr);
     CHECK(packet(d, 1144, &cid, 4) == SVGA3_VLKN_ERROR_NOT_FOUND);
@@ -42,9 +143,8 @@ int main() {
     CHECK(packet(d, 1143, nullptr, 0) == SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER);
     uint32_t invalid = SVGA3D_INVALID_ID;
     CHECK(packet(d, 1143, &invalid, 4) == SVGA3_VLKN_ERROR_INVALID_PARAM);
-    size_t read = 123;
-    // Binding, real view-based RT/clear, presentblt and invented opcodes reject.
-    for (auto cmd : {1145u, 1161u, 1176u, 1180u, 1291u}) {
+    // Unimplemented opcodes reject.
+    for (auto cmd : {1180u, 1291u}) {
         CHECK(svga3_vlkn::processFifoPacket(d, cmd, (const uint8_t*)extra,
                                            sizeof(extra), &read) == SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND);
         CHECK(d->contextMgr->getContext(cid) != nullptr);
@@ -54,7 +154,7 @@ int main() {
     CHECK(packet(d, 1500, extra, 8) == SVGA3_VLKN_SUCCESS);
     CHECK(d->dxContexts.count(cid) == 0);
     // FIFO skips unsupported packets but must preserve framing for the next command.
-    CHECK(packet(d, 1161, extra, 8) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1180, extra, 8) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1143, &cid, 4) == SVGA3_VLKN_SUCCESS);
     // Unaligned payload is valid wire data; dispatch must copy rather than dereference.
     uint8_t unaligned[5]; memcpy(unaligned + 1, &cid, 4);

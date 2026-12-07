@@ -1,0 +1,12 @@
+DXVK v2.5.3 (c707d9026f33b6ab89639f154b6ac5f6326fa037)
+https://github.com/doitsujin/dxvk
+
+This subset contains DXVK's DXBC compiler and SPIR-V emitter. Adapted sources
+are marked in their headers. Local shims capture the shader and its resource
+bindings without DXVK's D3D, Vulkan device, or logging infrastructure.
+
+Local changes also check DXBC register indices before accessing analysis tables,
+accessing indexable temporaries, or allocating shared-memory register records.
+
+SPIRV-Headers 8b246ff75c6615ba4532fe4fde20f1be090c3764
+https://github.com/KhronosGroup/SPIRV-Headers

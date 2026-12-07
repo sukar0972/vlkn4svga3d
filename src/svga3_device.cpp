@@ -226,6 +226,11 @@ void svga3_vlkn_device_destroy(Svga3VlknDevice *dev)
         if (dev->surfaceMgr) {
             dev->surfaceMgr->setContextManager(nullptr);
         }
+        for (auto &[cid, context] : dev->dxContexts) {
+            svga3_vlkn::svga3_dx_release_draw_resources(dev, context);
+            svga3_vlkn::svga3_dx_release_queries(dev, context);
+        }
+        dev->dxContexts.clear();
         dev->guestMem.reset();
         dev->contextMgr.reset();
         dev->surfaceMgr.reset();
@@ -243,6 +248,10 @@ Svga3VlknStatus svga3_vlkn_device_reset(Svga3VlknDevice *dev)
         if (waitStatus != SVGA3_VLKN_SUCCESS) return waitStatus;
         waitStatus = dev->backend->releaseFramebufferImport();
         if (waitStatus != SVGA3_VLKN_SUCCESS) return waitStatus;
+    }
+    for (auto &[cid, context] : dev->dxContexts) {
+        svga3_vlkn::svga3_dx_release_draw_resources(dev, context);
+        svga3_vlkn::svga3_dx_release_queries(dev, context);
     }
     dev->dxContexts.clear();
     dev->gbSurfaces.clear();
@@ -270,6 +279,13 @@ Svga3VlknStatus svga3_vlkn_device_submit(Svga3VlknDevice *dev) {
     return dev->backend->submitCommandBuffer();
 }
 
+void svga3_vlkn_device_enable_bounded_waits(Svga3VlknDevice *dev)
+{
+    if (!dev || !dev->backend) return;
+    std::lock_guard<std::mutex> lock(dev->mutex);
+    dev->backend->enableBoundedWaits();
+}
+
 Svga3VlknStatus svga3_vlkn_device_set_async_fences(Svga3VlknDevice *dev, bool enabled) {
     if (!dev || !dev->backend || !dev->surfaceMgr) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
@@ -283,7 +299,7 @@ Svga3VlknStatus svga3_vlkn_device_export_completion_fd(Svga3VlknDevice *dev, int
     if (!dev || !dev->backend || !fd) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
     if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
-    return dev->backend->exportCompletionFd(fd);
+    return dev->backend->exportCompletionFd(fd, dev->guestBacked);
 }
 
 Svga3VlknStatus svga3_vlkn_device_wait_idle(Svga3VlknDevice *dev)
@@ -300,12 +316,72 @@ void svga3_vlkn_get_stats(Svga3VlknDevice *dev, Svga3VlknStats *outStats)
     *outStats = dev->stats;
 }
 
+static uint32_t queryDxCapability(Svga3VlknDevice *dev, uint32_t index)
+{
+    auto &backend = *dev->backend;
+    const auto &features = backend.features();
+    const auto &limits = backend.properties().limits;
+    switch (index) {
+    case 95: // DXCONTEXT
+    case 244: // SM41
+        return backend.hasGeometryShaders() && backend.hasTransformFeedback() && backend.timestampValidBits() &&
+               features.occlusionQueryPrecise && features.pipelineStatisticsQuery && limits.maxColorAttachments >= 8;
+    case 97: // DX_MAX_VERTEXBUFFERS
+        return std::min(32u, limits.maxVertexInputBindings);
+    case 98: // DX_MAX_CONSTANT_BUFFERS
+        return std::min(16u, limits.maxPerStageDescriptorUniformBuffers);
+    }
+
+    constexpr uint32_t supported = 1 << 0, sample = 1 << 1, color = 1 << 2, depth = 1 << 3;
+    constexpr uint32_t blend = 1 << 4, mip = 1 << 5, array = 1 << 6, volume = 1 << 7, vertex = 1 << 8;
+    if (index < 100 || index > 243) return 0;
+    auto format = static_cast<SVGA3dSurfaceFormat>(index - 99);
+    uint32_t flags = svga3_vlkn::svga3_dx_supports_vertex_format(backend, format) ? supported | vertex : 0;
+    const bool aliasDepth24 = format == SVGA3D_R24_UNORM_X8 || format == SVGA3D_X24_G8_UINT;
+    const bool aliasDepth32 = format == SVGA3D_R32_FLOAT_X8X24 || format == SVGA3D_X32_G8X24_UINT;
+    if (aliasDepth24) format = SVGA3D_D24_UNORM_S8_UINT;
+    if (aliasDepth32) format = SVGA3D_D32_FLOAT_S8X24_UINT;
+    if (format == SVGA3D_BUFFER) return supported;
+    const auto vkFormat = svga3_format_to_vk(format);
+    if (vkFormat == VK_FORMAT_UNDEFINED ||
+        (svga3_vlkn::svga3_format_is_compressed(format) && !features.textureCompressionBC)) return flags;
+    VkFormatProperties properties{};
+    backend.dispatch().vkGetPhysicalDeviceFormatProperties(backend.physicalDevice(), vkFormat, &properties);
+    const auto available = properties.optimalTilingFeatures;
+    if (!(available & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) return flags;
+
+    flags |= supported | sample;
+    if (aliasDepth24 || aliasDepth32) return flags;
+    if (available & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) flags |= color;
+    if (available & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) flags |= depth;
+    if (available & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) flags |= blend;
+    if (limits.maxImageDimension2D > 1) flags |= mip;
+    if (limits.maxImageArrayLayers > 1) flags |= array;
+    if (!svga3_vlkn::svga3_format_is_depth_stencil(format) && backend.dispatch().vkGetInstanceProcAddr) {
+        auto queryImage = reinterpret_cast<PFN_vkGetPhysicalDeviceImageFormatProperties>(
+            backend.dispatch().vkGetInstanceProcAddr(backend.instance(), "vkGetPhysicalDeviceImageFormatProperties"));
+        VkImageUsageFlags usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                  VK_IMAGE_USAGE_SAMPLED_BIT;
+        if (flags & color) usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        VkImageFormatProperties image{};
+        if (queryImage && queryImage(backend.physicalDevice(), vkFormat, VK_IMAGE_TYPE_3D,
+            VK_IMAGE_TILING_OPTIMAL, usage, VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT, &image) == VK_SUCCESS)
+            flags |= volume;
+    }
+    return flags;
+}
+
 uint32_t svga3_vlkn_query_cap(Svga3VlknDevice *dev, uint32_t capIndex, uint32_t *outCapValue)
 {
     if (!outCapValue) return 0;
     *outCapValue = 0;
     if (!dev || !dev->backend) return 0;
     std::lock_guard<std::mutex> lock(dev->mutex);
+
+    if (dev->guestBacked && capIndex >= 95) {
+        *outCapValue = queryDxCapability(dev, capIndex);
+        return *outCapValue != 0;
+    }
 
     for (size_t i = 0; i < sizeof(kDeviceCaps) / sizeof(kDeviceCaps[0]); ++i) {
         if (kDeviceCaps[i].id == capIndex) {
@@ -610,6 +686,8 @@ Svga3VlknStatus svga3_vlkn_surface_blit_to_screen(Svga3VlknDevice *dev,
     if (!dev || !dev->surfaceMgr || !srcImage || !srcRect || !destRect) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
     if (dev->backend->isDeviceLost()) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    const auto scanout = svga3_vlkn::svga3_gb_detach_scanout(dev);
+    if (scanout != SVGA3_VLKN_SUCCESS) return scanout;
     if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
     return dev->surfaceMgr->blitSurfaceToScreen(*srcImage, *srcRect, destScreenId, *destRect, clipRects, numClipRects, dev->guestMem.get());
 }
@@ -622,6 +700,8 @@ Svga3VlknStatus svga3_vlkn_surface_present(Svga3VlknDevice *dev,
     if (!dev || !dev->surfaceMgr) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
     if (dev->backend->isDeviceLost()) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    const auto scanout = svga3_vlkn::svga3_gb_detach_scanout(dev);
+    if (scanout != SVGA3_VLKN_SUCCESS) return scanout;
     if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
     return dev->surfaceMgr->present(sid, rects, numRects, dev->guestMem.get());
 }
@@ -1025,17 +1105,55 @@ Svga3VlknStatus svga3_vlkn_device_set_framebuffer(
     /* An imported framebuffer only goes stale when its memory changes;
      * integrations may re-register the same framebuffer for every packet. */
     const auto &current = dev->guestMem->getFramebuffer();
-    if (dev->backend && (current.hva != fbHva || current.size != fbSize)) {
-        auto status = dev->backend->releaseFramebufferImport();
+    const bool memoryChanged = current.hva != fbHva || current.size != fbSize;
+    if (memoryChanged || current.width != width || current.height != height || current.pitch != pitch ||
+        current.bpp != (bpp > 8 ? bpp / 8 : bpp)) {
+        auto status = svga3_vlkn::svga3_gb_detach_scanout(dev);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+        if (dev->surfaceMgr) {
+            status = dev->surfaceMgr->finishPresents(nullptr);
+            if (status != SVGA3_VLKN_SUCCESS) return status;
+        }
+    }
+    if (dev->backend && memoryChanged) {
+        const auto status = dev->backend->releaseFramebufferImport();
         if (status != SVGA3_VLKN_SUCCESS) return status;
     }
     return dev->guestMem->setFramebuffer(fbHva, fbGpa, fbSize, width, height, pitch, bpp);
+}
+
+Svga3VlknStatus svga3_vlkn_device_set_vram(Svga3VlknDevice *dev, void *hva, uint64_t gpa, size_t size)
+{
+    if (!dev || !dev->guestMem) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    std::lock_guard<std::mutex> lock(dev->mutex);
+    return dev->guestMem->setVram(hva, gpa, size);
+}
+
+Svga3VlknStatus svga3_vlkn_device_finish_presents(Svga3VlknDevice *dev)
+{
+    if (!dev || !dev->surfaceMgr) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    std::lock_guard<std::mutex> lock(dev->mutex);
+    const auto status = svga3_vlkn::svga3_gb_detach_scanout(dev);
+    if (status != SVGA3_VLKN_SUCCESS) return status;
+    return dev->surfaceMgr->finishPresents(dev->guestMem.get());
+}
+
+Svga3VlknStatus svga3_vlkn_device_deliver_presents(Svga3VlknDevice *dev)
+{
+    if (!dev || !dev->surfaceMgr) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    std::lock_guard<std::mutex> lock(dev->mutex);
+    dev->surfaceMgr->deliverPresents(dev->guestMem.get());
+    return SVGA3_VLKN_SUCCESS;
 }
 
 Svga3VlknStatus svga3_vlkn_device_set_guest_backed(Svga3VlknDevice *dev, bool enabled)
 {
     if (!dev) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
+    if (!enabled) {
+        const auto status = svga3_vlkn::svga3_gb_detach_scanout(dev);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
     dev->guestBacked = enabled;
     return SVGA3_VLKN_SUCCESS;
 }
@@ -1044,6 +1162,10 @@ Svga3VlknStatus svga3_vlkn_device_set_framebuffer_import(Svga3VlknDevice *dev, b
 {
     if (!dev || !dev->backend) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
+    if (!enabled) {
+        const auto status = svga3_vlkn::svga3_gb_detach_scanout(dev);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
     return dev->backend->enableFramebufferImport(enabled);
 }
 
@@ -1053,6 +1175,14 @@ Svga3VlknStatus svga3_vlkn_device_set_scanout_offset(
 {
     if (!dev || !dev->guestMem) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
+    if (dev->guestMem->getFramebuffer().scanoutOffset != scanoutOffset) {
+        auto status = svga3_vlkn::svga3_gb_detach_scanout(dev);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+        if (dev->surfaceMgr) {
+            status = dev->surfaceMgr->finishPresents(nullptr);
+            if (status != SVGA3_VLKN_SUCCESS) return status;
+        }
+    }
     return dev->guestMem->setScanoutOffset(scanoutOffset);
 }
 

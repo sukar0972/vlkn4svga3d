@@ -221,9 +221,19 @@ Svga3VlknStatus defineSurface(::Svga3VlknDevice *dev, uint32_t sid, uint32_t fla
                               uint32_t mips, uint32_t samples, uint32_t filter,
                               const Svga3GbSize &size, uint32_t arraySize) {
     const bool cube = (flags & SVGA3D_SURFACE_CUBEMAP) != 0;
-    if (!cube && arraySize > 1) {
-        log_msg("[libqemu_svga3d] GB surface %u: texture arrays need the DX path\n", sid);
-        return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
+    const uint32_t layers = cube ? 6 : std::max(1u, arraySize);
+    if (layers > dev->backend->properties().limits.maxImageArrayLayers ||
+        (!cube && layers > 1 && (size.depth > 1 || format == SVGA3D_BUFFER)) ||
+        (cube && arraySize > 1 && arraySize != 6))
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    if (flags & (1u << 24)) flags |= SVGA3D_SURFACE_HINT_RENDERTARGET;
+    if (flags & (1u << 25)) flags |= SVGA3D_SURFACE_HINT_DEPTHSTENCIL;
+    // Mesa declares storage for these depth textures as typeless and selects
+    // the concrete Vulkan-compatible depth format in the attachment view.
+    if (flags & SVGA3D_SURFACE_HINT_DEPTHSTENCIL) {
+        if (format == SVGA3D_R16_TYPELESS) format = SVGA3D_D16_UNORM;
+        if (format == SVGA3D_R32_TYPELESS) format = SVGA3D_D32_FLOAT;
+        if (format == SVGA3D_R32G8X24_TYPELESS) format = SVGA3D_D32_FLOAT_S8X24_UINT;
     }
     mips = std::max(mips, 1u);
     if (mips > SVGA3_MAX_MIP_LEVELS || !size.width || !size.height) return SVGA3_VLKN_ERROR_INVALID_PARAM;
@@ -239,13 +249,13 @@ Svga3VlknStatus defineSurface(::Svga3VlknDevice *dev, uint32_t sid, uint32_t fla
             sizes.push_back(s);
         }
     Svga3VlknStatus st = dev->surfaceMgr->defineSurfaceV2(sid, flags, static_cast<SVGA3dSurfaceFormat>(format),
-        samples, static_cast<SVGA3dTextureFilter>(filter), sizes.data(), uint32_t(sizes.size()));
+        samples, static_cast<SVGA3dTextureFilter>(filter), sizes.data(), uint32_t(sizes.size()), layers);
     if (st != SVGA3_VLKN_SUCCESS) return st;   /* a failed redefine keeps the old state */
     svga3_gb_forget_surface(dev, sid);
     dev->stats.surfacesCreated++;
     GbSurface rec;
     rec.format = format; rec.width = size.width; rec.height = size.height;
-    rec.depth = std::max(size.depth, 1u); rec.mipLevels = mips; rec.faces = faces;
+    rec.depth = std::max(size.depth, 1u); rec.mipLevels = mips; rec.faces = layers;
     dev->gbSurfaces[sid] = rec;
     return SVGA3_VLKN_SUCCESS;
 }
@@ -263,7 +273,7 @@ void forgetShaderEverywhere(::Svga3VlknDevice *dev, uint32_t shid, uint32_t type
     }
 }
 
-Svga3VlknStatus updateScreenTarget(::Svga3VlknDevice *dev, const Svga3GbUpdateScreenTarget &cmd) {
+Svga3VlknStatus updateScreenTarget(::Svga3VlknDevice *dev, const Svga3GbUpdateScreenTarget &cmd, bool deferPresent) {
     auto it = dev->screenTargets.find(cmd.stid);
     if (it == dev->screenTargets.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
     const GbScreenTarget &t = it->second;
@@ -296,10 +306,31 @@ Svga3VlknStatus updateScreenTarget(::Svga3VlknDevice *dev, const Svga3GbUpdateSc
     SVGASignedRect rect{};
     rect.left = int32_t(x0); rect.top = int32_t(y0); rect.right = int32_t(x1); rect.bottom = int32_t(y1);
     if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
+    auto *surface = dev->surfaceMgr->getSurface(t.sid);
+    if (surface && surface->isScanoutImage()) {
+        const auto &fb = dev->guestMem->getFramebuffer();
+        const SVGA3dCopyRect region{uint32_t(x0), uint32_t(y0), uint32_t(x1 - x0), uint32_t(y1 - y0),
+                                    uint32_t(x0), uint32_t(y0)};
+        return dev->surfaceMgr->presentScanoutImage(*surface, fb, region, deferPresent);
+    }
     return dev->surfaceMgr->blitSurfaceToScreen(image, rect, 0, rect, nullptr, 0, dev->guestMem.get());
 }
 
 } // namespace
+
+Svga3VlknStatus svga3_gb_detach_scanout(::Svga3VlknDevice *dev)
+{
+    auto target = dev->screenTargets.find(0);
+    if (target == dev->screenTargets.end() || !target->second.bound) return SVGA3_VLKN_SUCCESS;
+    auto *surface = dev->surfaceMgr->getSurface(target->second.sid);
+    if (!surface || !surface->isScanoutImage()) return SVGA3_VLKN_SUCCESS;
+    if (dev->contextMgr) {
+        const auto status = dev->contextMgr->invalidateSurface(surface->sid());
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+        dev->contextMgr->endAllRenderPasses();
+    }
+    return surface->detachScanout();
+}
 
 void svga3_gb_forget_context(::Svga3VlknDevice *dev, uint32_t cid) {
     if (!dev) return;
@@ -311,6 +342,7 @@ void svga3_gb_forget_context(::Svga3VlknDevice *dev, uint32_t cid) {
 void svga3_gb_forget_surface(::Svga3VlknDevice *dev, uint32_t sid) {
     if (!dev) return;
     dev->gbSurfaces.erase(sid);
+    svga3_dx_forget_surface(dev, sid);
     for (auto &[stid, t] : dev->screenTargets)
         if (t.bound && t.sid == sid) t.bound = false;
 }
@@ -342,7 +374,7 @@ Svga3VlknStatus svga3_gb_prepare_shader(::Svga3VlknDevice *dev, uint32_t cid, ui
 }
 
 Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const uint8_t *payload,
-                                size_t payloadSize, size_t *bytesRead) {
+                                size_t payloadSize, size_t *bytesRead, bool deferPresent) {
     if (!svga3_gb_is_command(cmd)) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
     if (!dev || !bytesRead || (!payload && payloadSize) || !dev->guestMem || !dev->surfaceMgr || !dev->contextMgr)
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
@@ -381,6 +413,22 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
             if (s.mobid == c.mobid) s.mobid = SVGA3D_MOBID_INVALID;
         for (auto it = dev->gbContextMob.begin(); it != dev->gbContextMob.end();)
             it = it->second == c.mobid ? dev->gbContextMob.erase(it) : std::next(it);
+        for (auto &[cid, context] : dev->dxContexts) {
+            if (context.mobid == c.mobid) context.mobid = SVGA3D_MOBID_INVALID;
+            if (context.queryMob == c.mobid) context.queryMob = SVGA3D_MOBID_INVALID;
+            for (auto &table : context.cotableMobs) {
+                if (table == c.mobid) table = SVGA3D_MOBID_INVALID;
+            }
+            for (auto &[id, shader] : context.shaders) {
+                if (shader.mobid == c.mobid) {
+                    shader.mobid = SVGA3D_MOBID_INVALID;
+                    shader.offset = 0;
+                }
+            }
+            for (auto &[id, query] : context.queries) {
+                if (query.mobid == c.mobid) query.mobid = SVGA3D_MOBID_INVALID;
+            }
+        }
         Svga3VlknStatus st = mem.destroyMob(c.mobid);
         return st == SVGA3_VLKN_ERROR_NOT_FOUND ? SVGA3_VLKN_SUCCESS : st;
     }
@@ -646,6 +694,8 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
             if (!warned) { warned = true; log_msg("[libqemu_svga3d] screen target %u at %d,%d: only one display is supported\n", c.stid, c.xRoot, c.yRoot); }
             return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
         }
+        const auto status = svga3_gb_detach_scanout(dev);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
         GbScreenTarget t;
         t.width = c.width; t.height = c.height; t.xRoot = c.xRoot; t.yRoot = c.yRoot;
         dev->screenTargets[c.stid] = t;
@@ -653,6 +703,10 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
     }
     case SVGA_3D_CMD_DESTROY_GB_SCREENTARGET: {
         READ(Svga3GbStid, c);
+        if (!c.stid) {
+            const auto status = svga3_gb_detach_scanout(dev);
+            if (status != SVGA3_VLKN_SUCCESS) return status;
+        }
         dev->screenTargets.erase(c.stid);
         return SVGA3_VLKN_SUCCESS;
     }
@@ -661,14 +715,25 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
         auto it = dev->screenTargets.find(c.stid);
         if (it == dev->screenTargets.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
         GbScreenTarget &t = it->second;
-        t.bound = c.image.sid != SVGA3D_INVALID_ID;
-        if (t.bound && !dev->surfaceMgr->getSurface(c.image.sid)) { t.bound = false; return SVGA3_VLKN_ERROR_NOT_FOUND; }
+        auto *surface = c.image.sid == SVGA3D_INVALID_ID ? nullptr : dev->surfaceMgr->getSurface(c.image.sid);
+        if (c.image.sid != SVGA3D_INVALID_ID && !surface) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        if (t.bound && t.sid == c.image.sid && t.face == c.image.face && t.mip == c.image.mipmap)
+            return SVGA3_VLKN_SUCCESS;
+        const auto status = svga3_gb_detach_scanout(dev);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+        t.bound = surface != nullptr;
         t.sid = c.image.sid; t.face = c.image.face; t.mip = c.image.mipmap;
+        const auto &fb = dev->guestMem->getFramebuffer();
+        if (!c.stid && surface && !t.face && !t.mip && t.width == fb.width && t.height == fb.height &&
+            fb.hva != dev->guestMem->getVram().hva) {
+            if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
+            surface->attachScanout(fb);
+        }
         return SVGA3_VLKN_SUCCESS;
     }
     case SVGA_3D_CMD_UPDATE_GB_SCREENTARGET: {
         READ(Svga3GbUpdateScreenTarget, c);
-        return updateScreenTarget(dev, c);
+        return updateScreenTarget(dev, c, deferPresent);
     }
     default:
         /* Recognised but unused by VGPU9 guests (GART, screen DMA, MOB fences). */

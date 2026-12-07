@@ -24,9 +24,9 @@ without that dependency fails instead of silently selecting another renderer.
 The adapter accepts legacy 3D commands, GMR2 mappings and completion fences.
 QEMU retains its existing legacy 2D and cursor handlers. Guest-memory transfers
 preflight RAM ranges and reject MMIO before copying; writes mark RAM dirty.
-Framebuffer presentation uses the PCI VRAM mapping and QEMU display callbacks.
-An end-of-batch submit allows work to overlap; fence completion still waits for
-all earlier work. No DX rendering or screen-object capability is advertised.
+Framebuffer presentation uses QEMU display callbacks. An end-of-batch submit
+allows work to overlap. Fence completion still waits for all earlier work.
+The default renderer uses the VGPU9 protocol.
 
 `test_native.py` drives the real PCI device through qtest and QMP. It checks
 Vulkan framebuffer pixels, guest-RAM DMA in both directions, wrapped and
@@ -36,12 +36,12 @@ repeats after a full machine reset. It is a bare-metal protocol test, not a
 Linux desktop boot. Both paths use lavapipe with Vulkan synchronization
 validation; logs and results are retained in the output directory.
 
-`vlkn-dx=on` (experimental, off by default) additionally advertises guest-backed
-objects: memory objects (MOBs), guest-backed surfaces, contexts, shaders and
-queries, and screen-target display. Linux guests then use those paths; DX
-(VGPU10) rendering is not advertised yet. Accuracy matches the default path,
-but presentation is currently about four times slower because screen targets
-copy each frame from VRAM to the GPU and back.
+`vlkn-dx=on` is experimental and defaults to off. It enables guest-backed
+objects and screen-target display. On Vulkan devices with the required features,
+it also advertises physical command buffers and SM4.1, which Linux vmwgfx and
+Mesa use to select VGPU10. The command and shader coverage is incomplete.
+Matching screen targets can use QEMU's scanout directly as a linear Vulkan
+image. Other targets present via a GPU copy into the host scanout buffer.
 
 Migration and snapshots are explicitly blocked because renderer state is not
 serialized. Device loss requires restarting QEMU to recreate the Vulkan device.

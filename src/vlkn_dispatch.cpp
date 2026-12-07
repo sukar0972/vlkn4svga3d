@@ -154,6 +154,7 @@ bool vlkn_dispatch_init_device(VlknDispatchTable *table, VkInstance instance, Vk
     LOAD_DEV(vkCmdBindIndexBuffer);
     LOAD_DEV(vkCmdDraw);
     LOAD_DEV(vkCmdDrawIndexed);
+    LOAD_DEV(vkCmdClearDepthStencilImage);
     LOAD_DEV(vkCmdClearColorImage);
     LOAD_DEV(vkCmdClearAttachments);
     LOAD_DEV(vkCmdPipelineBarrier);
@@ -167,6 +168,7 @@ bool vlkn_dispatch_init_device(VlknDispatchTable *table, VkInstance instance, Vk
     LOAD_DEV(vkDestroyQueryPool);
     LOAD_DEV(vkCmdBeginQuery);
     LOAD_DEV(vkCmdEndQuery);
+    LOAD_DEV(vkCmdWriteTimestamp);
     LOAD_DEV(vkCmdResetQueryPool);
     LOAD_DEV(vkGetQueryPoolResults);
 

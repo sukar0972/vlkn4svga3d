@@ -18,12 +18,14 @@ static VkComponentMapping sampleComponents(SVGA3dSurfaceFormat format) {
     VkComponentMapping identity = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
         VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
     switch (format) {
-        case SVGA3D_X8R8G8B8: case SVGA3D_X1R5G5B5:
+        case SVGA3D_X8R8G8B8: case SVGA3D_X1R5G5B5: case SVGA3D_B8G8R8X8_UNORM:
+        case SVGA3D_B8G8R8X8_TYPELESS: case SVGA3D_B8G8R8X8_UNORM_SRGB:
             identity.a = VK_COMPONENT_SWIZZLE_ONE; return identity;
         case SVGA3D_LUMINANCE8: case SVGA3D_LUMINANCE16:
             return {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_ONE};
         case SVGA3D_LUMINANCE8_ALPHA8:
             return {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G};
+        case SVGA3D_A8_UNORM:
         case SVGA3D_ALPHA8:
             return {VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_R};
         default: return identity;
@@ -34,10 +36,15 @@ size_t svga3_format_bytes_per_pixel(SVGA3dSurfaceFormat format) {
     switch (format) {
         case SVGA3D_BUFFER:
         case SVGA3D_LUMINANCE8:
+        case SVGA3D_A8_UNORM:
         case SVGA3D_ALPHA8:
+        case SVGA3D_R8_UNORM:
+        case SVGA3D_R8_SNORM:
             return 1;
 
         case SVGA3D_R5G6B5:
+        case SVGA3D_B5G6R5_UNORM:
+        case SVGA3D_B5G5R5A1_UNORM:
         case SVGA3D_X1R5G5B5:
         case SVGA3D_A1R5G5B5:
         case SVGA3D_A4R4G4B4:
@@ -50,10 +57,28 @@ size_t svga3_format_bytes_per_pixel(SVGA3dSurfaceFormat format) {
         case SVGA3D_V8U8:
         case SVGA3D_CxV8U8:
         case SVGA3D_R_S10E5:
+        case SVGA3D_R8G8_UNORM:
+        case SVGA3D_R16_UNORM:
+        case SVGA3D_R16_SNORM:
+        case SVGA3D_R8G8_SNORM:
+        case SVGA3D_R16_FLOAT:
+        case SVGA3D_D16_UNORM:
             return 2;
 
         case SVGA3D_X8R8G8B8:
         case SVGA3D_A8R8G8B8:
+        case SVGA3D_B8G8R8A8_TYPELESS:
+        case SVGA3D_B8G8R8X8_TYPELESS:
+        case SVGA3D_B8G8R8A8_UNORM_SRGB:
+        case SVGA3D_B8G8R8X8_UNORM_SRGB:
+        case SVGA3D_B8G8R8A8_UNORM:
+        case SVGA3D_B8G8R8X8_UNORM:
+        case SVGA3D_R24G8_TYPELESS:
+        case SVGA3D_D24_UNORM_S8_UINT:
+        case SVGA3D_D32_FLOAT:
+        case SVGA3D_R32_FLOAT:
+        case SVGA3D_R10G10B10A2_UINT:
+        case SVGA3D_R11G11B10_FLOAT:
         case SVGA3D_Z_D32:
         case SVGA3D_Z_D24S8:
         case SVGA3D_Z_D24X8:
@@ -64,30 +89,62 @@ size_t svga3_format_bytes_per_pixel(SVGA3dSurfaceFormat format) {
         case SVGA3D_BUMPX8L8V8U8:
         case SVGA3D_X8L8V8U8:
         case SVGA3D_Q8W8V8U8:
+        case SVGA3D_R8G8B8A8_TYPELESS:
+        case SVGA3D_R8G8B8A8_UNORM_SRGB:
         case SVGA3D_R8G8B8A8_UNORM:
         case SVGA3D_R_S23E8:
         case SVGA3D_RG_S10E5:
         case SVGA3D_V16U16:
         case SVGA3D_G16R16:
+        case SVGA3D_R9G9B9E5_SHAREDEXP:
+        case SVGA3D_R10G10B10A2_UNORM:
+        case SVGA3D_R16G16_FLOAT:
+        case SVGA3D_R16G16_SNORM:
+        case SVGA3D_R16G16_UNORM:
+        case SVGA3D_R8G8B8A8_SNORM:
             return 4;
 
         case SVGA3D_ARGB_S10E5:
         case SVGA3D_RG_S23E8:
         case SVGA3D_A16B16G16R16:
+        case SVGA3D_R16G16B16A16_FLOAT:
+        case SVGA3D_D32_FLOAT_S8X24_UINT:
+        case SVGA3D_R16G16B16A16_SNORM:
+        case SVGA3D_R16G16B16A16_UNORM:
+        case SVGA3D_R32G32_FLOAT:
             return 8;
 
+        case SVGA3D_R32G32B32_FLOAT:
+            return 12;
+
         case SVGA3D_ARGB_S23E8:
+        case SVGA3D_R32G32B32A32_FLOAT:
             return 16;
 
         case SVGA3D_DXT1:
+        case SVGA3D_BC1_TYPELESS:
+        case SVGA3D_BC1_UNORM:
+        case SVGA3D_BC1_UNORM_SRGB:
+        case SVGA3D_BC4_TYPELESS:
         case SVGA3D_BC4_UNORM:
+        case SVGA3D_DX_BC4_UNORM:
+        case SVGA3D_BC4_SNORM:
             return 8; /* 8 bytes per 4x4 block */
 
         case SVGA3D_DXT2:
         case SVGA3D_DXT3:
         case SVGA3D_DXT4:
         case SVGA3D_DXT5:
+        case SVGA3D_BC2_TYPELESS:
+        case SVGA3D_BC2_UNORM:
+        case SVGA3D_BC2_UNORM_SRGB:
+        case SVGA3D_BC3_TYPELESS:
+        case SVGA3D_BC3_UNORM:
+        case SVGA3D_BC3_UNORM_SRGB:
+        case SVGA3D_BC5_TYPELESS:
         case SVGA3D_BC5_UNORM:
+        case SVGA3D_DX_BC5_UNORM:
+        case SVGA3D_BC5_SNORM:
             return 16; /* 16 bytes per 4x4 block */
 
         default:
@@ -99,6 +156,9 @@ bool svga3_format_has_stencil(SVGA3dSurfaceFormat format) {
     switch (format) {
         case SVGA3D_Z_D24S8:
         case SVGA3D_Z_D24S8_INT:
+        case SVGA3D_R24G8_TYPELESS:
+        case SVGA3D_D24_UNORM_S8_UINT:
+        case SVGA3D_D32_FLOAT_S8X24_UINT:
             return true;
         default:
             return false;
@@ -107,7 +167,9 @@ bool svga3_format_has_stencil(SVGA3dSurfaceFormat format) {
 
 bool svga3_format_is_depth_stencil(SVGA3dSurfaceFormat format) {
     switch (format) {
+        case SVGA3D_D32_FLOAT:
         case SVGA3D_Z_D32:
+        case SVGA3D_D16_UNORM:
         case SVGA3D_Z_D16:
         case SVGA3D_Z_D24S8:
         case SVGA3D_Z_D15S1:
@@ -115,6 +177,9 @@ bool svga3_format_is_depth_stencil(SVGA3dSurfaceFormat format) {
         case SVGA3D_Z_DF16:
         case SVGA3D_Z_DF24:
         case SVGA3D_Z_D24S8_INT:
+        case SVGA3D_R24G8_TYPELESS:
+        case SVGA3D_D24_UNORM_S8_UINT:
+        case SVGA3D_D32_FLOAT_S8X24_UINT:
             return true;
         default:
             return false;
@@ -128,8 +193,23 @@ bool svga3_format_is_compressed(SVGA3dSurfaceFormat format) {
         case SVGA3D_DXT3:
         case SVGA3D_DXT4:
         case SVGA3D_DXT5:
+        case SVGA3D_BC1_TYPELESS:
+        case SVGA3D_BC1_UNORM:
+        case SVGA3D_BC1_UNORM_SRGB:
+        case SVGA3D_BC2_TYPELESS:
+        case SVGA3D_BC2_UNORM:
+        case SVGA3D_BC2_UNORM_SRGB:
+        case SVGA3D_BC3_TYPELESS:
+        case SVGA3D_BC3_UNORM:
+        case SVGA3D_BC3_UNORM_SRGB:
+        case SVGA3D_BC4_TYPELESS:
         case SVGA3D_BC4_UNORM:
+        case SVGA3D_DX_BC4_UNORM:
+        case SVGA3D_BC4_SNORM:
+        case SVGA3D_BC5_TYPELESS:
         case SVGA3D_BC5_UNORM:
+        case SVGA3D_DX_BC5_UNORM:
+        case SVGA3D_BC5_SNORM:
             return true;
         default:
             return false;
@@ -143,7 +223,8 @@ VlknSurface::VlknSurface(VlknBackend *backend,
                          const SVGA3dSize *sizes,
                          uint32_t numSizes,
                          uint32_t multisampleCount,
-                         SVGA3dTextureFilter autogenFilter)
+                         SVGA3dTextureFilter autogenFilter,
+                         uint32_t arrayLayers)
     : m_backend(backend)
     , m_sid(sid)
     , m_flags(surfaceFlags)
@@ -152,6 +233,7 @@ VlknSurface::VlknSurface(VlknBackend *backend,
     , m_width(0)
     , m_height(0)
     , m_depth(1)
+    , m_volumeImage((surfaceFlags & SVGA3D_SURFACE_VOLUME) != 0)
     , m_mipLevels(1)
     , m_arrayLayers(1)
     , m_multisampleCount(multisampleCount ? multisampleCount : 1)
@@ -168,7 +250,7 @@ VlknSurface::VlknSurface(VlknBackend *backend,
     , m_bufferMemory(VK_NULL_HANDLE)
     , m_bufferSize(0)
 {
-    m_vkFormat = (VkFormat)svga3d_to_vk_format((uint32_t)format);
+    m_vkFormat = svga3_format_to_vk(format);
 
     m_isDepthStencil = svga3_format_is_depth_stencil(format);
     m_isCubeMap = (surfaceFlags & SVGA3D_SURFACE_CUBEMAP) != 0;
@@ -204,7 +286,7 @@ VlknSurface::VlknSurface(VlknBackend *backend,
             m_mipLevels = numSizes / 6;
             if (m_mipLevels == 0) m_mipLevels = 1;
         } else {
-            m_arrayLayers = 1;
+            m_arrayLayers = arrayLayers;
             m_mipLevels = numSizes;
         }
         if (m_mipLevels == 0 || m_mipLevels > SVGA3_MAX_MIP_LEVELS) {
@@ -341,7 +423,9 @@ Svga3VlknStatus VlknSurface::allocate() {
         Svga3VlknStatus st = m_backend->createBuffer(
             m_bufferSize,
             VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-            VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+            (m_svgaFormat == SVGA3D_BUFFER ? VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT : 0) |
+            (supportsStreamOutput() ? VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT : 0),
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
             &m_buffer, &m_bufferMemory
         );
@@ -355,13 +439,15 @@ Svga3VlknStatus VlknSurface::allocate() {
         return st;
     }
 
-    if (m_isCubeMap && (m_width != m_height || m_depth != 1)) {
+    if ((m_isCubeMap && (m_width != m_height || isVolumeImage())) ||
+        (isVolumeImage() && (m_arrayLayers != 1 || m_multisampleCount > 1)) ||
+        (is1DImage() && (m_height != 1 || isVolumeImage() || m_isCubeMap || m_multisampleCount > 1)))
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
-    }
     const auto &limits = m_backend->properties().limits;
-    const uint32_t maxDim = m_isCubeMap ? limits.maxImageDimensionCube
-        : ((m_depth > 1 || m_volumeImage) ? limits.maxImageDimension3D : limits.maxImageDimension2D);
-    if (m_width > maxDim || m_height > maxDim || ((m_depth > 1 || m_volumeImage) && m_depth > maxDim)) {
+    const uint32_t maxDim = m_isCubeMap ? limits.maxImageDimensionCube :
+        isVolumeImage() ? limits.maxImageDimension3D :
+        is1DImage() ? limits.maxImageDimension1D : limits.maxImageDimension2D;
+    if (m_width > maxDim || m_height > maxDim || m_depth > maxDim) {
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
     }
     const uint32_t maxExtent = std::max({m_width, m_height, m_depth});
@@ -378,7 +464,8 @@ Svga3VlknStatus VlknSurface::allocate() {
         return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
     VkImageCreateInfo imgInfo = {};
     imgInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    imgInfo.imageType = ((m_depth > 1 || m_volumeImage) && !m_isCubeMap) ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
+    imgInfo.imageType = isVolumeImage() ? VK_IMAGE_TYPE_3D :
+        is1DImage() ? VK_IMAGE_TYPE_1D : VK_IMAGE_TYPE_2D;
     imgInfo.format = m_vkFormat;
     const VkFormat viewFormats[]{m_vkFormat, viewFormat(true)};
     VkImageFormatListCreateInfo formatList{};
@@ -461,13 +548,7 @@ Svga3VlknStatus VlknSurface::allocate() {
     VkImageViewCreateInfo viewInfo = {};
     viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     viewInfo.image = m_image;
-    if (m_isCubeMap) {
-        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_CUBE;
-    } else if (m_depth > 1 || m_volumeImage) {
-        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_3D;
-    } else {
-        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    }
+    viewInfo.viewType = defaultSampledViewType();
     viewInfo.format = m_vkFormat;
     viewInfo.components = sampleComponents(m_svgaFormat);
     /* Sample only depth; attachment views retain both depth and stencil. */
@@ -524,7 +605,7 @@ Svga3VlknStatus VlknSurface::allocate() {
 // Promote it once the shader's sampler declaration supplies that information.
 Svga3VlknStatus VlknSurface::ensureVolumeImage() {
     if (m_depth > 1 || m_volumeImage) return SVGA3_VLKN_SUCCESS;
-    if (!m_image || m_isCubeMap || m_buffer) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    if (!m_image || is1DImage() || m_arrayLayers != 1 || m_isCubeMap || m_buffer) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     VkCommandBuffer preCb = m_backend->getActiveCommandBuffer();
     if (!preCb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
     transitionLayout(preCb,VK_IMAGE_LAYOUT_GENERAL);
@@ -548,8 +629,9 @@ Svga3VlknStatus VlknSurface::ensureVolumeImage() {
     if (!cb) {
         std::vector<VkImageView> views{oldView};
         for (auto &view : m_rtViews) views.push_back(view.second);
+        for (const auto &entry : m_sampledViews) views.push_back(entry.second);
         views.insert(views.end(), m_previousSampledViews.begin(), m_previousSampledViews.end());
-        m_rtViews.clear(); m_previousSampledViews.clear();
+        m_rtViews.clear(); m_sampledViews.clear(); m_previousSampledViews.clear();
         m_backend->retireImage(oldImage, oldMemory, std::move(views));
         return SVGA3_VLKN_ERROR_DEVICE_LOST;
     }
@@ -583,19 +665,21 @@ Svga3VlknStatus VlknSurface::ensureVolumeImage() {
     if (status != SVGA3_VLKN_SUCCESS) {
         std::vector<VkImageView> views{oldView};
         for (auto &view:m_rtViews) views.push_back(view.second);
+        for (const auto &entry : m_sampledViews) views.push_back(entry.second);
         views.insert(views.end(),m_previousSampledViews.begin(),m_previousSampledViews.end());
-        m_rtViews.clear(); m_previousSampledViews.clear();
+        m_rtViews.clear(); m_sampledViews.clear(); m_previousSampledViews.clear();
         m_backend->retireImage(oldImage,oldMemory,std::move(views));
 
         return status;
     }
-    m_backend->dispatch().vkDestroyImageView(m_backend->device(), oldView, nullptr);
-    for (auto &view : m_rtViews) m_backend->dispatch().vkDestroyImageView(m_backend->device(), view.second, nullptr);
+    std::vector<VkImageView> views{oldView};
+    for (const auto &entry : m_rtViews) views.push_back(entry.second);
+    for (const auto &entry : m_sampledViews) views.push_back(entry.second);
+    views.insert(views.end(), m_previousSampledViews.begin(), m_previousSampledViews.end());
     m_rtViews.clear();
-    for (auto view:m_previousSampledViews) m_backend->dispatch().vkDestroyImageView(m_backend->device(),view,nullptr);
+    m_sampledViews.clear();
     m_previousSampledViews.clear();
-    m_backend->dispatch().vkDestroyImage(m_backend->device(), oldImage, nullptr);
-    m_backend->freeMemory(oldMemory);
+    m_backend->retireImage(oldImage, oldMemory, std::move(views));
 
     return status;
 }
@@ -678,7 +762,9 @@ Svga3VlknStatus VlknSurface::ensureBufferSize(size_t requiredSize) {
     Svga3VlknStatus st = m_backend->createBuffer(
         newSize,
         VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-        VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+        (m_svgaFormat == SVGA3D_BUFFER ? VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT : 0) |
+        (supportsStreamOutput() ? VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT : 0),
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
         &newBuffer,
         &newMemory
@@ -748,13 +834,7 @@ bool VlknSurface::ensureViewMipLevels(uint32_t levels) {
     VkImageViewCreateInfo viewInfo = {};
     viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     viewInfo.image = m_image;
-    if (m_isCubeMap) {
-        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_CUBE;
-    } else if (m_depth > 1 || m_volumeImage) {
-        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_3D;
-    } else {
-        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    }
+    viewInfo.viewType = defaultSampledViewType();
     viewInfo.format = m_vkFormat;
     viewInfo.components = sampleComponents(m_svgaFormat);
     /* Sample only depth; attachment views retain both depth and stencil. */
@@ -784,6 +864,85 @@ bool VlknSurface::ensureViewMipLevels(uint32_t levels) {
     return true;
 }
 
+void VlknSurface::attachScanout(const FramebufferInfo &fb)
+{
+    if (isScanoutImage() || !(m_flags & SVGA3D_SURFACE_SCREENTARGET) || (!m_image || m_buffer) ||
+        m_vkFormat != VK_FORMAT_B8G8R8A8_UNORM || fb.bpp != 4 || fb.scanoutOffset ||
+        m_width != fb.width || m_height != fb.height || m_mipLevels != 1 ||
+        m_arrayLayers != 1 || m_multisampleCount != 1 || isVolumeImage() || is1DImage() ||
+        !m_rtViews.empty() || !m_previousSampledViews.empty() || !m_sampledViews.empty())
+        return;
+
+    VkImage image = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    if (!m_backend->importScanoutImage(fb.hva, fb.size, m_width, m_height, fb.pitch, image, memory)) return;
+    const auto &vk = m_backend->dispatch();
+    const auto device = m_backend->device();
+    VkImageViewCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    info.image = image;
+    info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    info.format = m_vkFormat;
+    info.components = sampleComponents(m_svgaFormat);
+    info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkImageView view = VK_NULL_HANDLE;
+    const VkCommandBuffer cb = m_backend->getActiveCommandBuffer();
+    if (!cb || vk.vkCreateImageView(device, &info, nullptr, &view) != VK_SUCCESS) {
+        vk.vkDestroyImage(device, image, nullptr);
+        m_backend->freeMemory(memory);
+        m_backend->releaseScanoutImage();
+        return;
+    }
+
+    const bool hasPixels = currentLayout() != VK_IMAGE_LAYOUT_UNDEFINED;
+    if (hasPixels) transitionLayout(cb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    m_scanoutBackup = {m_image, m_memory, m_imageView, currentLayout()};
+    m_image = image;
+    m_memory = memory;
+    m_imageView = view;
+    setLayout(VK_IMAGE_LAYOUT_UNDEFINED);
+    if (hasPixels) {
+        transitionLayout(cb, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkImageCopy copy{};
+        copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.extent = {m_width, m_height, 1};
+        vk.vkCmdCopyImage(cb, m_scanoutBackup.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                         m_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    }
+    log_msg("[libqemu_svga3d] Screen target %u renders directly into mapped scanout\n", m_sid);
+}
+
+Svga3VlknStatus VlknSurface::detachScanout()
+{
+    if (!isScanoutImage()) return SVGA3_VLKN_SUCCESS;
+    const VkCommandBuffer cb = m_backend->getActiveCommandBuffer();
+    if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    transitionLayout(cb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkImage image = m_image;
+    VkDeviceMemory memory = m_memory;
+    std::vector<VkImageView> views{m_imageView};
+    for (const auto &entry : m_rtViews) views.push_back(entry.second);
+    for (const auto &entry : m_sampledViews) views.push_back(entry.second);
+    views.insert(views.end(), m_previousSampledViews.begin(), m_previousSampledViews.end());
+    m_rtViews.clear();
+    m_sampledViews.clear();
+    m_previousSampledViews.clear();
+    m_image = m_scanoutBackup.image;
+    m_memory = m_scanoutBackup.memory;
+    m_imageView = m_scanoutBackup.view;
+    setLayout(m_scanoutBackup.layout);
+    m_scanoutBackup = {};
+    transitionLayout(cb, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageCopy copy{};
+    copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.extent = {m_width, m_height, 1};
+    m_backend->dispatch().vkCmdCopyImage(cb, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        m_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    m_backend->retireImage(image, memory, std::move(views));
+    m_backend->releaseScanoutImage();
+    return m_backend->flushCommandBuffer();
+}
+
 void VlknSurface::destroy() {
     /* Recorded or in-flight commands may still use these objects. Retire them
      * to the current command serial instead of waiting for the GPU. */
@@ -791,6 +950,7 @@ void VlknSurface::destroy() {
         std::vector<VkImageView> views;
         if (m_imageView) views.push_back(m_imageView);
         for (auto &view:m_rtViews) views.push_back(view.second);
+        for (const auto &entry : m_sampledViews) views.push_back(entry.second);
         views.insert(views.end(),m_previousSampledViews.begin(),m_previousSampledViews.end());
         /* The surface budget was released by its owner; keep its bytes
          * charged until the retired allocations are actually freed. */
@@ -803,7 +963,12 @@ void VlknSurface::destroy() {
                                     hasImage ? 0 : charge);
         }
         if (hasImage) m_backend->retireImage(m_image,m_memory,std::move(views),charge);
-        m_rtViews.clear(); m_previousSampledViews.clear();
+        if (isScanoutImage()) {
+            m_backend->retireImage(m_scanoutBackup.image, m_scanoutBackup.memory, {m_scanoutBackup.view});
+            m_scanoutBackup = {};
+            m_backend->releaseScanoutImage();
+        }
+        m_rtViews.clear(); m_sampledViews.clear(); m_previousSampledViews.clear();
         m_image=VK_NULL_HANDLE; m_imageView=VK_NULL_HANDLE; m_memory=VK_NULL_HANDLE;
         m_buffer=VK_NULL_HANDLE; m_bufferMemory=VK_NULL_HANDLE; m_bufferMapped=nullptr; m_bufferSize=0;
         return;
@@ -829,6 +994,9 @@ void VlknSurface::destroy() {
         }
     }
     m_rtViews.clear();
+    for (const auto &entry : m_sampledViews)
+        m_backend->dispatch().vkDestroyImageView(m_backend->device(), entry.second, nullptr);
+    m_sampledViews.clear();
 
     for (VkImageView view : m_previousSampledViews) {
         m_backend->dispatch().vkDestroyImageView(m_backend->device(), view, nullptr);
@@ -864,6 +1032,22 @@ VkFormat VlknSurface::viewFormat(bool srgb) const {
     }
 }
 
+bool VlknSurface::copyCompatibleFormat(const VlknSurface &destination) const
+{
+    return nativeAspectMask() == destination.nativeAspectMask() &&
+           (m_vkFormat == destination.m_vkFormat ||
+            viewFormat(true) == destination.m_vkFormat ||
+            destination.viewFormat(true) == m_vkFormat);
+}
+
+VkImageViewType VlknSurface::defaultSampledViewType() const
+{
+    if (m_isCubeMap) return VK_IMAGE_VIEW_TYPE_CUBE;
+    if (isVolumeImage()) return VK_IMAGE_VIEW_TYPE_3D;
+    if (is1DImage()) return m_arrayLayers > 1 ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_1D;
+    return m_arrayLayers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+}
+
 VkImageView VlknSurface::sampledView(bool srgb) {
     if (!srgb || viewFormat(true) == m_vkFormat) return m_imageView;
     // Share the bounded view cache; sampled entries use the otherwise unused high bit.
@@ -874,8 +1058,7 @@ VkImageView VlknSurface::sampledView(bool srgb) {
     VkImageViewCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     info.image = m_image;
-    info.viewType = m_isCubeMap ? VK_IMAGE_VIEW_TYPE_CUBE :
-        (isVolumeImage() ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D);
+    info.viewType = defaultSampledViewType();
     info.format = viewFormat(true);
     info.components = sampleComponents(m_svgaFormat);
     info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, m_viewMipLevels, 0, m_arrayLayers};
@@ -886,11 +1069,66 @@ VkImageView VlknSurface::sampledView(bool srgb) {
     return view;
 }
 
+VkImageView VlknSurface::sampledView(VkImageViewType type, uint32_t baseMip, uint32_t mipCount,
+                                      uint32_t baseLayer, uint32_t layerCount, bool srgb, bool stencil)
+{
+    if (!m_image || (stencil && !(nativeAspectMask() & VK_IMAGE_ASPECT_STENCIL_BIT)) || !mipCount || uint64_t(baseMip) + mipCount > m_mipLevels ||
+        !layerCount || uint64_t(baseLayer) + layerCount > m_arrayLayers)
+        return VK_NULL_HANDLE;
+
+    const bool volume = isVolumeImage();
+    switch (type) {
+    case VK_IMAGE_VIEW_TYPE_3D:
+        if (!volume) return VK_NULL_HANDLE;
+        break;
+    case VK_IMAGE_VIEW_TYPE_CUBE:
+        if (!m_isCubeMap || baseLayer % 6 || layerCount != 6) return VK_NULL_HANDLE;
+        break;
+    case VK_IMAGE_VIEW_TYPE_1D:
+        if (!is1DImage() || layerCount != 1) return VK_NULL_HANDLE;
+        break;
+    case VK_IMAGE_VIEW_TYPE_1D_ARRAY:
+        if (!is1DImage()) return VK_NULL_HANDLE;
+        break;
+    case VK_IMAGE_VIEW_TYPE_2D:
+        if (volume || is1DImage() || layerCount != 1) return VK_NULL_HANDLE;
+        break;
+    case VK_IMAGE_VIEW_TYPE_2D_ARRAY:
+        if (volume || is1DImage()) return VK_NULL_HANDLE;
+        break;
+    default:
+        return VK_NULL_HANDLE;
+    }
+
+    if (!stencil && type == defaultSampledViewType() && !baseMip && mipCount == m_viewMipLevels && !baseLayer && layerCount == m_arrayLayers)
+        return sampledView(srgb);
+
+    const uint32_t viewFlags = uint32_t(srgb) | (uint32_t(stencil) << 1);
+    const std::array<uint32_t, 6> key{uint32_t(type), baseMip, mipCount, baseLayer, layerCount, viewFlags};
+    auto found = m_sampledViews.find(key);
+    if (found != m_sampledViews.end()) return found->second;
+    if (m_sampledViews.size() >= SVGA3_MAX_RT_VIEWS) return VK_NULL_HANDLE;
+    VkImageViewCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    info.image = m_image;
+    info.viewType = type;
+    info.format = viewFormat(srgb);
+    info.components = sampleComponents(m_svgaFormat);
+    const VkImageAspectFlags aspect = stencil ? VK_IMAGE_ASPECT_STENCIL_BIT :
+                                     m_isDepthStencil ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+    info.subresourceRange = {aspect, baseMip, mipCount, baseLayer, layerCount};
+    VkImageView view = VK_NULL_HANDLE;
+    if (m_backend->dispatch().vkCreateImageView(m_backend->device(), &info, nullptr, &view) != VK_SUCCESS)
+        return VK_NULL_HANDLE;
+    m_sampledViews.emplace(key, view);
+    return view;
+}
+
 VkImageView VlknSurface::getRenderTargetView(uint32_t mip, uint32_t face, bool srgb) {
     /* Validate against the surface: out-of-range levels/faces make
      * vkCreateImageView fail or misbehave, and each unique (mip,face)
      * caches a view — unbounded without this check. */
-    if (mip >= m_mipLevels || face >= m_arrayLayers) {
+    if (mip >= m_mipLevels || face >= (isVolumeImage() ? m_mips[mip].depth : m_arrayLayers)) {
         return VK_NULL_HANDLE;
     }
     /* Bound the view cache: each entry holds a driver-side VkImageView. */
@@ -906,7 +1144,7 @@ VkImageView VlknSurface::getRenderTargetView(uint32_t mip, uint32_t face, bool s
     VkImageViewCreateInfo viewInfo = {};
     viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     viewInfo.image = m_image;
-    viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    viewInfo.viewType = is1DImage() ? VK_IMAGE_VIEW_TYPE_1D : VK_IMAGE_VIEW_TYPE_2D;
     viewInfo.format = viewFormat(srgb);
     viewInfo.subresourceRange.aspectMask = nativeAspectMask();
     viewInfo.subresourceRange.baseMipLevel = mip;
@@ -934,9 +1172,8 @@ const SurfaceMipLevel* VlknSurface::getMipInfo(uint32_t mipLevel) const {
     return nullptr;
 }
 
-/* Guest D24 stores depth in bits 31:8 and stencil in bits 7:0. Vulkan
- * buffer copies expose separate depth and stencil planes; copying the
- * guest word directly loses stencil and puts depth in the wrong bits. */
+/* Vulkan buffer copies use separate depth and stencil planes. The legacy
+ * D24 and DX D24 formats place stencil at opposite ends of the guest word. */
 Svga3VlknStatus VlknSurface::dmaPackedDepth(bool upload, uint32_t mipLevel,
                                           const SVGA3dBox *box, void *guestData,
                                           size_t guestStride, uint32_t face) {
@@ -947,7 +1184,10 @@ Svga3VlknStatus VlknSurface::dmaPackedDepth(bool upload, uint32_t mipLevel,
     if (pixels > SIZE_MAX / (stencil ? 5 : 4)) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     const size_t depthBytes = pixels * 4;
     const size_t bytes = depthBytes + (stencil ? pixels : 0);
-    const size_t stride = guestStride ? guestStride : size_t(area.w) * 4;
+    const bool depth32Stencil = m_svgaFormat == SVGA3D_D32_FLOAT_S8X24_UINT;
+    const bool dxDepth24 = m_svgaFormat == SVGA3D_R24G8_TYPELESS || m_svgaFormat == SVGA3D_D24_UNORM_S8_UINT;
+    const size_t texelBytes = depth32Stencil ? 8 : 4;
+    const size_t stride = guestStride ? guestStride : size_t(area.w) * texelBytes;
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     auto st = m_backend->createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
@@ -962,8 +1202,15 @@ Svga3VlknStatus VlknSurface::dmaPackedDepth(bool upload, uint32_t mipLevel,
     auto *guest = static_cast<uint8_t*>(guestData);
     if (upload) {
         for (size_t i = 0; i < pixels; ++i) {
+            const auto *texel = guest + (i / area.w) * stride + (i % area.w) * texelBytes;
             uint32_t packed;
-            memcpy(&packed, guest + (i / area.w) * stride + (i % area.w) * 4, 4);
+            memcpy(&packed, texel, 4);
+            if (depth32Stencil || dxDepth24) {
+                const uint32_t depth = depth32Stencil ? packed : (packed & 0xffffffu);
+                memcpy(plane + i * 4, &depth, 4);
+                plane[depthBytes + i] = texel[depth32Stencil ? 4 : 3];
+                continue;
+            }
             if (m_vkFormat == VK_FORMAT_D32_SFLOAT) {
                 const float depth = float(packed >> 8) / 16777215.0f;
                 memcpy(plane + i * 4, &depth, 4);
@@ -1017,14 +1264,23 @@ Svga3VlknStatus VlknSurface::dmaPackedDepth(bool upload, uint32_t mipLevel,
     st = m_backend->flushCommandBuffer();
     if (st == SVGA3_VLKN_SUCCESS && !upload) {
         for (size_t i = 0; i < pixels; ++i) {
+            auto *texel = guest + (i / area.w) * stride + (i % area.w) * texelBytes;
+            if (depth32Stencil) {
+                memcpy(texel, plane + i * 4, 4);
+                memset(texel + 4, 0, 4);
+                texel[4] = plane[depthBytes + i];
+                continue;
+            }
             uint32_t depth;
             if (m_vkFormat == VK_FORMAT_D32_SFLOAT) {
                 float value;
                 memcpy(&value, plane + i * 4, 4);
                 depth = uint32_t(std::lround(std::clamp(double(value), 0.0, 1.0) * 16777215.0));
             } else memcpy(&depth, plane + i * 4, 4);
-            const uint32_t packed = ((depth & 0xFFFFFF) << 8) | (stencil ? plane[depthBytes + i] : 0);
-            memcpy(guest + (i / area.w) * stride + (i % area.w) * 4, &packed, 4);
+            const uint32_t stencilByte = stencil ? plane[depthBytes + i] : 0;
+            const uint32_t packed = dxDepth24 ? (depth & 0xffffffu) | stencilByte << 24 :
+                ((depth & 0xffffffu) << 8) | stencilByte;
+            memcpy(texel, &packed, 4);
         }
     }
     if (st == SVGA3_VLKN_SUCCESS) {
@@ -1077,11 +1333,18 @@ Svga3VlknStatus VlknSurface::dmaUpload(uint32_t mipLevel,
         size_t len = bw;
         if (!m_buffer || !m_bufferMemory) return SVGA3_VLKN_ERROR_INVALID_PARAM;
 
+        if (m_lastStreamOutputWrite > m_backend->completedSubmissionSerial()) {
+            const auto status = m_backend->flushCommandBuffer();
+            if (status != SVGA3_VLKN_SUCCESS) return status;
+        }
         /* Preserve recorded vertices/indices without a queue-idle per upload.
          * Charge both allocations until the retired one is completed. An
          * unsynchronized upload promises not to touch data in use, so it is
          * written in place; a discarding one needs no old contents. */
-        if (m_lastBoundDrawSerial > m_backend->completedSubmissionSerial() && !m_uploadUnsynchronized) {
+        const bool overlapsDraw = !m_boundRangeEnd || (offset < m_boundRangeEnd &&
+                                                       offset + len > m_boundRangeStart);
+        if (m_lastBoundDrawSerial > m_backend->completedSubmissionSerial() &&
+            overlapsDraw && !m_uploadUnsynchronized) {
             const bool reserved = m_backend->resourceBudgets().tryReserveSurfaceBytes(m_bufferSize);
             VkBuffer newBuffer = VK_NULL_HANDLE;
             VkDeviceMemory newMemory = VK_NULL_HANDLE;
@@ -1089,7 +1352,9 @@ Svga3VlknStatus VlknSurface::dmaUpload(uint32_t mipLevel,
             Svga3VlknStatus st = reserved ? m_backend->createBuffer(
                 m_bufferSize,
                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-                VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                (m_svgaFormat == SVGA3D_BUFFER ? VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT : 0) |
+                (supportsStreamOutput() ? VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT : 0),
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                 &newBuffer, &newMemory) : SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
             if (st == SVGA3_VLKN_SUCCESS && m_bufferMapped &&
@@ -1124,6 +1389,7 @@ Svga3VlknStatus VlknSurface::dmaUpload(uint32_t mipLevel,
             if (m_bufferMapped) {
                 size_t copyLen = std::min(static_cast<size_t>(len), m_bufferSize - offset);
                 memcpy(static_cast<uint8_t*>(m_bufferMapped) + offset, guestData, copyLen);
+                invalidateIndexBounds();
             } else {
                 log_msg("[libqemu_svga3d] dmaUpload error: vkMapMemory failed (sid=%u, bufSize=%zu)\n",
                         m_sid, m_bufferSize);
@@ -1540,6 +1806,64 @@ Svga3VlknStatus VlknSurface::dmaDownloadToStaging(uint32_t mipLevel,
     return SVGA3_VLKN_SUCCESS;
 }
 
+void VlknSurface::markBoundRangeForDraw(uint64_t serial, size_t offset, size_t size)
+{
+    const size_t end = offset + size;
+    if (m_lastBoundDrawSerial <= m_backend->completedSubmissionSerial()) {
+        m_boundRangeStart = offset;
+        m_boundRangeEnd = end;
+    } else if (m_boundRangeEnd) {
+        m_boundRangeStart = std::min(m_boundRangeStart, offset);
+        m_boundRangeEnd = std::max(m_boundRangeEnd, end);
+    }
+    m_lastBoundDrawSerial = serial;
+}
+
+Svga3VlknStatus VlknSurface::indexBounds(uint32_t offset, uint32_t count, uint32_t elementBytes,
+                                        bool restart, IndexBounds &bounds)
+{
+    if (!count || (elementBytes != 2 && elementBytes != 4) ||
+        uint64_t(offset) + uint64_t(count) * elementBytes > m_bufferSize)
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    const auto &cached = m_indexBounds;
+    if (cached.offset == offset && cached.count == count && cached.elementBytes == elementBytes &&
+        cached.restart == restart) {
+        bounds = cached.bounds;
+        return SVGA3_VLKN_SUCCESS;
+    }
+
+    if (m_lastStreamOutputWrite > m_backend->completedSubmissionSerial()) {
+        const auto status = m_backend->flushCommandBuffer();
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
+    if (!m_bufferMapped &&
+        m_backend->dispatch().vkMapMemory(m_backend->device(), m_bufferMemory, 0,
+                                            m_bufferSize, 0, &m_bufferMapped) != VK_SUCCESS)
+        return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+    const auto *data = static_cast<const uint8_t *>(m_bufferMapped) + offset;
+    const uint32_t cut = elementBytes == 2 ? UINT16_MAX : UINT32_MAX;
+    bounds = {};
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t value = 0;
+        memcpy(&value, data + i * elementBytes, elementBytes);
+        if (restart && value == cut) continue;
+        bounds.minimum = std::min(bounds.minimum, value);
+        bounds.maximum = std::max(bounds.maximum, value);
+        bounds.hasIndices = true;
+    }
+    m_indexBounds = {offset, count, elementBytes, restart, bounds};
+    return SVGA3_VLKN_SUCCESS;
+}
+
+bool VlknSurface::usesLinearDma(uint32_t mipLevel, uint32_t x, uint32_t width) const
+{
+    if (m_svgaFormat == SVGA3D_BUFFER || !m_image) return true;
+    if (m_height > 1 || m_depth > 1) return false;
+    const auto *mip = getMipInfo(mipLevel);
+    return (m_flags & (SVGA3D_SURFACE_HINT_VERTEXBUFFER | SVGA3D_SURFACE_HINT_INDEXBUFFER)) ||
+           (mip && uint64_t(x) + width > mip->width);
+}
+
 Svga3VlknStatus VlknSurface::dmaDownload(uint32_t mipLevel,
                                         const SVGA3dBox *box,
                                         void *outGuestData,
@@ -1558,24 +1882,22 @@ Svga3VlknStatus VlknSurface::dmaDownload(uint32_t mipLevel,
     uint32_t by = box ? box->y : 0;
     uint32_t bz = box ? box->z : 0;
 
-    bool isLinearBuffer = isLinear || (m_svgaFormat == SVGA3D_BUFFER) ||
-                          (m_image == VK_NULL_HANDLE) ||
-                          (((m_flags & (SVGA3D_SURFACE_HINT_VERTEXBUFFER | SVGA3D_SURFACE_HINT_INDEXBUFFER)) != 0) && m_height <= 1 && m_depth <= 1) ||
-                          (m_height <= 1 && m_depth <= 1 && (bw > mip.width || (bx + bw) > mip.width));
-
-    if (isLinearBuffer) {
+    if (isLinear || usesLinearDma(mipLevel, bx, bw)) {
         if (!m_buffer || !m_bufferMemory) return SVGA3_VLKN_ERROR_INVALID_PARAM;
-        uint32_t offset = bx;
-        uint32_t len = bw;
-        if (offset < m_bufferSize) {
-            if (!m_bufferMapped) {
-                m_backend->dispatch().vkMapMemory(m_backend->device(), m_bufferMemory, 0, m_bufferSize, 0, &m_bufferMapped);
-            }
-            if (m_bufferMapped) {
-                size_t copyLen = std::min(static_cast<size_t>(len), m_bufferSize - offset);
-                memcpy(outGuestData, static_cast<const uint8_t*>(m_bufferMapped) + offset, copyLen);
-            }
+        if (m_lastStreamOutputWrite > m_backend->completedSubmissionSerial()) {
+            const auto status = m_backend->flushCommandBuffer();
+            if (status != SVGA3_VLKN_SUCCESS) return status;
         }
+        size_t copied = 0;
+        if (bx < m_bufferSize) {
+            if (!m_bufferMapped &&
+                m_backend->dispatch().vkMapMemory(m_backend->device(), m_bufferMemory, 0,
+                                                   m_bufferSize, 0, &m_bufferMapped) != VK_SUCCESS)
+                return SVGA3_VLKN_ERROR_DEVICE_LOST;
+            copied = std::min(size_t(bw), m_bufferSize - bx);
+            memcpy(outGuestData, static_cast<const uint8_t*>(m_bufferMapped) + bx, copied);
+        }
+        memset(static_cast<uint8_t*>(outGuestData) + copied, 0, bw - copied);
         return SVGA3_VLKN_SUCCESS;
     }
 
@@ -1846,6 +2168,7 @@ bool VlknSurfaceManager::exists(uint32_t sid) const {
 void VlknSurfaceManager::clear() {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_backend) m_backend->waitIdle();
+    m_pendingPresents.clear();
     if (m_contextMgr) {
         for (const auto &pair : m_surfaces) {
             if (m_contextMgr->invalidateSurface(pair.first) != SVGA3_VLKN_SUCCESS) return;
@@ -1871,7 +2194,8 @@ Svga3VlknStatus VlknSurfaceManager::copy(uint32_t srcSid,
                                         uint32_t srcMip,
                                         uint32_t srcFace,
                                         uint32_t dstMip,
-                                        uint32_t dstFace)
+                                        uint32_t dstFace,
+                                        bool dxImageCopy)
 {
     VlknSurface *src = getSurface(srcSid);
     VlknSurface *dst = getSurface(dstSid);
@@ -1893,8 +2217,13 @@ Svga3VlknStatus VlknSurfaceManager::copy(uint32_t srcSid,
     }
 
     if (numBoxes && !boxes) return SVGA3_VLKN_ERROR_INVALID_PARAM;
-    if (src->image() && dst->image() && src->vkFormat() != dst->vkFormat())
-        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    if (src->image() && dst->image()) {
+        if (dxImageCopy && (src->is1DImage() != dst->is1DImage() ||
+                            src->isVolumeImage() != dst->isVolumeImage()))
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        if (src->vkFormat() != dst->vkFormat() && (!dxImageCopy || !src->copyCompatibleFormat(*dst)))
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    }
     const bool srcCompressed = src->image() && svga3_format_is_compressed(src->svgaFormat());
     const bool dstCompressed = dst->image() && svga3_format_is_compressed(dst->svgaFormat());
     bool hasImageOverlap = false;
@@ -1954,7 +2283,8 @@ Svga3VlknStatus VlknSurfaceManager::copy(uint32_t srcSid,
     std::unique_ptr<VlknSurface> snapshot;
     if (hasImageOverlap) {
         SVGA3dSize size{srcMipInfo->width, srcMipInfo->height, srcMipInfo->depth};
-        snapshot = std::make_unique<VlknSurface>(m_backend, SVGA3D_INVALID_ID, 0, src->svgaFormat(), &size, 1);
+        const uint32_t flags = src->flags() & SVGA3D_SURFACE_1D;
+        snapshot = std::make_unique<VlknSurface>(m_backend, SVGA3D_INVALID_ID, flags, src->svgaFormat(), &size, 1);
         size_t bytes = snapshot->budgetedBytes();
         if (!m_backend->resourceBudgets().tryReserveSurfaceBytes(bytes)) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
         snapshotBytes = bytes;
@@ -1974,7 +2304,8 @@ Svga3VlknStatus VlknSurfaceManager::copy(uint32_t srcSid,
     VkCommandBuffer cb = m_backend->getActiveCommandBuffer();
     if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
     const VkImageLayout srcLayout = (src == dst && !snapshot) ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    const VkImageLayout dstLayout = (src == dst && !snapshot) ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    const VkImageLayout dstLayout = (src == dst && !snapshot) || dst->isScanoutImage() ?
+        VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     if (src->image()) src->transitionLayout(cb, srcLayout);
     if (snapshot) {
         snapshot->transitionLayout(cb, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -2025,6 +2356,7 @@ Svga3VlknStatus VlknSurfaceManager::copy(uint32_t srcSid,
                     if (srcMap) {
                         auto *mapped = static_cast<uint8_t*>(srcMap);
                         memmove(mapped + b.x, mapped + b.srcx, copyBytes);
+                        dst->invalidateIndexBounds();
                         if (needUnmap) {
                             m_backend->dispatch().vkUnmapMemory(m_backend->device(), src->bufferMemory());
                         }
@@ -2035,6 +2367,7 @@ Svga3VlknStatus VlknSurfaceManager::copy(uint32_t srcSid,
                     bufCopy.dstOffset = b.x;
                     bufCopy.size = copyBytes;
                     m_backend->dispatch().vkCmdCopyBuffer(cb, src->buffer(), dst->buffer(), 1, &bufCopy);
+                    dst->invalidateIndexBounds();
                 }
             }
         }
@@ -2090,7 +2423,7 @@ Svga3VlknStatus VlknSurfaceManager::copy(uint32_t srcSid,
     }
 
     /* The destination's contents changed: invalidate its readback cache. */
-    if (m_batchImageTransfers && numBoxes == 1 && src != dst && src->image() && dst->image() &&
+    if ((m_batchImageTransfers || dxImageCopy) && numBoxes == 1 && src != dst && src->image() && dst->image() &&
         !(src->buffer() && dst->buffer()))
         return SVGA3_VLKN_SUCCESS;
     return m_backend->flushCommandBuffer();
@@ -2102,7 +2435,8 @@ Svga3VlknStatus VlknSurfaceManager::defineSurfaceV2(uint32_t sid,
                                                   uint32_t multisampleCount,
                                                   SVGA3dTextureFilter autogenFilter,
                                                   const SVGA3dSize *sizes,
-                                                  uint32_t numSizes)
+                                                  uint32_t numSizes,
+                                                  uint32_t arrayLayers)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_surfaces.find(sid);
@@ -2110,7 +2444,7 @@ Svga3VlknStatus VlknSurfaceManager::defineSurfaceV2(uint32_t sid,
     if (it == m_surfaces.end() && m_surfaces.size() >= m_capacity)
         return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
 
-    auto surf = std::make_unique<VlknSurface>(m_backend, sid, surfaceFlags, format, sizes, numSizes, multisampleCount, autogenFilter);
+    auto surf = std::make_unique<VlknSurface>(m_backend, sid, surfaceFlags, format, sizes, numSizes, multisampleCount, autogenFilter, arrayLayers);
     size_t needBytes = surf->budgetedBytes();
     const size_t extraBytes = needBytes > oldBytes ? needBytes - oldBytes : 0;
     if (!m_backend->resourceBudgets().tryReserveSurfaceBytes(extraBytes)) {
@@ -2274,9 +2608,7 @@ Svga3VlknStatus VlknSurfaceManager::surfaceDMA(const SVGA3dGuestImage &guest,
 
     // FIFO/GMR DMA bypasses the public API wrapper. End any active
     // render pass before recording image transfer barriers or copies.
-    bool isLinear = (surf->svgaFormat() == SVGA3D_BUFFER) ||
-                    (surf->image() == VK_NULL_HANDLE) ||
-                    ((surf->flags() & (SVGA3D_SURFACE_HINT_VERTEXBUFFER | SVGA3D_SURFACE_HINT_INDEXBUFFER)) != 0 && surf->height() <= 1 && surf->depth() <= 1);
+    const bool isLinear = surf->usesLinearDma(host.mipmap);
     if (!isLinear && m_contextMgr) {
         m_contextMgr->endAllRenderPasses();
     }
@@ -2289,10 +2621,7 @@ Svga3VlknStatus VlknSurfaceManager::surfaceDMA(const SVGA3dGuestImage &guest,
         uint32_t bd = box.d ? box.d : 1;
         if (bw == 0 || bh == 0) continue;
 
-        bool isLinearBuffer = (surf->svgaFormat() == SVGA3D_BUFFER) ||
-                              (surf->image() == VK_NULL_HANDLE) ||
-                              (((surf->flags() & (SVGA3D_SURFACE_HINT_VERTEXBUFFER | SVGA3D_SURFACE_HINT_INDEXBUFFER)) != 0) && surf->height() <= 1 && surf->depth() <= 1) ||
-                              (surf->height() <= 1 && surf->depth() <= 1 && (bw > surf->width() || (box.x + bw) > surf->width()));
+        const bool isLinearBuffer = surf->usesLinearDma(host.mipmap, box.x, bw);
         if (isLinearBuffer && surf->height() <= 1 && surf->depth() <= 1) {
             surf->addFlags(SVGA3D_SURFACE_HINT_VERTEXBUFFER);
         }
@@ -2356,21 +2685,31 @@ Svga3VlknStatus VlknSurfaceManager::surfaceDMA(const SVGA3dGuestImage &guest,
             }
             std::vector<uint8_t> staging(totalBytes);
 
+            const bool packedMob = guest.ptr.gmrId != SVGA_GMR_FRAMEBUFFER &&
+                                   (guest.ptr.gmrId & SVGA3_MOB_GMR_TAG) && guestStride == rowBytes;
+            if (packedMob && endOffset > uint64_t(UINT32_MAX) + 1)
+                return SVGA3_VLKN_ERROR_INVALID_PARAM;
             if (transfer == SVGA3D_WRITE_HOST_VRAM) {
-                for (uint32_t z = 0; z < bd; ++z) {
-                    for (uint32_t y = 0; y < rows; ++y) {
-                        uint64_t rowGuestOffset = guestOffset + uint64_t(z) * guestSlicePitch + uint64_t(y) * guestStride;
-                        if (rowGuestOffset > UINT32_MAX) return SVGA3_VLKN_ERROR_INVALID_PARAM;
-                        SVGAGuestPtr rowPtr = { guest.ptr.gmrId, static_cast<uint32_t>(rowGuestOffset) };
-                        uint8_t *dstRow = staging.data() + (size_t(z) * rows + y) * rowBytes;
-                        Svga3VlknStatus st = guestMem->readGuest(rowPtr, dstRow, rowBytes);
-                        if (st != SVGA3_VLKN_SUCCESS) {
-                            static uint32_t dma_read_err_cnt = 0;
-                            if (++dma_read_err_cnt <= 10) {
-                                log_msg("[libqemu_svga3d] surfaceDMA error: readGuest failed (st=%d, gmrId=%u, offset=%lu, rowBytes=%zu)\n",
-                                        st, rowPtr.gmrId, (unsigned long)rowGuestOffset, rowBytes);
+                if (packedMob) {
+                    const SVGAGuestPtr start{guest.ptr.gmrId, uint32_t(guestOffset)};
+                    const auto status = guestMem->readGuest(start, staging.data(), totalBytes);
+                    if (status != SVGA3_VLKN_SUCCESS) return status;
+                } else {
+                    for (uint32_t z = 0; z < bd; ++z) {
+                        for (uint32_t y = 0; y < rows; ++y) {
+                            uint64_t rowGuestOffset = guestOffset + uint64_t(z) * guestSlicePitch + uint64_t(y) * guestStride;
+                            if (rowGuestOffset > UINT32_MAX) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+                            SVGAGuestPtr rowPtr = { guest.ptr.gmrId, static_cast<uint32_t>(rowGuestOffset) };
+                            uint8_t *dstRow = staging.data() + (size_t(z) * rows + y) * rowBytes;
+                            Svga3VlknStatus st = guestMem->readGuest(rowPtr, dstRow, rowBytes);
+                            if (st != SVGA3_VLKN_SUCCESS) {
+                                static uint32_t dma_read_err_cnt = 0;
+                                if (++dma_read_err_cnt <= 10) {
+                                    log_msg("[libqemu_svga3d] surfaceDMA error: readGuest failed (st=%d, gmrId=%u, offset=%lu, rowBytes=%zu)\n",
+                                            st, rowPtr.gmrId, (unsigned long)rowGuestOffset, rowBytes);
+                                }
+                                return st;
                             }
-                            return st;
                         }
                     }
                 }
@@ -2394,6 +2733,12 @@ Svga3VlknStatus VlknSurfaceManager::surfaceDMA(const SVGA3dGuestImage &guest,
                     return st;
                 }
 
+                if (packedMob) {
+                    const SVGAGuestPtr start{guest.ptr.gmrId, uint32_t(guestOffset)};
+                    const auto status = guestMem->writeGuest(start, staging.data(), totalBytes);
+                    if (status != SVGA3_VLKN_SUCCESS) return status;
+                    continue;
+                }
                 for (uint32_t z = 0; z < bd; ++z) {
                     for (uint32_t y = 0; y < rows; ++y) {
                         uint64_t rowGuestOffset = guestOffset + uint64_t(z) * guestSlicePitch + uint64_t(y) * guestStride;
@@ -2413,7 +2758,13 @@ Svga3VlknStatus VlknSurfaceManager::surfaceDMA(const SVGA3dGuestImage &guest,
                 }
             }
         } else if (guestBuffer) {
-            if (endOffset > guestBufferSize) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+            /* Same limits as the guest-memory path: guest offsets are 32-bit
+             * and one DMA moves at most SVGA3_MAX_DMA_BYTES. */
+            size_t limitBytes = 0;
+            if (endOffset > guestBufferSize || endOffset > uint64_t(UINT32_MAX) + 1 ||
+                __builtin_mul_overflow(rowBytes, size_t(rows), &limitBytes) ||
+                __builtin_mul_overflow(limitBytes, size_t(bd), &limitBytes) || limitBytes > SVGA3_MAX_DMA_BYTES)
+                return SVGA3_VLKN_ERROR_INVALID_PARAM;
             auto *data = reinterpret_cast<const uint8_t*>(guestBuffer) + guestOffset;
             Svga3VlknStatus st = transfer == SVGA3D_WRITE_HOST_VRAM
                 ? surf->dmaUpload(host.mipmap, &sBox, data, guestStride, isLinearBuffer, host.face)
@@ -2427,10 +2778,117 @@ Svga3VlknStatus VlknSurfaceManager::surfaceDMA(const SVGA3dGuestImage &guest,
     return SVGA3_VLKN_SUCCESS;
 }
 
-Svga3VlknStatus VlknSurfaceManager::generateMipmaps(uint32_t sid, SVGA3dTextureFilter filter) {
+Svga3VlknStatus VlknSurfaceManager::presentScanoutImage(VlknSurface &surface, const FramebufferInfo &fb,
+                                                          const SVGA3dCopyRect &rect, bool deferSubmit)
+{
+    const VkCommandBuffer cb = m_backend->getActiveCommandBuffer();
+    if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    if (surface.currentLayout() != VK_IMAGE_LAYOUT_GENERAL)
+        surface.transitionLayout(cb, VK_IMAGE_LAYOUT_GENERAL);
+    VkMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    m_backend->dispatch().vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+        VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+    if (!deferSubmit) {
+        const auto status = m_backend->submitCommandBuffer();
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
+    notePendingPresent(fb, rect);
+    return SVGA3_VLKN_SUCCESS;
+}
+
+void VlknSurfaceManager::notePendingPresent(const FramebufferInfo &fb, const SVGA3dCopyRect &r) {
+    if (!r.w || !r.h) return;
+    notePendingPresent(fb.scanoutOffset + size_t(r.y) * fb.pitch + size_t(r.x) * 4,
+                       fb.scanoutOffset + size_t(r.y + r.h - 1) * fb.pitch + size_t(r.x + r.w) * 4, r, true);
+}
+
+void VlknSurfaceManager::notePendingPresent(size_t lo, size_t hi, const SVGA3dCopyRect &r, bool notify) {
+    PendingPresent p{m_backend->newestWorkSerial(), r, lo, hi, notify};
+    std::lock_guard<std::mutex> lock(m_mutex);
+    /* Bounded: past the cap, fold everything into one covering entry. */
+    if (m_pendingPresents.size() >= 64) {
+        PendingPresent all = m_pendingPresents.front();
+        bool first = !all.notify;
+        for (const auto &q : m_pendingPresents) {
+            all.lo = std::min(all.lo, q.lo); all.hi = std::max(all.hi, q.hi);
+            all.serial = std::max(all.serial, q.serial);
+            if (!q.notify) continue;
+            if (first) { all.rect = q.rect; all.notify = true; first = false; continue; }
+            const uint32_t x0 = std::min(all.rect.x, q.rect.x), y0 = std::min(all.rect.y, q.rect.y);
+            const uint32_t x1 = std::max(all.rect.x + all.rect.w, q.rect.x + q.rect.w);
+            const uint32_t y1 = std::max(all.rect.y + all.rect.h, q.rect.y + q.rect.h);
+            all.rect = SVGA3dCopyRect{x0, y0, x1 - x0, y1 - y0, 0, 0};
+            all.notify = true;
+        }
+        m_pendingPresents.assign(1, all);
+    }
+    m_pendingPresents.push_back(p);
+}
+
+void VlknSurfaceManager::deliverPresents(GuestMemoryManager *guestMem) {
+    std::vector<SVGA3dCopyRect> done;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_pendingPresents.empty()) return;
+        // All decisions in this delivery use the same completed serial.
+        m_backend->submissionComplete(m_pendingPresents.back().serial);
+        const uint64_t completed = m_backend->completedSubmissionSerial();
+        size_t kept = 0;
+        for (const auto &p : m_pendingPresents) {
+            const bool blocked = p.notify && p.serial <= completed &&
+                std::any_of(m_pendingPresents.begin(), m_pendingPresents.end(),
+                    [&](const PendingPresent &pending) {
+                        if (pending.serial <= completed || p.lo >= pending.hi || pending.lo >= p.hi)
+                            return false;
+                        if (!pending.notify) return true;
+                        const auto &a = p.rect;
+                        const auto &b = pending.rect;
+                        return a.x < uint64_t(b.x) + b.w && b.x < uint64_t(a.x) + a.w &&
+                               a.y < uint64_t(b.y) + b.h && b.y < uint64_t(a.y) + a.h;
+                    });
+            if (p.serial > completed || blocked) {
+                m_pendingPresents[kept++] = p;
+            } else if (p.notify) {
+                done.push_back(p.rect);
+            }
+        }
+        m_pendingPresents.resize(kept);
+    }
+    if (guestMem)
+        for (const auto &r : done) guestMem->notifyDisplayUpdate(r.x, r.y, r.w, r.h);
+}
+
+Svga3VlknStatus VlknSurfaceManager::finishPresents(GuestMemoryManager *guestMem, size_t lo, size_t hi) {
+    bool overlap = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (const auto &p : m_pendingPresents) overlap |= lo < p.hi && p.lo < hi;
+    }
+    if (overlap) {
+        Svga3VlknStatus st = m_backend->waitIdle();
+        if (st != SVGA3_VLKN_SUCCESS) return st;
+    }
+    deliverPresents(guestMem);
+    return SVGA3_VLKN_SUCCESS;
+}
+
+Svga3VlknStatus VlknSurfaceManager::generateMipmaps(uint32_t sid, SVGA3dTextureFilter filter,
+                                                     uint32_t firstMip, uint32_t mipCount,
+                                                     uint32_t firstLayer, uint32_t layerCount, bool deferCompletion)
+{
     VlknSurface *surf = getSurface(sid);
     if (!surf) return SVGA3_VLKN_ERROR_NOT_FOUND;
-    if (surf->mipLevels() <= 1) return SVGA3_VLKN_SUCCESS;
+    if (firstMip >= surf->mipLevels() || firstLayer >= surf->arrayLayers())
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    if (mipCount == VK_REMAINING_MIP_LEVELS) mipCount = surf->mipLevels() - firstMip;
+    if (layerCount == VK_REMAINING_ARRAY_LAYERS) layerCount = surf->arrayLayers() - firstLayer;
+    if (!mipCount || mipCount > surf->mipLevels() - firstMip ||
+        !layerCount || layerCount > surf->arrayLayers() - firstLayer)
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    if (mipCount == 1) return SVGA3_VLKN_SUCCESS;
     /* Buffer surfaces have no VkImage; blitting would null-deref. */
     if (surf->image() == VK_NULL_HANDLE) return SVGA3_VLKN_ERROR_INVALID_PARAM;
 
@@ -2447,8 +2905,8 @@ Svga3VlknStatus VlknSurfaceManager::generateMipmaps(uint32_t sid, SVGA3dTextureF
     surf->transitionLayout(cb, VK_IMAGE_LAYOUT_GENERAL);
     VkFilter vkFilt = (filter == SVGA3D_TEX_FILTER_NEAREST) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
 
-    for (uint32_t i = 1; i < surf->mipLevels(); ++i) {
-        if (i > 1) surf->transitionLayout(cb, VK_IMAGE_LAYOUT_GENERAL);
+    for (uint32_t i = firstMip + 1; i < firstMip + mipCount; ++i) {
+        if (i > firstMip + 1) surf->transitionLayout(cb, VK_IMAGE_LAYOUT_GENERAL);
         const SurfaceMipLevel *prevMip = surf->getMipInfo(i - 1);
         const SurfaceMipLevel *curMip = surf->getMipInfo(i);
         if (!prevMip || !curMip) break;
@@ -2456,15 +2914,15 @@ Svga3VlknStatus VlknSurfaceManager::generateMipmaps(uint32_t sid, SVGA3dTextureF
         VkImageBlit blit = {};
         blit.srcSubresource.aspectMask = surf->isDepthStencil() ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
         blit.srcSubresource.mipLevel = i - 1;
-        blit.srcSubresource.baseArrayLayer = 0;
-        blit.srcSubresource.layerCount = surf->arrayLayers();
+        blit.srcSubresource.baseArrayLayer = firstLayer;
+        blit.srcSubresource.layerCount = layerCount;
         blit.srcOffsets[0] = { 0, 0, 0 };
         blit.srcOffsets[1] = { (int32_t)prevMip->width, (int32_t)prevMip->height, (int32_t)prevMip->depth };
 
         blit.dstSubresource.aspectMask = surf->isDepthStencil() ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
         blit.dstSubresource.mipLevel = i;
-        blit.dstSubresource.baseArrayLayer = 0;
-        blit.dstSubresource.layerCount = surf->arrayLayers();
+        blit.dstSubresource.baseArrayLayer = firstLayer;
+        blit.dstSubresource.layerCount = layerCount;
         blit.dstOffsets[0] = { 0, 0, 0 };
         blit.dstOffsets[1] = { (int32_t)curMip->width, (int32_t)curMip->height, (int32_t)curMip->depth };
 
@@ -2479,10 +2937,19 @@ Svga3VlknStatus VlknSurfaceManager::generateMipmaps(uint32_t sid, SVGA3dTextureF
     surf->transitionLayout(cb, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     surf->ensureViewMipLevels(surf->mipLevels());
 
-    return m_backend->flushCommandBuffer();
+    return deferCompletion ? SVGA3_VLKN_SUCCESS : m_backend->flushCommandBuffer();
 }
 
 namespace {
+/* The whole framebuffer imported as one buffer, shared by presents and DMAs
+ * so they never re-import each other's range. */
+VkBuffer importedFramebuffer(VlknBackend *backend, const FramebufferInfo &fb, size_t &usable) {
+    const size_t alignment = backend->framebufferImportAlignment();
+    usable = alignment ? fb.size / alignment * alignment : 0;
+    if (!usable || !fb.hva) return VK_NULL_HANDLE;
+    return backend->importFramebuffer(fb.hva, usable);
+}
+
 // A coherent imported framebuffer is the transfer destination itself. Only
 // single rectangles use this path: no scaling, conversion or overlapping GPU
 // writes, and no dependency on staging memory or its allocation epoch.
@@ -2492,18 +2959,16 @@ bool directPresentation(VlknBackend *backend, VlknSurface *surface,
     if (!surface->image() || backend->isRenderPassActive() || fb.bpp != 4 || fb.pitch % 4 || fb.scanoutOffset % 4 ||
         surface->isDepthStencil() || surface->isVolumeImage() ||
         (surface->vkFormat() != VK_FORMAT_B8G8R8A8_UNORM &&
-         surface->vkFormat() != VK_FORMAT_R8G8B8A8_UNORM)) return false;
+         surface->vkFormat() != VK_FORMAT_R8G8B8A8_UNORM &&
+         surface->vkFormat() != VK_FORMAT_B8G8R8A8_SRGB &&
+         surface->vkFormat() != VK_FORMAT_R8G8B8A8_SRGB)) return false;
     if (uint64_t(rect.y + rect.h - 1) * fb.pitch + uint64_t(rect.x + rect.w) * 4 > fb.scanoutSize())
         return false;
-    const size_t alignment = backend->framebufferImportAlignment();
-    if (!alignment) return false;
-    // A guest may place scanout far into VRAM. Import only the aligned range
-    // containing it, rather than pinning the entire unused prefix as well.
-    const size_t baseOffset = (fb.scanoutOffset / alignment) * alignment;
-    const size_t scanoutOffset = fb.scanoutOffset - baseOffset;
-    VkBuffer buffer = backend->importFramebuffer(fb.hva + baseOffset, fb.size - baseOffset,
-        scanoutOffset + size_t(fb.pitch) * fb.height);
-    if (!buffer) return false;
+    size_t usable = 0;
+    VkBuffer buffer = importedFramebuffer(backend, fb, usable);
+    const size_t scanoutOffset = fb.scanoutOffset;
+    if (!buffer || uint64_t(scanoutOffset) + uint64_t(rect.y + rect.h - 1) * fb.pitch +
+                   uint64_t(rect.x + rect.w) * 4 > usable) return false;
     VkCommandBuffer commands = backend->getActiveCommandBuffer();
     if (!commands) { status = SVGA3_VLKN_ERROR_DEVICE_LOST; return true; }
     surface->transitionLayout(commands, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -2528,7 +2993,12 @@ bool directPresentation(VlknBackend *backend, VlknSurface *surface,
     backend->recordHostReadBarrier(commands, buffer, 0, VK_WHOLE_SIZE);
     if (auto *counters = backend->performanceCounters())
         counters->readbackBytes += uint64_t(rect.w) * rect.h * 4;
-    status = backend->flushCommandBuffer();
+    /* Submit without waiting: the GPU writes scanout memory asynchronously.
+     * Waiting here stalled every present behind all queued rendering. Host
+     * readers of the framebuffer (screen-to-GMRFB blits) wait for the GPU
+     * themselves; submitting keeps presents prompt for integrations that do
+     * not submit at the end of each batch. */
+    status = backend->submitCommandBuffer();
     return true;
 }
 
@@ -2707,8 +3177,7 @@ Svga3VlknStatus VlknSurfaceManager::blitSurfaceToScreen(const SVGA3dSurfaceImage
             const auto &rect = m_presentationRects.front();
             Svga3VlknStatus directStatus;
             if (directPresentation(m_backend, surf, srcImage.mipmap, srcImage.face, fb, rect, directStatus)) {
-                if (directStatus == SVGA3_VLKN_SUCCESS)
-                    guestMem->notifyDisplayUpdate(rect.x, rect.y, rect.w, rect.h);
+                if (directStatus == SVGA3_VLKN_SUCCESS) notePendingPresent(fb, rect);   /* shown on completion */
                 return directStatus;
             }
         }
@@ -2826,8 +3295,7 @@ Svga3VlknStatus VlknSurfaceManager::present(uint32_t sid,
     if (visibleCount == 1) {
         Svga3VlknStatus directStatus;
         if (directPresentation(m_backend, surf, 0, 0, fb, single, directStatus)) {
-            if (directStatus == SVGA3_VLKN_SUCCESS)
-                guestMem->notifyDisplayUpdate(single.x, single.y, single.w, single.h);
+            if (directStatus == SVGA3_VLKN_SUCCESS) notePendingPresent(fb, single);   /* shown on completion */
             return directStatus;
         }
     }

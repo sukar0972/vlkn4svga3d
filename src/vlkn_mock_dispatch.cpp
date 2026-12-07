@@ -123,6 +123,7 @@ static VkResult VKAPI_CALL mock_vkEnumeratePhysicalDevices(VkInstance instance, 
 static void VKAPI_CALL mock_vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice, VkFormat,
                                                                VkFormatProperties* properties) {
     memset(properties, 0, sizeof(*properties));
+    properties->bufferFeatures = VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT;
     properties->optimalTilingFeatures = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
         | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT
         | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT
@@ -679,6 +680,13 @@ static void VKAPI_CALL mock_vkCmdDrawIndexed(VkCommandBuffer commandBuffer, uint
     if (cb) cb->drawCount++;
 }
 
+static void VKAPI_CALL mock_vkCmdClearDepthStencilImage(VkCommandBuffer commandBuffer, VkImage,
+    VkImageLayout, const VkClearDepthStencilValue *, uint32_t, const VkImageSubresourceRange *)
+{
+    auto *cb = reinterpret_cast<MockCommandBuffer_T *>(commandBuffer);
+    if (cb) cb->clearCount++;
+}
+
 static void VKAPI_CALL mock_vkCmdClearColorImage(VkCommandBuffer commandBuffer, VkImage image,
     VkImageLayout layout, const VkClearColorValue *color, uint32_t count,
     const VkImageSubresourceRange *ranges) {
@@ -869,6 +877,13 @@ static void VKAPI_CALL mock_vkCmdEndQuery(VkCommandBuffer commandBuffer, VkQuery
         qp->ready[query] = true;
         qp->results[query] = 1920 * 1080;
     }
+}
+
+static void VKAPI_CALL mock_vkCmdWriteTimestamp(VkCommandBuffer, VkPipelineStageFlagBits,
+                                               VkQueryPool queryPool, uint32_t query)
+{
+    auto *pool = (MockQueryPool_T*)(uintptr_t)queryPool;
+    if (pool && query < pool->count) pool->results[query] = 1;
 }
 
 static void VKAPI_CALL mock_vkCmdResetQueryPool(VkCommandBuffer commandBuffer, VkQueryPool queryPool, uint32_t firstQuery, uint32_t queryCount) {
@@ -1083,6 +1098,7 @@ void vlkn_mock_dispatch_init(VlknDispatchTable *t) {
     t->vkCmdBindIndexBuffer = mock_vkCmdBindIndexBuffer;
     t->vkCmdDraw = mock_vkCmdDraw;
     t->vkCmdDrawIndexed = mock_vkCmdDrawIndexed;
+    t->vkCmdClearDepthStencilImage = mock_vkCmdClearDepthStencilImage;
     t->vkCmdClearColorImage = mock_vkCmdClearColorImage;
     t->vkCmdClearAttachments = mock_vkCmdClearAttachments;
     t->vkCmdPipelineBarrier = mock_vkCmdPipelineBarrier;
@@ -1096,6 +1112,7 @@ void vlkn_mock_dispatch_init(VlknDispatchTable *t) {
     t->vkDestroyQueryPool = mock_vkDestroyQueryPool;
     t->vkCmdBeginQuery = mock_vkCmdBeginQuery;
     t->vkCmdEndQuery = mock_vkCmdEndQuery;
+    t->vkCmdWriteTimestamp = mock_vkCmdWriteTimestamp;
     t->vkCmdResetQueryPool = mock_vkCmdResetQueryPool;
     t->vkGetQueryPoolResults = mock_vkGetQueryPoolResults;
 

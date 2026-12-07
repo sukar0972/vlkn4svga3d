@@ -46,6 +46,10 @@ ORACLE_OBJS = \
 # SVGA3=VLKN Engine Objects
 # Core rendering library: FIFO decode, surfaces, contexts, shader
 # translation, Vulkan backend. No QEMU code, no QEMU headers.
+DXVK_DIR = third_party/dxvk
+DXVK_DXBC_OBJS = $(patsubst $(DXVK_DIR)/dxbc/%.cpp,$(BUILD_DIR)/dxvk_%.o,$(wildcard $(DXVK_DIR)/dxbc/*.cpp))
+DXVK_SPIRV_OBJS = $(patsubst $(DXVK_DIR)/spirv/%.cpp,$(BUILD_DIR)/dxvk_%.o,$(wildcard $(DXVK_DIR)/spirv/*.cpp))
+
 VLKN_OBJS = \
     $(BUILD_DIR)/vlkn_dispatch.o \
     $(BUILD_DIR)/vlkn_mock_dispatch.o \
@@ -54,6 +58,12 @@ VLKN_OBJS = \
     $(BUILD_DIR)/svga3_context.o \
     $(BUILD_DIR)/svga3_fifo.o \
     $(BUILD_DIR)/svga3_dx.o \
+    $(BUILD_DIR)/svga3_dx_draw.o \
+    $(BUILD_DIR)/svga3_dx_query.o \
+    $(BUILD_DIR)/svga3_dx_state.o \
+    $(BUILD_DIR)/svga3_dx_shader.o \
+    $(DXVK_DXBC_OBJS) \
+    $(DXVK_SPIRV_OBJS) \
     $(BUILD_DIR)/svga3_gb.o \
     $(BUILD_DIR)/svga3_device.o \
     $(BUILD_DIR)/svga3_shader_translator.o \
@@ -136,6 +146,24 @@ $(BUILD_DIR)/svga3_fifo.o: src/svga3_fifo.cpp include/internal/svga3_device.h in
 
 $(BUILD_DIR)/svga3_dx.o: src/svga3_dx.cpp include/internal/svga3_dx.h include/internal/svga3_device.h | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(INCLUDES_VLKN) -c $< -o $@
+
+$(BUILD_DIR)/svga3_dx_draw.o: src/svga3_dx_draw.cpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES_VLKN) -c $< -o $@
+
+$(BUILD_DIR)/svga3_dx_query.o: src/svga3_dx_query.cpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES_VLKN) -c $< -o $@
+
+$(BUILD_DIR)/svga3_dx_state.o: src/svga3_dx_state.cpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES_VLKN) -c $< -o $@
+
+$(BUILD_DIR)/svga3_dx_shader.o: src/svga3_dx_shader.cpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES_VLKN) -isystem $(DXVK_DIR)/include -c $< -o $@
+
+$(DXVK_DXBC_OBJS): $(BUILD_DIR)/dxvk_%.o: $(DXVK_DIR)/dxbc/%.cpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES_VLKN) -isystem $(DXVK_DIR)/include -Wno-unused-parameter -c $< -o $@
+
+$(DXVK_SPIRV_OBJS): $(BUILD_DIR)/dxvk_%.o: $(DXVK_DIR)/spirv/%.cpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES_VLKN) -isystem $(DXVK_DIR)/include -Wno-unused-parameter -c $< -o $@
 
 $(BUILD_DIR)/svga3_gb.o: src/svga3_gb.cpp include/internal/svga3_gb.h include/internal/svga3_device.h | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(INCLUDES_VLKN) -c $< -o $@

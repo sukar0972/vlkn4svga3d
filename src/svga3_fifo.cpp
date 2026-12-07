@@ -6,6 +6,7 @@
 #include "svga3_dx.h"
 #include "svga3_gb.h"
 #include "svga3_fifo_framing.h"
+#include "../data/svga3d_reference.h"
 #include <algorithm>
 #include <cstring>
 #include <iostream>
@@ -32,14 +33,17 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                                   uint32_t cmd,
                                   const uint8_t *payload,
                                   size_t payloadSize,
-                                  size_t *bytesRead)
+                                  size_t *bytesRead, uint32_t dxContext, bool commandBuffer)
 {
     *bytesRead = 0;
 
     /* Optional FIFO tracing for rendering investigation. */
     // Tracing is configured when the process starts; avoid walking the
     // environment on every command/draw when tracing is disabled.
-    static const bool traceFifo = std::getenv("SVGA3_VLKN_TRACE_FIFO") != nullptr;
+    static const bool traceFifo = [] {
+        const char *mode = std::getenv("SVGA3_VLKN_TRACE_FIFO");
+        return mode && std::strcmp(mode, "dxbc") != 0;
+    }();
     if (traceFifo) {
         fprintf(stderr, "[fifo-trace] cmd=%u payloadSize=%zu\n", cmd, payloadSize);
     }
@@ -50,6 +54,9 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                 return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
             }
             const auto *pCmd = reinterpret_cast<const SVGA3dCmdDefineSurface*>(payload);
+            if (!dev->guestBacked && !svga3d_to_vk_format(pCmd->format) &&
+                svga3_format_to_vk(pCmd->format) != VK_FORMAT_UNDEFINED)
+                return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
             size_t offset = sizeof(SVGA3dCmdDefineSurface);
 
             uint32_t numFaces = (pCmd->surfaceFlags & SVGA3D_SURFACE_CUBEMAP) ? 6 : 1;
@@ -90,9 +97,9 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                 return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
             }
             const auto *pCmd = reinterpret_cast<const SVGA3dCmdDestroySurface*>(payload);
-            svga3_gb_forget_surface(dev, pCmd->sid);
             Svga3VlknStatus st = dev->surfaceMgr->destroySurface(pCmd->sid);
             if (st == SVGA3_VLKN_SUCCESS) {
+                svga3_gb_forget_surface(dev, pCmd->sid);
                 dev->stats.surfacesDestroyed++;
             }
             *bytesRead = sizeof(SVGA3dCmdDestroySurface);
@@ -112,9 +119,17 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
             offset += numBoxes * sizeof(SVGA3dCopyBox);
 
             if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
+            // A copy into the primary screen target is usually followed by a
+            // screen update. Let that update submit both transfers together.
+            const bool screenCopy = dev->guestBacked && std::any_of(dev->screenTargets.begin(),
+                dev->screenTargets.end(), [&](const auto &entry) {
+                    const auto &target = entry.second;
+                    return target.bound && !target.xRoot && !target.yRoot && target.sid == pCmd->dest.sid &&
+                           target.face == pCmd->dest.face && target.mip == pCmd->dest.mipmap;
+                });
             Svga3VlknStatus st = dev->surfaceMgr->copy(pCmd->src.sid, pCmd->dest.sid, boxes, numBoxes,
                                                        pCmd->src.mipmap, pCmd->src.face,
-                                                       pCmd->dest.mipmap, pCmd->dest.face);
+                                                       pCmd->dest.mipmap, pCmd->dest.face, screenCopy);
             *bytesRead = offset;
             return st;
         }
@@ -170,10 +185,32 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
 
             auto *hinted = pCmd->transfer == SVGA3D_WRITE_HOST_VRAM ? dev->surfaceMgr->getSurface(pCmd->host.sid) : nullptr;
             if (hinted) hinted->setUploadHints(dmaFlags.discard, dmaFlags.unsynchronized);
-            Svga3VlknStatus st = dev->surfaceMgr->surfaceDMA(
-                pCmd->guest, pCmd->host, pCmd->transfer,
-                boxes, numBoxes, dev->guestMem.get()
-            );
+            /* VRAM is one contiguous host mapping: transfers use it directly
+             * instead of copying row by row through the guest-memory path,
+             * with the same size and offset limits. */
+            const FramebufferInfo noFramebuffer{};
+            const auto &fb = dev->guestMem ? dev->guestMem->getVram() : noFramebuffer;
+            const bool vramIsScanout = dev->guestMem && fb.hva == dev->guestMem->getFramebuffer().hva;
+            const auto *target = pCmd->transfer == SVGA3D_READ_HOST_VRAM ?
+                dev->surfaceMgr->getSurface(pCmd->host.sid) : nullptr;
+            const bool linearReadback = target && std::any_of(boxes, boxes + numBoxes,
+                [&](const SVGA3dCopyBox &box) {
+                    return target->usesLinearDma(pCmd->host.mipmap, box.x, box.w);
+                });
+            /* CPU access needs the prior scanout writers to finish. Image
+             * readback already waits for its own copy on the same queue. */
+            if (pCmd->guest.ptr.gmrId == SVGA_GMR_FRAMEBUFFER && fb.hva && vramIsScanout &&
+                (pCmd->transfer == SVGA3D_WRITE_HOST_VRAM || linearReadback)) {
+                Svga3VlknStatus wait = dev->surfaceMgr->finishPresents(dev->guestMem.get(), pCmd->guest.ptr.offset, SIZE_MAX);
+                if (wait != SVGA3_VLKN_SUCCESS) { if (hinted) hinted->setUploadHints(false, false); return wait; }
+            }
+            const bool imageReadback = target && !linearReadback;
+            Svga3VlknStatus st = pCmd->guest.ptr.gmrId == SVGA_GMR_FRAMEBUFFER && fb.hva &&
+                                 (pCmd->transfer == SVGA3D_WRITE_HOST_VRAM || imageReadback)
+                ? dev->surfaceMgr->surfaceDMA(pCmd->guest, pCmd->host, pCmd->transfer,
+                                              boxes, numBoxes, nullptr, fb.hva, fb.size)
+                : dev->surfaceMgr->surfaceDMA(pCmd->guest, pCmd->host, pCmd->transfer,
+                                              boxes, numBoxes, dev->guestMem.get());
             if (hinted) hinted->setUploadHints(false, false);
 
             *bytesRead = payloadSize;
@@ -604,6 +641,8 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
             const auto *rects = reinterpret_cast<const SVGA3dCopyRect*>(payload + offset);
             offset += numRects * sizeof(SVGA3dCopyRect);
 
+            const auto scanout = svga3_gb_detach_scanout(dev);
+            if (scanout != SVGA3_VLKN_SUCCESS) return scanout;
             if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
             static uint32_t pres_count = 0;
             pres_count++;
@@ -733,6 +772,8 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
             const auto *clipRects = reinterpret_cast<const SVGASignedRect*>(payload + offset);
             offset += numClipRects * sizeof(SVGASignedRect);
 
+            const auto scanout = svga3_gb_detach_scanout(dev);
+            if (scanout != SVGA3_VLKN_SUCCESS) return scanout;
             if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
             Svga3VlknStatus st = dev->surfaceMgr->blitSurfaceToScreen(
                 pCmd->srcImage, pCmd->srcRect, pCmd->destScreenId, pCmd->destRect,
@@ -747,6 +788,9 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                 return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
             }
             const auto *pCmd = reinterpret_cast<const SVGA3dCmdDefineSurface_v2*>(payload);
+            if (!dev->guestBacked && !svga3d_to_vk_format(pCmd->format) &&
+                svga3_format_to_vk(pCmd->format) != VK_FORMAT_UNDEFINED)
+                return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
             size_t offset = sizeof(SVGA3dCmdDefineSurface_v2);
 
             uint32_t numFaces = (pCmd->surfaceFlags & SVGA3D_SURFACE_CUBEMAP) ? 6 : 1;
@@ -878,11 +922,13 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                 return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
             }
             if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
-            if (dev->backend && !dev->backend->isDeviceLost()) {
+            // A command-buffer host exports completion at this packet boundary.
+            if (!(commandBuffer && dev->asyncFences) && dev->backend && !dev->backend->isDeviceLost()) {
                 // Async hosts learn completion via export_completion_fd.
                 Svga3VlknStatus fst = dev->asyncFences ? dev->backend->submitCommandBuffer()
                                                        : dev->backend->flushCommandBuffer();
-                if (fst != SVGA3_VLKN_SUCCESS && !dev->backend->isDeviceLost()) return fst;
+                if (fst != SVGA3_VLKN_SUCCESS &&
+                    (dev->backend->usesBoundedWaits() || !dev->backend->isDeviceLost())) return fst;
             }
             *bytesRead = sizeof(uint32_t);
             return SVGA3_VLKN_SUCCESS;
@@ -922,10 +968,10 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                     *bytesRead = payloadSize;
                     return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
                 }
-                return svga3_gb_dispatch(dev, cmd, payload, payloadSize, bytesRead);
+                return svga3_gb_dispatch(dev, cmd, payload, payloadSize, bytesRead, commandBuffer);
             }
             if (cmd >= SVGA_3D_CMD_DX_BASE && cmd < SVGA_3D_CMD_DX_MAX) {
-                return svga3_dx_dispatch(dev, cmd, payload, payloadSize, bytesRead);
+                return svga3_dx_dispatch(dev, cmd, payload, payloadSize, bytesRead, dxContext);
             }
             if (cmd >= SVGA_3D_CMD_BASE && cmd < SVGA_3D_CMD_FUTURE_MAX) {
                 /* Skip unrecognized 3D command gracefully when bounded by header */
@@ -958,15 +1004,19 @@ Svga3VlknStatus svga3_vlkn_fifo_packet_size(const void *buffer, size_t available
     return SVGA3_VLKN_SUCCESS;
 }
 
-Svga3VlknStatus svga3_vlkn_fifo_execute(Svga3VlknDevice *dev,
-                                        const void *commandBuffer,
-                                        size_t bufferSizeBytes,
-                                        size_t *bytesConsumed)
+static Svga3VlknStatus executeCommands(Svga3VlknDevice *dev, const void *commandBuffer,
+                                      size_t bufferSizeBytes, size_t *bytesConsumed,
+                                      uint32_t dxContext, bool strict)
 {
     if (bytesConsumed) *bytesConsumed = 0;
     if (!dev || !commandBuffer || bufferSizeBytes < sizeof(uint32_t))
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
+    if (strict && !dev->guestBacked) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+    if (dev->backend->usesBoundedWaits() && dev->backend->isDeviceLost())
+        return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    if (dxContext != SVGA3D_INVALID_ID && !dev->dxContexts.count(dxContext))
+        return SVGA3_VLKN_ERROR_NOT_FOUND;
     const uint8_t *ptr = reinterpret_cast<const uint8_t*>(commandBuffer);
     size_t remaining = bufferSizeBytes;
     size_t totalConsumed = 0;
@@ -997,7 +1047,7 @@ Svga3VlknStatus svga3_vlkn_fifo_execute(Svga3VlknDevice *dev,
             st = SVGA3_VLKN_SUCCESS;
         } else {
             try {
-                st = svga3_vlkn::processFifoPacket(dev, cmd, ptr + headerBytes, payloadSize, &packetRead);
+                st = svga3_vlkn::processFifoPacket(dev, cmd, ptr + headerBytes, payloadSize, &packetRead, dxContext, strict);
             } catch (const std::bad_alloc &) {
                 st = SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
             }
@@ -1010,9 +1060,9 @@ Svga3VlknStatus svga3_vlkn_fifo_execute(Svga3VlknDevice *dev,
         totalConsumed += packetBytes;
         dev->stats.totalCommandsProcessed++;
         const bool isDx = (cmd >= SVGA_3D_CMD_DX_BASE && cmd < SVGA_3D_CMD_DX_MAX);
-        const bool skipUnsupported = (st == SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND) && (!is3D || isDx);
+        const bool skipUnsupported = !strict && (st == SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND) && (!is3D || isDx);
         if (st != SVGA3_VLKN_SUCCESS && !skipUnsupported) {
-            if (bytesConsumed) *bytesConsumed = totalConsumed;
+            if (bytesConsumed) *bytesConsumed = strict ? totalConsumed - packetBytes : totalConsumed;
             return st;
         }
     }
@@ -1023,6 +1073,18 @@ Svga3VlknStatus svga3_vlkn_fifo_execute(Svga3VlknDevice *dev,
 
     if (bytesConsumed) *bytesConsumed = totalConsumed;
     return SVGA3_VLKN_SUCCESS;
+}
+
+Svga3VlknStatus svga3_vlkn_fifo_execute(Svga3VlknDevice *dev, const void *commandBuffer,
+                                        size_t bufferSizeBytes, size_t *bytesConsumed)
+{
+    return executeCommands(dev, commandBuffer, bufferSizeBytes, bytesConsumed, SVGA3D_INVALID_ID, false);
+}
+
+Svga3VlknStatus svga3_vlkn_command_buffer_execute(Svga3VlknDevice *dev, uint32_t dxContext,
+                                                  const void *commands, size_t bytes, size_t *errorOffset)
+{
+    return executeCommands(dev, commands, bytes, errorOffset, dxContext, true);
 }
 
 } // extern "C"

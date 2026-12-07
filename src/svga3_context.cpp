@@ -58,7 +58,62 @@ static uint64_t descriptorHandleKey(Handle handle) {
 extern "C" {
 
 VkFormat svga3_format_to_vk(SVGA3dSurfaceFormat svgaFormat) {
-    return (VkFormat)svga3d_to_vk_format((uint32_t)svgaFormat);
+    switch (svgaFormat) {
+    case SVGA3D_BC1_TYPELESS:
+    case SVGA3D_BC1_UNORM: return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+    case SVGA3D_BC1_UNORM_SRGB: return VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
+    case SVGA3D_BC2_TYPELESS:
+    case SVGA3D_BC2_UNORM: return VK_FORMAT_BC2_UNORM_BLOCK;
+    case SVGA3D_BC2_UNORM_SRGB: return VK_FORMAT_BC2_SRGB_BLOCK;
+    case SVGA3D_BC3_TYPELESS:
+    case SVGA3D_BC3_UNORM: return VK_FORMAT_BC3_UNORM_BLOCK;
+    case SVGA3D_BC3_UNORM_SRGB: return VK_FORMAT_BC3_SRGB_BLOCK;
+    case SVGA3D_BC4_TYPELESS:
+    case SVGA3D_DX_BC4_UNORM: return VK_FORMAT_BC4_UNORM_BLOCK;
+    case SVGA3D_BC4_SNORM: return VK_FORMAT_BC4_SNORM_BLOCK;
+    case SVGA3D_BC5_TYPELESS:
+    case SVGA3D_DX_BC5_UNORM: return VK_FORMAT_BC5_UNORM_BLOCK;
+    case SVGA3D_BC5_SNORM: return VK_FORMAT_BC5_SNORM_BLOCK;
+    case SVGA3D_B5G6R5_UNORM: return VK_FORMAT_R5G6B5_UNORM_PACK16;
+    case SVGA3D_B5G5R5A1_UNORM: return VK_FORMAT_A1R5G5B5_UNORM_PACK16;
+    case SVGA3D_D32_FLOAT_S8X24_UINT: return VK_FORMAT_D32_SFLOAT_S8_UINT;
+    case SVGA3D_D32_FLOAT: return VK_FORMAT_D32_SFLOAT;
+    case SVGA3D_R32_FLOAT: return VK_FORMAT_R32_SFLOAT;
+    case SVGA3D_R32G32B32_FLOAT: return VK_FORMAT_R32G32B32_SFLOAT;
+    case SVGA3D_R16G16B16A16_SNORM: return VK_FORMAT_R16G16B16A16_SNORM;
+    case SVGA3D_R16_UNORM: return VK_FORMAT_R16_UNORM;
+    case SVGA3D_R16_SNORM: return VK_FORMAT_R16_SNORM;
+    case SVGA3D_R8_SNORM: return VK_FORMAT_R8_SNORM;
+    case SVGA3D_R9G9B9E5_SHAREDEXP: return VK_FORMAT_E5B9G9R9_UFLOAT_PACK32;
+    case SVGA3D_R16G16B16A16_UNORM: return VK_FORMAT_R16G16B16A16_UNORM;
+    case SVGA3D_R32G32_FLOAT: return VK_FORMAT_R32G32_SFLOAT;
+    case SVGA3D_R10G10B10A2_UNORM: return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+    case SVGA3D_R16G16_FLOAT: return VK_FORMAT_R16G16_SFLOAT;
+    case SVGA3D_R16G16_SNORM: return VK_FORMAT_R16G16_SNORM;
+    case SVGA3D_R8G8_SNORM: return VK_FORMAT_R8G8_SNORM;
+    case SVGA3D_R16_FLOAT: return VK_FORMAT_R16_SFLOAT;
+    case SVGA3D_D16_UNORM: return VK_FORMAT_D16_UNORM;
+    case SVGA3D_R16G16_UNORM: return VK_FORMAT_R16G16_UNORM;
+    case SVGA3D_R8G8B8A8_SNORM: return VK_FORMAT_R8G8B8A8_SNORM;
+    case SVGA3D_R24G8_TYPELESS:
+    case SVGA3D_D24_UNORM_S8_UINT: return VK_FORMAT_D24_UNORM_S8_UINT;
+    case SVGA3D_R10G10B10A2_UINT: return VK_FORMAT_A2B10G10R10_UINT_PACK32;
+    case SVGA3D_R11G11B10_FLOAT: return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+    case SVGA3D_A8_UNORM:
+    case SVGA3D_R8_UNORM: return VK_FORMAT_R8_UNORM;
+    case SVGA3D_R8G8_UNORM: return VK_FORMAT_R8G8_UNORM;
+    case SVGA3D_R8G8B8A8_TYPELESS: return VK_FORMAT_R8G8B8A8_UNORM;
+    case SVGA3D_R8G8B8A8_UNORM_SRGB: return VK_FORMAT_R8G8B8A8_SRGB;
+    case SVGA3D_B8G8R8A8_UNORM_SRGB:
+    case SVGA3D_B8G8R8X8_UNORM_SRGB: return VK_FORMAT_B8G8R8A8_SRGB;
+    case SVGA3D_R32G32B32A32_FLOAT: return VK_FORMAT_R32G32B32A32_SFLOAT;
+    case SVGA3D_R16G16B16A16_FLOAT: return VK_FORMAT_R16G16B16A16_SFLOAT;
+    case SVGA3D_B8G8R8A8_TYPELESS:
+    case SVGA3D_B8G8R8X8_TYPELESS:
+    case SVGA3D_B8G8R8A8_UNORM:
+    case SVGA3D_B8G8R8X8_UNORM: return VK_FORMAT_B8G8R8A8_UNORM;
+    default: return (VkFormat)svga3d_to_vk_format((uint32_t)svgaFormat);
+    }
 }
 
 VkPrimitiveTopology svga3_primitive_to_vk(SVGA3dPrimitiveType svgaTopology) {
@@ -3334,7 +3389,9 @@ Svga3VlknStatus VlknContext::draw(SVGA3dPrimitiveType primitiveType,
     /* BLENDCOLOR is packed ARGB. Record it per draw so queued draws retain
      * their own constants without creating a pipeline for every color. */
     GraphicsDrawState drawState{};
-    drawState.blendColor = renderState(SVGA3D_RS_BLENDCOLOR);
+    const uint32_t blendColor = renderState(SVGA3D_RS_BLENDCOLOR);
+    drawState.blendConstants = {float((blendColor >> 16) & 255) / 255, float((blendColor >> 8) & 255) / 255,
+                                float(blendColor & 255) / 255, float(blendColor >> 24) / 255};
     drawState.constantBias = constantBias;
     drawState.slopeBias = slopeBias;
 
@@ -3552,7 +3609,8 @@ Svga3VlknStatus VlknContext::waitForQuery(SVGA3dQueryType type, uint32_t *outRes
                 slots * sizeof(uint64_t),
                 slotResults,
                 sizeof(uint64_t),
-                VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT
+                VK_QUERY_RESULT_64_BIT |
+                    (m_backend->usesBoundedWaits() ? 0 : VK_QUERY_RESULT_WAIT_BIT)
             );
             if (res == VK_SUCCESS) {
                 for (uint32_t i = 0; i < slots; ++i) {

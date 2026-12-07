@@ -973,6 +973,8 @@ int main() {
                        "Upload changed scanout pixels");
             TEST_CHECK(dev->surfaceMgr->present(9920, &rect, 1, dev->guestMem.get()) == SVGA3_VLKN_SUCCESS,
                        "Complete pitched scanout write");
+            /* Direct presents are asynchronous; they land once the batch is submitted. */
+            TEST_CHECK(svga3_vlkn_device_finish_presents(dev) == SVGA3_VLKN_SUCCESS, "Finish the in-flight scanout write");
             bool exact = true;
             for (size_t word=0;word<bytes/4;++word) {
                 uint32_t expected=0x5a5a5a5a;

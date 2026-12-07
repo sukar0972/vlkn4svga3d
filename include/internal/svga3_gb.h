@@ -114,13 +114,14 @@ namespace svga3_vlkn {
 /* Returns SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND for commands it does not own. */
 Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
                                 const uint8_t *payload, size_t payloadSize,
-                                size_t *bytesRead);
+                                size_t *bytesRead, bool deferPresent = false);
 /* Defines a guest-backed shader in a context before SET_SHADER uses it. */
 Svga3VlknStatus svga3_gb_prepare_shader(::Svga3VlknDevice *dev, uint32_t cid,
                                       uint32_t type, uint32_t shid);
 bool svga3_gb_is_command(uint32_t cmd);
 /* Drop GB metadata and screen-target bindings for a surface ID that is being
  * destroyed or redefined by any path. */
+Svga3VlknStatus svga3_gb_detach_scanout(::Svga3VlknDevice *dev);
 void svga3_gb_forget_surface(::Svga3VlknDevice *dev, uint32_t sid);
 /* Drop per-context shader bookkeeping when a context is destroyed. */
 void svga3_gb_forget_context(::Svga3VlknDevice *dev, uint32_t cid);
