@@ -83,6 +83,73 @@ static Svga3VlknStatus copyResource(::Svga3VlknDevice *dev, uint32_t dstSid, uin
     return SVGA3_VLKN_SUCCESS;
 }
 
+static Svga3VlknStatus transferFromBuffer(::Svga3VlknDevice *dev, const uint8_t *data, size_t size)
+{
+    struct Transfer {
+        uint32_t srcSid, srcOffset, srcPitch, srcSlicePitch, dstSid, subresource;
+        Svga3GbBox box;
+    } transfer;
+    if (size != sizeof(transfer)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+    memcpy(&transfer, data, size);
+    auto *src = dev->surfaceMgr->getSurface(transfer.srcSid);
+    auto *dst = dev->surfaceMgr->getSurface(transfer.dstSid);
+    if (!src || !dst) return SVGA3_VLKN_ERROR_NOT_FOUND;
+    if (src->svgaFormat() != SVGA3D_BUFFER || !src->buffer() || !dst->image() || dst->isDepthStencil())
+        return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
+    const uint32_t level = transfer.subresource % dst->mipLevels();
+    const uint32_t layer = transfer.subresource / dst->mipLevels();
+    const auto *mip = dst->getMipInfo(level);
+    const auto &box = transfer.box;
+    if (layer >= dst->arrayLayers() || !mip || !box.w || !box.h || !box.d ||
+        uint64_t(box.x) + box.w > mip->width || uint64_t(box.y) + box.h > mip->height ||
+        uint64_t(box.z) + box.d > mip->depth)
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    const uint32_t block = svga3_format_is_compressed(dst->svgaFormat()) ? 4 : 1;
+    const uint32_t bytes = svga3_format_bytes_per_pixel(dst->svgaFormat());
+    if (!bytes || transfer.srcOffset % bytes || transfer.srcPitch % bytes ||
+        box.x % block || box.y % block ||
+        (box.w % block && box.x + box.w != mip->width) || (box.h % block && box.y + box.h != mip->height))
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    const uint64_t rowBytes = uint64_t((box.w + block - 1) / block) * bytes;
+    const uint32_t rows = (box.h + block - 1) / block;
+    const uint32_t pitch = transfer.srcPitch;
+    const uint32_t slice = transfer.srcSlicePitch;
+    if (pitch < rowBytes || (box.d > 1 && (slice % pitch || slice / pitch < rows)))
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    const uint64_t readSize = uint64_t(box.d - 1) * slice + uint64_t(rows - 1) * pitch + rowBytes;
+    const uint64_t rowLength = uint64_t(pitch / bytes) * block;
+    const uint64_t imageHeight = box.d > 1 ? uint64_t(slice / pitch) * block : 0;
+    if (uint64_t(transfer.srcOffset) + readSize > src->width() || rowLength > UINT32_MAX || imageHeight > UINT32_MAX)
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+
+    dev->contextMgr->endAllRenderPasses();
+    auto &backend = *dev->backend;
+    const auto cb = backend.getActiveCommandBuffer();
+    if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    const auto &vk = backend.dispatch();
+    VkBufferMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+    barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.buffer = src->buffer();
+    barrier.offset = transfer.srcOffset;
+    barrier.size = readSize;
+    vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+                            VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 1, &barrier, 0, nullptr);
+    dst->transitionLayout(cb, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkBufferImageCopy region{};
+    region.bufferOffset = transfer.srcOffset;
+    region.bufferRowLength = uint32_t(rowLength);
+    region.bufferImageHeight = uint32_t(imageHeight);
+    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, layer, 1};
+    region.imageOffset = {int32_t(box.x), int32_t(box.y), int32_t(box.z)};
+    region.imageExtent = {box.w, box.h, box.d};
+    vk.vkCmdCopyBufferToImage(cb, src->buffer(), dst->image(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    src->markBoundForDraw(backend.recordingSerial());
+    return SVGA3_VLKN_SUCCESS;
+}
+
 static Svga3VlknStatus transferSubresource(::Svga3VlknDevice *dev, uint32_t cmd,
                                            const uint8_t *data, size_t size)
 {
@@ -680,7 +747,7 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
         return status;
     }
 
-    uint32_t fields[3];
+    uint32_t fields[3]{};
     const size_t expected = cmd == SVGA_3D_CMD_DX_DEFINE_SHADER ? 12 :
                             cmd == SVGA_3D_CMD_DX_SET_SHADER ? 8 : 4;
     if (size != expected) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
@@ -931,6 +998,35 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
         if (status == SVGA3_VLKN_SUCCESS) *bytesRead = sizeof(ids);
         return status;
     }
+    if (cmd == SVGA_3D_CMD_DX_TRANSFER_FROM_BUFFER || cmd == SVGA_3D_CMD_DX_PRED_TRANSFER_FROM_BUFFER) {
+        if (payloadSize != 12 * sizeof(uint32_t)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        if (cmd == SVGA_3D_CMD_DX_PRED_TRANSFER_FROM_BUFFER) {
+            const auto context = dev->dxContexts.find(dxContext);
+            if (context == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+            if (!svga3_dx_should_render(context->second)) {
+                *bytesRead = payloadSize;
+                return SVGA3_VLKN_SUCCESS;
+            }
+        }
+        const auto status = transferFromBuffer(dev, payload, payloadSize);
+        if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
+        return status;
+    }
+    if (cmd == SVGA_3D_CMD_DX_BUFFER_UPDATE) {
+        uint32_t update[3];
+        if (payloadSize != sizeof(update)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        memcpy(update, payload, payloadSize);
+        const auto *surface = dev->surfaceMgr->getSurface(update[0]);
+        if (!surface) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        if (surface->svgaFormat() != SVGA3D_BUFFER || uint64_t(update[1]) + update[2] > surface->width())
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        const Svga3GbImageBox region{{update[0], 0, 0}, {update[1], 0, 0, update[2], 1, 1}};
+        size_t read = 0;
+        const auto status = svga3_gb_dispatch(dev, SVGA_3D_CMD_UPDATE_GB_IMAGE,
+            reinterpret_cast<const uint8_t *>(&region), sizeof(region), &read);
+        if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
+        return status;
+    }
     if (cmd >= SVGA_3D_CMD_DX_UPDATE_SUBRESOURCE && cmd <= SVGA_3D_CMD_DX_INVALIDATE_SUBRESOURCE) {
         const auto status = transferSubresource(dev, cmd, payload, payloadSize);
         if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
@@ -970,6 +1066,22 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
             setRasterAreas(payload, payloadSize, context.scissors, context.scissorCount, validScissor);
         if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
         return status;
+    }
+    if (cmd >= SVGA_3D_CMD_DX_SET_VS_CONSTANT_BUFFER_OFFSET && cmd <= SVGA_3D_CMD_DX_SET_CS_CONSTANT_BUFFER_OFFSET) {
+        uint32_t fields[2];
+        if (payloadSize != sizeof(fields)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        memcpy(fields, payload, payloadSize);
+        auto context = dev->dxContexts.find(dxContext);
+        if (context == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        if (fields[0] >= context->second.constantBuffers.front().size() || fields[1] % 16)
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        auto &binding = context->second.constantBuffers[cmd - SVGA_3D_CMD_DX_SET_VS_CONSTANT_BUFFER_OFFSET][fields[0]];
+        const auto *surface = dev->surfaceMgr->getSurface(binding.sid);
+        if (!surface) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        if (uint64_t(fields[1]) + binding.size > surface->width()) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        binding.offset = fields[1];
+        *bytesRead = payloadSize;
+        return SVGA3_VLKN_SUCCESS;
     }
     if (cmd == SVGA_3D_CMD_DX_SET_CONSTANT_BUFFER) {
         struct Binding { uint32_t slot, type; DxConstantBuffer buffer; } binding;

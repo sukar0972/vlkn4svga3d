@@ -253,7 +253,8 @@ int main() {
     const float cyan[] = {0, 1, 1, 1};
     memcpy(page(ppnOf(60)) + 512, psConstant, sizeof(psConstant));
     memcpy(page(ppnOf(62)), cyan, sizeof(cyan));
-    const Svga3GbDefineSurface uniforms{23, 0, SVGA3D_BUFFER, 1, 0, 0, {sizeof(cyan), 1, 1}};
+    memcpy(page(ppnOf(62)) + 256, cyan, sizeof(cyan));
+    const Svga3GbDefineSurface uniforms{23, 0, SVGA3D_BUFFER, 1, 0, 0, {256 + sizeof(cyan), 1, 1}};
     CHECK(packet(d, 1097, uniforms) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1135, Svga3GbDefineMob64{23, SVGA3D_MOBFMT_PT64_0, ppnOf(62), 4096}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1099, Svga3GbBindSurface{23, 23}) == SVGA3_VLKN_SUCCESS);
@@ -270,12 +271,18 @@ int main() {
     CHECK(host1[8 * 16 + 8] == 0xFF00FFFFu);
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, draw, sizeof(draw), &badOffset) == SVGA3_VLKN_SUCCESS);
     const float white[] = {1, 1, 1, 1};
-    CHECK(svga3_vlkn_surface_dma_upload(d, 23, 0, nullptr, white, sizeof(white)) == SVGA3_VLKN_SUCCESS);
+    const SVGA3dBox firstConstant{0, 0, 0, sizeof(white), 1, 1};
+    CHECK(svga3_vlkn_surface_dma_upload(d, 23, 0, &firstConstant, white, sizeof(white)) == SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF00FFFFu);
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, draw, sizeof(draw), &badOffset) == SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFFFFFFFFu);
+    const uint32_t constantOffset[] = {1221, 8, 0, 256, 1152, 8, 3, 0};
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, constantOffset, sizeof(constantOffset), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0xFF00FFFFu);
     CHECK(packet(d, 1098, Svga3GbSid{23}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{23}) == SVGA3_VLKN_SUCCESS);
 
@@ -291,9 +298,19 @@ int main() {
     };
     memcpy(page(ppnOf(60)) + 768, psSample, sizeof(psSample));
     const Svga3GbDefineSurface sampled{24, 0, SVGA3D_A8R8G8B8, 1, 0, 0, {2, 2, 1}};
-    const uint32_t texels[] = {0xff00ff00, 0xff00ff00, 0xff00ff00, 0xff0000ff};
+    const uint32_t texels[] = {0xff00ff00, 0xff00ff00, 0, 0xff00ff00, 0xff0000ff};
+    const Svga3GbDefineSurface texelBuffer{29, 0, SVGA3D_BUFFER, 1, 0, 0, {4 + sizeof(texels), 1, 1}};
     CHECK(packet(d, 1097, sampled) == SVGA3_VLKN_SUCCESS);
-    CHECK(svga3_vlkn_surface_dma_upload(d, 24, 0, nullptr, texels, 8) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1097, texelBuffer) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1135, Svga3GbDefineMob64{29, SVGA3D_MOBFMT_PT64_0, ppnOf(63), 4096}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1099, Svga3GbBindSurface{29, 29}) == SVGA3_VLKN_SUCCESS);
+    memcpy(page(ppnOf(63)) + 4, texels, sizeof(texels));
+    const uint32_t transfer[] = {
+        1219, 12, 29, 4, sizeof(texels),
+        1210, 48, 29, 4, 12, 24, 24, 0, 0, 0, 0, 2, 2, 1,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, transfer, sizeof(transfer), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
     const uint32_t sampledDraw[] = {
         1201, 12, 4, 2, sizeof(psSample),
         1203, 16, 4, 4, 18, 768,
@@ -310,6 +327,8 @@ int main() {
           SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF0000FFu);
+    CHECK(packet(d, 1098, Svga3GbSid{29}) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1094, Svga3GbMobId{29}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1098, Svga3GbSid{24}) == SVGA3_VLKN_SUCCESS);
 
     // Interpolated vertex output reaches the pixel shader as a varying.
