@@ -86,6 +86,105 @@ static Svga3VlknStatus setRasterAreas(const uint8_t *payload, size_t size,
     return SVGA3_VLKN_SUCCESS;
 }
 
+void svga3_dx_forget_surface(::Svga3VlknDevice *dev, uint32_t sid)
+{
+    for (auto &[cid, context] : dev->dxContexts) {
+        for (auto &[id, view] : context.renderTargetViews) {
+            if (view.sid == sid) view.sid = SVGA3D_INVALID_ID;
+        }
+    }
+}
+
+static Svga3VlknStatus renderTargetCommand(::Svga3VlknDevice *dev, DxContext &context,
+                                           uint32_t cmd, const uint8_t *data, size_t size)
+{
+    if (size < sizeof(uint32_t)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+    uint32_t id;
+    memcpy(&id, data, sizeof(id));
+
+    switch (cmd) {
+    case SVGA_3D_CMD_DX_DEFINE_RENDER_TARGET_VIEW: {
+        struct DefineView {
+            uint32_t id, sid, format, dimension, mip, firstLayer, layerCount;
+        } define;
+        if (size != sizeof(define)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        memcpy(&define, data, size);
+        constexpr uint32_t texture1D = 2, texture2D = 3, textureCube = 5;
+        if (define.dimension != texture1D && define.dimension != texture2D &&
+            define.dimension != textureCube)
+            return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+        const auto *surface = dev->surfaceMgr->getSurface(define.sid);
+        if (!surface) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        if (define.id == SVGA3D_INVALID_ID || !surface->image() || surface->isVolumeImage() ||
+            surface->isDepthStencil() || svga3_format_is_compressed(surface->svgaFormat()) ||
+            define.format != surface->svgaFormat() || define.mip >= surface->mipLevels() ||
+            !define.layerCount || uint64_t(define.firstLayer) + define.layerCount > surface->arrayLayers())
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        if (context.renderTargetViews.count(id)) return SVGA3_VLKN_ERROR_ALREADY_EXISTS;
+        if (context.renderTargetViews.size() >= DxContext::maxRenderTargetViews)
+            return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+        context.renderTargetViews.emplace(id, DxRenderTargetView{
+            define.sid, define.mip, define.firstLayer, define.layerCount
+        });
+        return SVGA3_VLKN_SUCCESS;
+    }
+
+    case SVGA_3D_CMD_DX_DESTROY_RENDER_TARGET_VIEW:
+        if (size != sizeof(id)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        if (!context.renderTargetViews.erase(id)) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        for (auto &bound : context.renderTargets) {
+            if (bound == id) bound = SVGA3D_INVALID_ID;
+        }
+        return SVGA3_VLKN_SUCCESS;
+
+    case SVGA_3D_CMD_DX_SET_RENDER_TARGETS: {
+        if (size % sizeof(id) || size > (context.renderTargets.size() + 1) * sizeof(id))
+            return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        if (id != SVGA3D_INVALID_ID) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+        auto ids = context.renderTargets;
+        ids.fill(SVGA3D_INVALID_ID);
+        memcpy(ids.data(), data + sizeof(id), size - sizeof(id));
+        for (auto viewId : ids) {
+            if (viewId == SVGA3D_INVALID_ID) continue;
+            const auto view = context.renderTargetViews.find(viewId);
+            if (view == context.renderTargetViews.end() || view->second.sid == SVGA3D_INVALID_ID)
+                return SVGA3_VLKN_ERROR_NOT_FOUND;
+        }
+        context.renderTargets = ids;
+        return SVGA3_VLKN_SUCCESS;
+    }
+
+    case SVGA_3D_CMD_DX_CLEAR_RENDER_TARGET_VIEW: {
+        VkClearColorValue color{};
+        if (size != sizeof(id) + sizeof(color)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        const auto view = context.renderTargetViews.find(id);
+        if (view == context.renderTargetViews.end() || view->second.sid == SVGA3D_INVALID_ID)
+            return SVGA3_VLKN_ERROR_NOT_FOUND;
+        const auto &target = view->second;
+        auto *surface = dev->surfaceMgr->getSurface(target.sid);
+        if (!surface || surface->isVolumeImage()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        memcpy(&color, data + sizeof(id), sizeof(color));
+        for (float value : color.float32) {
+            if (!std::isfinite(value)) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        }
+        if (surface->svgaFormat() == SVGA3D_ALPHA8) color.float32[0] = color.float32[3];
+
+        dev->contextMgr->endAllRenderPasses();
+        const VkCommandBuffer cb = dev->backend->getActiveCommandBuffer();
+        if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+        constexpr auto layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        surface->transitionLayout(cb, layout);
+        const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, target.mip, 1,
+                                            target.firstLayer, target.layerCount};
+        dev->backend->dispatch().vkCmdClearColorImage(cb, surface->image(), layout, &color, 1, &range);
+        return SVGA3_VLKN_SUCCESS;
+    }
+
+    default:
+        return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+    }
+}
+
 Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
                                 const uint8_t *payload, size_t payloadSize,
                                 size_t *bytesRead, uint32_t dxContext) {
@@ -131,6 +230,14 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
         const auto status = cmd == SVGA_3D_CMD_DX_SET_VIEWPORTS ?
             setRasterAreas(payload, payloadSize, context.viewports, context.viewportCount, validViewport) :
             setRasterAreas(payload, payloadSize, context.scissors, context.scissorCount, validScissor);
+        if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
+        return status;
+    }
+    if (cmd == SVGA_3D_CMD_DX_DEFINE_RENDER_TARGET_VIEW || cmd == SVGA_3D_CMD_DX_DESTROY_RENDER_TARGET_VIEW ||
+        cmd == SVGA_3D_CMD_DX_CLEAR_RENDER_TARGET_VIEW || cmd == SVGA_3D_CMD_DX_SET_RENDER_TARGETS) {
+        auto context = dev->dxContexts.find(dxContext);
+        if (context == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        const auto status = renderTargetCommand(dev, context->second, cmd, payload, payloadSize);
         if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
         return status;
     }

@@ -8,14 +8,19 @@
 #define SVGA3_DX_H
 #include "svga3_vlkn.h"
 #include <array>
+#include <unordered_map>
 #define SVGA_3D_CMD_DX_BASE 1143
 #define SVGA_3D_CMD_DX_DEFINE_CONTEXT 1143
 #define SVGA_3D_CMD_DX_DESTROY_CONTEXT 1144
 #define SVGA_3D_CMD_DX_BIND_CONTEXT 1145
 #define SVGA_3D_CMD_DX_SET_TOPOLOGY 1160
+#define SVGA_3D_CMD_DX_SET_RENDER_TARGETS 1161
 #define SVGA_3D_CMD_DX_SET_VIEWPORTS 1174
 #define SVGA_3D_CMD_DX_SET_SCISSOR_RECTS 1175
+#define SVGA_3D_CMD_DX_CLEAR_RENDER_TARGET_VIEW 1176
 #define SVGA_3D_CMD_DX_PRED_COPY_REGION 1178
+#define SVGA_3D_CMD_DX_DEFINE_RENDER_TARGET_VIEW 1187
+#define SVGA_3D_CMD_DX_DESTROY_RENDER_TARGET_VIEW 1188
 #define SVGA_3D_CMD_DX_BUFFER_COPY 1209
 // Upper bound covers the current extended protocol, including later DX opcodes.
 #define SVGA_3D_CMD_DX_MAX 1304
@@ -28,6 +33,7 @@ struct SVGA3dCmdDXPredCopyRegion {
 };
 struct SVGA3dCmdDXBufferCopy { uint32_t dstSid, srcSid, dstOffset, srcOffset, width; };
 namespace svga3_vlkn {
+void svga3_dx_forget_surface(::Svga3VlknDevice *dev, uint32_t sid);
 struct DxViewport {
     float x, y, width, height, minDepth, maxDepth;
 };
@@ -36,7 +42,17 @@ struct DxScissorRect {
     int32_t left, top, right, bottom;
 };
 
+struct DxRenderTargetView {
+    uint32_t sid, mip, firstLayer, layerCount;
+};
+
 struct DxContext {
+    static constexpr size_t maxRenderTargetViews = 4096;
+    std::unordered_map<uint32_t, DxRenderTargetView> renderTargetViews;
+    std::array<uint32_t, 8> renderTargets;
+
+    DxContext() { renderTargets.fill(SVGA3D_INVALID_ID); }
+
     uint32_t mobid = SVGA3D_INVALID_ID;
     uint32_t topology = SVGA3D_PRIMITIVE_INVALID;
     std::array<DxViewport, 16> viewports{};

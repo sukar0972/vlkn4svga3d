@@ -105,8 +105,8 @@ int main() {
     CHECK(packet(d, 1143, nullptr, 0) == SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER);
     uint32_t invalid = SVGA3D_INVALID_ID;
     CHECK(packet(d, 1143, &invalid, 4) == SVGA3_VLKN_ERROR_INVALID_PARAM);
-    // View-based RT/clear, presentblt and unimplemented opcodes reject.
-    for (auto cmd : {1161u, 1176u, 1180u, 1291u}) {
+    // Unimplemented opcodes reject.
+    for (auto cmd : {1180u, 1291u}) {
         CHECK(svga3_vlkn::processFifoPacket(d, cmd, (const uint8_t*)extra,
                                            sizeof(extra), &read) == SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND);
         CHECK(d->contextMgr->getContext(cid) != nullptr);
@@ -116,7 +116,7 @@ int main() {
     CHECK(packet(d, 1500, extra, 8) == SVGA3_VLKN_SUCCESS);
     CHECK(d->dxContexts.count(cid) == 0);
     // FIFO skips unsupported packets but must preserve framing for the next command.
-    CHECK(packet(d, 1161, extra, 8) == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1180, extra, 8) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1143, &cid, 4) == SVGA3_VLKN_SUCCESS);
     // Unaligned payload is valid wire data; dispatch must copy rather than dereference.
     uint8_t unaligned[5]; memcpy(unaligned + 1, &cid, 4);

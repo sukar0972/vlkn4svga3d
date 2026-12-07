@@ -90,9 +90,9 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
                 return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
             }
             const auto *pCmd = reinterpret_cast<const SVGA3dCmdDestroySurface*>(payload);
-            svga3_gb_forget_surface(dev, pCmd->sid);
             Svga3VlknStatus st = dev->surfaceMgr->destroySurface(pCmd->sid);
             if (st == SVGA3_VLKN_SUCCESS) {
+                svga3_gb_forget_surface(dev, pCmd->sid);
                 dev->stats.surfacesDestroyed++;
             }
             *bytesRead = sizeof(SVGA3dCmdDestroySurface);

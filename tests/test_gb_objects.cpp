@@ -107,6 +107,23 @@ int main() {
     std::fill(host1.begin(), host1.end(), 0);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1 == mip1);
+
+    const uint32_t colorCommands[] = {
+        1187, 28, 5, 18, SVGA3D_A8R8G8B8, 3, 0, 0, 1,
+        1161, 8, SVGA3D_INVALID_ID, 5,
+        1176, 20, 5, 0x3f800000, 0, 0, 0x3f800000,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, colorCommands, sizeof(colorCommands), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(std::all_of(host1.begin(), host1.end(), [](uint32_t pixel) { return pixel == 0xFFFF0000u; }));
+    CHECK(packet(d, 1097, copyTarget) == SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, colorCommands + 13, 28, &badOffset) ==
+          SVGA3_VLKN_ERROR_NOT_FOUND);
+    const uint32_t destroyView[] = {1188, 4, 5};
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, destroyView, sizeof(destroyView), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(4).renderTargets[0] == SVGA3D_INVALID_ID);
     CHECK(packet(d, 1144, uint32_t{4}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1098, Svga3GbSid{18}) == SVGA3_VLKN_SUCCESS);
 

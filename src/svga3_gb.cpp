@@ -311,6 +311,7 @@ void svga3_gb_forget_context(::Svga3VlknDevice *dev, uint32_t cid) {
 void svga3_gb_forget_surface(::Svga3VlknDevice *dev, uint32_t sid) {
     if (!dev) return;
     dev->gbSurfaces.erase(sid);
+    svga3_dx_forget_surface(dev, sid);
     for (auto &[stid, t] : dev->screenTargets)
         if (t.bound && t.sid == sid) t.bound = false;
 }
