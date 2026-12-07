@@ -62,6 +62,9 @@ public:
     VkImageView getRenderTargetView(uint32_t mip, uint32_t face, bool srgb = false);
     VkFormat viewFormat(bool srgb) const;
     VkImageView sampledView(bool srgb);
+    bool isScanoutImage() const { return m_scanoutBackup.image != VK_NULL_HANDLE; }
+    void attachScanout(const FramebufferInfo &framebuffer);
+    Svga3VlknStatus detachScanout();
     VkImageView sampledView(VkImageViewType type, uint32_t baseMip, uint32_t mipCount,
                             uint32_t baseLayer, uint32_t layerCount, bool srgb);
     VkImageLayout currentLayout() const {
@@ -226,6 +229,14 @@ private:
     size_t estimatedBytes() const;
     VkImageViewType defaultSampledViewType() const;
 
+    struct ScanoutBackup {
+        VkImage image = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    };
+    ScanoutBackup m_scanoutBackup;
+
     std::vector<SurfaceMipLevel> m_mips;
     std::unordered_map<uint64_t, VkImageView> m_rtViews;
     std::map<std::array<uint32_t, 6>, VkImageView> m_sampledViews;
@@ -292,6 +303,8 @@ public:
                                     uint32_t firstLayer = 0, uint32_t layerCount = VK_REMAINING_ARRAY_LAYERS,
                                     bool deferCompletion = false);
 
+    Svga3VlknStatus presentScanoutImage(VlknSurface &surface, const FramebufferInfo &framebuffer,
+                                        const SVGA3dCopyRect &rect);
     Svga3VlknStatus blitSurfaceToScreen(const SVGA3dSurfaceImageId &srcImage,
                                         const SVGASignedRect &srcRect,
                                         uint32_t destScreenId,

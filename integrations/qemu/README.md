@@ -40,7 +40,8 @@ validation; logs and results are retained in the output directory.
 objects and screen-target display. On Vulkan devices with the required features,
 it also advertises physical command buffers and SM4.1, which Linux vmwgfx and
 Mesa use to select VGPU10. The command and shader coverage is incomplete.
-Screen-target copies and presentation can share one Vulkan submission.
+Matching screen targets can use QEMU's scanout directly as a linear Vulkan
+image. Other targets present via a GPU copy into the host scanout buffer.
 
 Migration and snapshots are explicitly blocked because renderer state is not
 serialized. Device loss requires restarting QEMU to recreate the Vulkan device.

@@ -95,6 +95,9 @@ public:
     // Optional coherent import of the registered framebuffer. Every use is
     // completed before returning to its owner; registration changes release it.
     VkBuffer importFramebuffer(void *pointer, size_t size, size_t requiredSize = 0);
+    bool importScanoutImage(void *pointer, size_t size, uint32_t width, uint32_t height, uint32_t pitch,
+                            VkImage &image, VkDeviceMemory &memory);
+    void releaseScanoutImage();
     // Only platform-owned allocations valid through process exit may opt in:
     // the device-loss policy retains GPU allocations when completion is unknown.
     Svga3VlknStatus enableFramebufferImport(bool enabled);
@@ -281,6 +284,11 @@ private:
     bool m_imageFormatList = false;
     VkDeviceSize m_hostImportAlignment = 0;
     bool m_allowFramebufferImport = false;
+    const void *m_scanoutImagePointer = nullptr;
+    uint64_t m_scanoutImageSerial = 0;
+    bool scanoutImageInUse();
+    VkResult importHostMemory(void *pointer, size_t size, const VkMemoryRequirements &requirements,
+                              VkDeviceMemory &memory);
     PFN_vkGetMemoryHostPointerPropertiesEXT m_getHostPointerProperties = nullptr;
     VkBuffer m_framebufferBuffer = VK_NULL_HANDLE;
     VkDeviceMemory m_framebufferMemory = VK_NULL_HANDLE;

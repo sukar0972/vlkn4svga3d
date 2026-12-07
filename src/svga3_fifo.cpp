@@ -633,6 +633,8 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
             const auto *rects = reinterpret_cast<const SVGA3dCopyRect*>(payload + offset);
             offset += numRects * sizeof(SVGA3dCopyRect);
 
+            const auto scanout = svga3_gb_detach_scanout(dev);
+            if (scanout != SVGA3_VLKN_SUCCESS) return scanout;
             if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
             static uint32_t pres_count = 0;
             pres_count++;
@@ -762,6 +764,8 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
             const auto *clipRects = reinterpret_cast<const SVGASignedRect*>(payload + offset);
             offset += numClipRects * sizeof(SVGASignedRect);
 
+            const auto scanout = svga3_gb_detach_scanout(dev);
+            if (scanout != SVGA3_VLKN_SUCCESS) return scanout;
             if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
             Svga3VlknStatus st = dev->surfaceMgr->blitSurfaceToScreen(
                 pCmd->srcImage, pCmd->srcRect, pCmd->destScreenId, pCmd->destRect,

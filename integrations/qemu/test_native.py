@@ -202,12 +202,14 @@ def test_command_buffers(binary, directory):
         # Screen-target allocations include the alignment tail required for
         # importing a scanout whose visible byte count is below a page.
         start = 4096
-        for sid, width, height, pixel in ((1, 17, 13, 0xff2468ac), (2, 19, 11, 0xff884422)):
-            gpu_data = 0x102000
-            machine.write(gpu_data, dwords(pixel) * (width * height))
-            wire = packet(1125, 0) if sid == 2 else b''
-            wire += packet(1093, sid, 0, gpu_data // 4096, width * height * 4)
-            wire += packet(1097, sid, 0, 2, 1, 0, 0, width, height, 1)
+        targets = ((1, 64, 16, 0xff2468ac), (2, 17, 13, 0xff884422), (3, 19, 11, 0xff698a17))
+        for sid, width, height, pixel in targets:
+            gpu_data = 0x102000 + sid * 4096
+            pixel_count = width * height
+            machine.write(gpu_data, dwords(pixel) * pixel_count)
+            wire = packet(1125, 0) if sid > 1 else b''
+            wire += packet(1093, sid, 0, gpu_data // 4096, pixel_count * 4)
+            wire += packet(1097, sid, 1 << 16, 2, 1, 0, 0, width, height, 1)
             wire += packet(1099, sid, sid)
             wire += packet(1124, 0, width, height, 0, 0, 0, 0)
             wire += packet(1126, 0, sid, 0, 0)
@@ -215,6 +217,12 @@ def test_command_buffers(binary, directory):
             wire += dwords(30, 100 + sid)
             start = machine.submit(wire, start)
             assert machine.wait_read(0xf0000018, dwords(100 + sid)) == dwords(100 + sid)
+            if sid == 1:
+                pixel ^= 0x00ffffff
+                machine.write(gpu_data, dwords(pixel) * pixel_count)
+                write = packet(1102, sid) + packet(1127, 0, 0, 0, width, height) + dwords(30, 110)
+                start = machine.submit(write, start)
+                assert machine.wait_read(0xf0000018, dwords(110)) == dwords(110)
             screenshot = directory / 'screen.ppm'
             machine.command('screendump', {'filename': str(screenshot)})
             header = f'P6\n{width} {height}\n255\n'.encode()
@@ -226,9 +234,16 @@ def test_command_buffers(binary, directory):
             assert stride in (width * 3, (width * 3 + 3) & ~3) and len(data) == height * stride
             for row in range(height):
                 assert data[row * stride:row * stride + width * 3] == rgb * width
+        # The first target's GPU contents survive unbinding and replacing the scanout allocation.
+        machine.write(0x103000, bytes(4096))
+        machine.submit(packet(1104, 1) + dwords(30, 111), start)
+        assert machine.wait_read(0xf0000018, dwords(111)) == dwords(111)
+        assert machine.read(0x103000, 4096) == dwords(0xffdb9753) * 1024
         print('Native QEMU command buffers, DX context routing and screen-target resize: PASS')
     finally:
         machine.close()
+    log = (directory / 'qemu.log').read_text()
+    assert '[Vulkan Validation ERROR]' not in log and '[Vulkan Validation WARN]' not in log
 
 
 def main():

@@ -815,6 +815,85 @@ bool VlknSurface::ensureViewMipLevels(uint32_t levels) {
     return true;
 }
 
+void VlknSurface::attachScanout(const FramebufferInfo &fb)
+{
+    if (isScanoutImage() || !(m_flags & SVGA3D_SURFACE_SCREENTARGET) || (!m_image || m_buffer) ||
+        m_vkFormat != VK_FORMAT_B8G8R8A8_UNORM || fb.bpp != 4 || fb.scanoutOffset ||
+        m_width != fb.width || m_height != fb.height || m_mipLevels != 1 ||
+        m_arrayLayers != 1 || m_multisampleCount != 1 || isVolumeImage() || is1DImage() ||
+        !m_rtViews.empty() || !m_previousSampledViews.empty() || !m_sampledViews.empty())
+        return;
+
+    VkImage image = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    if (!m_backend->importScanoutImage(fb.hva, fb.size, m_width, m_height, fb.pitch, image, memory)) return;
+    const auto &vk = m_backend->dispatch();
+    const auto device = m_backend->device();
+    VkImageViewCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    info.image = image;
+    info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    info.format = m_vkFormat;
+    info.components = sampleComponents(m_svgaFormat);
+    info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkImageView view = VK_NULL_HANDLE;
+    const VkCommandBuffer cb = m_backend->getActiveCommandBuffer();
+    if (!cb || vk.vkCreateImageView(device, &info, nullptr, &view) != VK_SUCCESS) {
+        vk.vkDestroyImage(device, image, nullptr);
+        m_backend->freeMemory(memory);
+        m_backend->releaseScanoutImage();
+        return;
+    }
+
+    const bool hasPixels = currentLayout() != VK_IMAGE_LAYOUT_UNDEFINED;
+    if (hasPixels) transitionLayout(cb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    m_scanoutBackup = {m_image, m_memory, m_imageView, currentLayout()};
+    m_image = image;
+    m_memory = memory;
+    m_imageView = view;
+    setLayout(VK_IMAGE_LAYOUT_UNDEFINED);
+    if (hasPixels) {
+        transitionLayout(cb, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkImageCopy copy{};
+        copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.extent = {m_width, m_height, 1};
+        vk.vkCmdCopyImage(cb, m_scanoutBackup.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                         m_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    }
+    log_msg("[libqemu_svga3d] Screen target %u renders directly into mapped scanout\n", m_sid);
+}
+
+Svga3VlknStatus VlknSurface::detachScanout()
+{
+    if (!isScanoutImage()) return SVGA3_VLKN_SUCCESS;
+    const VkCommandBuffer cb = m_backend->getActiveCommandBuffer();
+    if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    transitionLayout(cb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkImage image = m_image;
+    VkDeviceMemory memory = m_memory;
+    std::vector<VkImageView> views{m_imageView};
+    for (const auto &entry : m_rtViews) views.push_back(entry.second);
+    for (const auto &entry : m_sampledViews) views.push_back(entry.second);
+    views.insert(views.end(), m_previousSampledViews.begin(), m_previousSampledViews.end());
+    m_rtViews.clear();
+    m_sampledViews.clear();
+    m_previousSampledViews.clear();
+    m_image = m_scanoutBackup.image;
+    m_memory = m_scanoutBackup.memory;
+    m_imageView = m_scanoutBackup.view;
+    setLayout(m_scanoutBackup.layout);
+    m_scanoutBackup = {};
+    transitionLayout(cb, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageCopy copy{};
+    copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.extent = {m_width, m_height, 1};
+    m_backend->dispatch().vkCmdCopyImage(cb, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        m_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    m_backend->retireImage(image, memory, std::move(views));
+    m_backend->releaseScanoutImage();
+    return m_backend->flushCommandBuffer();
+}
+
 void VlknSurface::destroy() {
     /* Recorded or in-flight commands may still use these objects. Retire them
      * to the current command serial instead of waiting for the GPU. */
@@ -835,6 +914,11 @@ void VlknSurface::destroy() {
                                     hasImage ? 0 : charge);
         }
         if (hasImage) m_backend->retireImage(m_image,m_memory,std::move(views),charge);
+        if (isScanoutImage()) {
+            m_backend->retireImage(m_scanoutBackup.image, m_scanoutBackup.memory, {m_scanoutBackup.view});
+            m_scanoutBackup = {};
+            m_backend->releaseScanoutImage();
+        }
         m_rtViews.clear(); m_sampledViews.clear(); m_previousSampledViews.clear();
         m_image=VK_NULL_HANDLE; m_imageView=VK_NULL_HANDLE; m_memory=VK_NULL_HANDLE;
         m_buffer=VK_NULL_HANDLE; m_bufferMemory=VK_NULL_HANDLE; m_bufferMapped=nullptr; m_bufferSize=0;
@@ -2572,6 +2656,23 @@ Svga3VlknStatus VlknSurfaceManager::surfaceDMA(const SVGA3dGuestImage &guest,
     }
 
     return SVGA3_VLKN_SUCCESS;
+}
+
+Svga3VlknStatus VlknSurfaceManager::presentScanoutImage(VlknSurface &surface, const FramebufferInfo &fb,
+                                                                const SVGA3dCopyRect &rect)
+{
+    const VkCommandBuffer cb = m_backend->getActiveCommandBuffer();
+    if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    surface.transitionLayout(cb, VK_IMAGE_LAYOUT_GENERAL);
+    VkMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    m_backend->dispatch().vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+        VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+    const auto status = m_backend->submitCommandBuffer();
+    if (status == SVGA3_VLKN_SUCCESS) notePendingPresent(fb, rect);
+    return status;
 }
 
 void VlknSurfaceManager::notePendingPresent(const FramebufferInfo &fb, const SVGA3dCopyRect &r) {

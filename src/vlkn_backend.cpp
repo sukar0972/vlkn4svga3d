@@ -1133,6 +1133,10 @@ Svga3VlknStatus VlknBackend::enableFramebufferImport(bool enabled) {
 }
 
 Svga3VlknStatus VlknBackend::releaseFramebufferImport() {
+    if (scanoutImageInUse()) {
+        const auto status = waitIdle();
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
     if (!m_framebufferBuffer) {
         m_framebufferPointer = nullptr;
         m_framebufferSize = 0;
@@ -1149,8 +1153,8 @@ Svga3VlknStatus VlknBackend::releaseFramebufferImport() {
 }
 
 VkBuffer VlknBackend::importFramebuffer(void *pointer, size_t size, size_t requiredSize) {
-    if (!m_allowFramebufferImport || m_deviceLost || !m_getHostPointerProperties || !m_hostImportAlignment || !pointer ||
-        uintptr_t(pointer) % m_hostImportAlignment || !size)
+    if (!m_allowFramebufferImport || m_deviceLost || !m_getHostPointerProperties || !m_hostImportAlignment ||
+        !pointer || (pointer == m_scanoutImagePointer && scanoutImageInUse()) || uintptr_t(pointer) % m_hostImportAlignment || !size)
         return VK_NULL_HANDLE;
     if (requiredSize) {
         if (requiredSize > size || requiredSize > SIZE_MAX - (m_hostImportAlignment - 1)) return VK_NULL_HANDLE;
@@ -1166,12 +1170,6 @@ VkBuffer VlknBackend::importFramebuffer(void *pointer, size_t size, size_t requi
     m_framebufferPointer = pointer;
     m_framebufferSize = size;
 
-    VkMemoryHostPointerPropertiesEXT host{};
-    host.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT;
-    VkResult result = m_getHostPointerProperties(m_device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
-                                                pointer, &host);
-    observeDeviceResult(result);
-    if (result != VK_SUCCESS) return VK_NULL_HANDLE;
     VkExternalMemoryBufferCreateInfo external{};
     external.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
     external.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
@@ -1183,28 +1181,12 @@ VkBuffer VlknBackend::importFramebuffer(void *pointer, size_t size, size_t requi
     info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
-    result = m_dispatch.vkCreateBuffer(m_device, &info, nullptr, &buffer);
+    VkResult result = m_dispatch.vkCreateBuffer(m_device, &info, nullptr, &buffer);
     observeDeviceResult(result);
     if (result != VK_SUCCESS) return VK_NULL_HANDLE;
     VkMemoryRequirements requirements{};
     m_dispatch.vkGetBufferMemoryRequirements(m_device, buffer, &requirements);
-    int type = findMemoryType(requirements.memoryTypeBits & host.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-        VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-    if (type < 0 || requirements.size > size) {
-        destroyBuffer(buffer, memory);
-        return VK_NULL_HANDLE;
-    }
-    VkImportMemoryHostPointerInfoEXT import{};
-    import.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT;
-    import.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
-    import.pHostPointer = pointer;
-    VkMemoryAllocateInfo allocation{};
-    allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    allocation.pNext = &import;
-    allocation.allocationSize = size;
-    allocation.memoryTypeIndex = type;
-    result = m_dispatch.vkAllocateMemory(m_device, &allocation, nullptr, &memory);
+    result = importHostMemory(pointer, size, requirements, memory);
     if (result == VK_SUCCESS) result = m_dispatch.vkBindBufferMemory(m_device, buffer, memory, 0);
     observeDeviceResult(result);
     if (result != VK_SUCCESS) {
@@ -1213,7 +1195,7 @@ VkBuffer VlknBackend::importFramebuffer(void *pointer, size_t size, size_t requi
     }
     m_framebufferBuffer = buffer;
     m_framebufferMemory = memory;
-    log_msg("[libqemu_svga3d] Imported coherent framebuffer: %p size=%zu memory_type=%d\n", pointer, size, type);
+    log_msg("[libqemu_svga3d] Imported coherent framebuffer: %p size=%zu\n", pointer, size);
     return buffer;
 }
 
@@ -1232,6 +1214,131 @@ void VlknBackend::recordHostReadBarrier(VkCommandBuffer commands, VkBuffer buffe
     barrier.size = size;
     m_dispatch.vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT,
         VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1, &barrier, 0, nullptr);
+}
+
+VkResult VlknBackend::importHostMemory(void *pointer, size_t size, const VkMemoryRequirements &requirements,
+                                        VkDeviceMemory &memory)
+{
+    if (requirements.size > size) return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    VkMemoryHostPointerPropertiesEXT host{};
+    host.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT;
+    constexpr auto handle = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+    auto result = m_getHostPointerProperties(m_device, handle, pointer, &host);
+    if (result != VK_SUCCESS) return result;
+    const int type = findMemoryType(requirements.memoryTypeBits & host.memoryTypeBits,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    if (type < 0) return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    VkImportMemoryHostPointerInfoEXT import{};
+    import.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT;
+    import.handleType = handle;
+    import.pHostPointer = pointer;
+    VkMemoryAllocateInfo allocation{};
+    allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    allocation.pNext = &import;
+    allocation.allocationSize = size;
+    allocation.memoryTypeIndex = uint32_t(type);
+    return m_dispatch.vkAllocateMemory(m_device, &allocation, nullptr, &memory);
+}
+
+bool VlknBackend::importScanoutImage(void *pointer, size_t size, uint32_t width, uint32_t height, uint32_t pitch,
+                                     VkImage &image, VkDeviceMemory &memory)
+{
+    if (!m_allowFramebufferImport || m_deviceLost || !m_getHostPointerProperties || !m_hostImportAlignment ||
+        !pointer || scanoutImageInUse() || uintptr_t(pointer) % m_hostImportAlignment ||
+        size % m_hostImportAlignment || uint64_t(pitch) * height > size)
+        return false;
+
+    auto queryFormat = reinterpret_cast<PFN_vkGetPhysicalDeviceImageFormatProperties2>(
+        m_dispatch.vkGetInstanceProcAddr(m_instance, "vkGetPhysicalDeviceImageFormatProperties2"));
+    auto queryLayout = reinterpret_cast<PFN_vkGetImageSubresourceLayout>(
+        m_dispatch.vkGetDeviceProcAddr(m_device, "vkGetImageSubresourceLayout"));
+    if (!queryFormat || !queryLayout) return false;
+
+    constexpr auto handle = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+    constexpr auto usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                           VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    VkPhysicalDeviceExternalImageFormatInfo externalFormat{};
+    externalFormat.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO;
+    externalFormat.handleType = handle;
+    VkPhysicalDeviceImageFormatInfo2 query{};
+    query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2;
+    query.pNext = &externalFormat;
+    query.format = VK_FORMAT_B8G8R8A8_UNORM;
+    query.type = VK_IMAGE_TYPE_2D;
+    query.tiling = VK_IMAGE_TILING_LINEAR;
+    query.usage = usage;
+    query.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    VkExternalImageFormatProperties externalProperties{};
+    externalProperties.sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES;
+    VkImageFormatProperties2 properties{};
+    properties.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2;
+    properties.pNext = &externalProperties;
+    if (queryFormat(m_physicalDevice, &query, &properties) != VK_SUCCESS ||
+        width > properties.imageFormatProperties.maxExtent.width ||
+        height > properties.imageFormatProperties.maxExtent.height)
+        return false;
+    const auto features = externalProperties.externalMemoryProperties.externalMemoryFeatures;
+    if (!(features & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) ||
+        (features & VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT))
+        return false;
+
+    VkExternalMemoryImageCreateInfo externalImage{};
+    externalImage.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
+    externalImage.handleTypes = handle;
+    VkImageCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    info.pNext = &externalImage;
+    info.flags = query.flags;
+    info.imageType = query.type;
+    info.format = query.format;
+    info.extent = {width, height, 1};
+    info.mipLevels = info.arrayLayers = 1;
+    info.samples = VK_SAMPLE_COUNT_1_BIT;
+    info.tiling = query.tiling;
+    info.usage = usage;
+    info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    auto result = m_dispatch.vkCreateImage(m_device, &info, nullptr, &image);
+    observeDeviceResult(result);
+    if (result != VK_SUCCESS) return false;
+
+    const VkImageSubresource subresource{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
+    VkSubresourceLayout layout{};
+    queryLayout(m_device, image, &subresource, &layout);
+    VkMemoryRequirements requirements{};
+    m_dispatch.vkGetImageMemoryRequirements(m_device, image, &requirements);
+    if (requirements.size > size || layout.offset || layout.rowPitch != pitch ||
+        releaseFramebufferImport() != SVGA3_VLKN_SUCCESS) {
+        m_dispatch.vkDestroyImage(m_device, image, nullptr);
+        image = VK_NULL_HANDLE;
+        return false;
+    }
+    result = importHostMemory(pointer, size, requirements, memory);
+    if (result == VK_SUCCESS) result = m_dispatch.vkBindImageMemory(m_device, image, memory, 0);
+    observeDeviceResult(result);
+    if (result != VK_SUCCESS) {
+        m_dispatch.vkDestroyImage(m_device, image, nullptr);
+        if (memory) freeMemory(memory);
+        image = VK_NULL_HANDLE;
+        memory = VK_NULL_HANDLE;
+        return false;
+    }
+    m_scanoutImagePointer = pointer;
+    m_scanoutImageSerial = UINT64_MAX;
+    return true;
+}
+
+void VlknBackend::releaseScanoutImage()
+{
+    m_scanoutImageSerial = recordingSerial();
+}
+
+bool VlknBackend::scanoutImageInUse()
+{
+    if (!m_scanoutImagePointer) return false;
+    if (m_scanoutImageSerial == UINT64_MAX || !submissionComplete(m_scanoutImageSerial)) return true;
+    m_scanoutImagePointer = nullptr;
+    return false;
 }
 
 VkCommandBuffer VlknBackend::getActiveCommandBuffer() {
