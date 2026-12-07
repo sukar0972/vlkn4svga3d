@@ -11,6 +11,8 @@
 #include <new>
 namespace svga3_vlkn {
 
+constexpr size_t maxGuestShaderBytes = 16 * 1024;
+
 static Svga3VlknStatus copyBuffer(::Svga3VlknDevice *dev, const SVGA3dCmdDXBufferCopy &copy)
 {
     const auto *src = dev->surfaceMgr->getSurface(copy.srcSid);
@@ -676,7 +678,7 @@ static size_t dxAluSourceCount(uint32_t opcode)
 static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t type,
                                  bool drawParameters, DxGeometryInfo &geometry)
 {
-    if (count < 2 || code[1] < 3 || code[1] > count || code[1] > 1024) return false;
+    if (count < 2 || code[1] < 3 || code[1] > count || count > maxGuestShaderBytes / sizeof(uint32_t)) return false;
     const size_t codeWords = code[1];
     if (count != codeWords) {
         if (count - codeWords < 4 || code[codeWords] != 0x08a92d12) return false;
@@ -1027,7 +1029,7 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
         return SVGA3_VLKN_SUCCESS;
     }
 
-    if (id == SVGA3D_INVALID_ID || fields[2] < 8 || fields[2] > 4096 || fields[2] % 4)
+    if (id == SVGA3D_INVALID_ID || fields[2] < 8 || fields[2] > maxGuestShaderBytes || fields[2] % 4)
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
     if (context.shaders.count(id)) return SVGA3_VLKN_ERROR_ALREADY_EXISTS;
     if (context.shaders.size() >= 256) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;

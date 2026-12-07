@@ -1030,10 +1030,17 @@ int main() {
         0x05000036, 0x001020f2, 0, 0x00100e46, 0, 0x0100003e,
         0x08a92d12, 2, 1, 0, 1, 0, 15, 3, 0, 0, 1, 15, 3, 0, 0, 0, 15, 3, 0,
     };
-    memcpy(page(ppnOf(60)) + 1536, psArithmetic, sizeof(psArithmetic));
+    auto largeShader = std::vector<uint32_t>(std::begin(psArithmetic), std::end(psArithmetic));
+    constexpr size_t extraInstructions = 1024;
+    largeShader.insert(largeShader.begin() + largeShader[1] - 1, extraInstructions, 0x0100003a); // nop
+    largeShader[1] += extraInstructions;
+    const auto shaderBytes = uint32_t(largeShader.size() * sizeof(uint32_t));
+    memcpy(page(ppnOf(100)), largeShader.data(), shaderBytes);
+    CHECK(packet(d, 1135, Svga3GbDefineMob64{30, SVGA3D_MOBFMT_RANGE, ppnOf(100), 8192}) ==
+          SVGA3_VLKN_SUCCESS);
     const uint32_t arithmeticDraw[] = {
-        1201, 12, 7, 2, sizeof(psArithmetic),
-        1203, 16, 4, 7, 18, 1536,
+        1201, 12, 7, 2, shaderBytes,
+        1203, 16, 4, 7, 30, 0,
         1150, 8, 7, 2,
         1152, 8, 3, 0,
     };
@@ -1041,6 +1048,7 @@ int main() {
           SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF0000FFu);
+    CHECK(packet(d, 1094, Svga3GbMobId{30}) == SVGA3_VLKN_SUCCESS);
 
     // Mesa can gather the sample count and an occlusion predicate together.
     const uint32_t queryDraw[] = {
