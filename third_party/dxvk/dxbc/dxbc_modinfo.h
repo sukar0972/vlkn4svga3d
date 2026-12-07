@@ -42,6 +42,7 @@ namespace dxvk {
     DxbcXfbEntry  entries[128];
     uint32_t      strides[4];
     int32_t       rasterizedStream;
+    bool          singleStream = false;
   };
 
   /**

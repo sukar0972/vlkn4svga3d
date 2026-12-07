@@ -658,6 +658,30 @@ int main() {
             memcpy(counts, page(ppnOf(60)) + 2344, sizeof(counts));
             CHECK(counts[3] == 1 && counts[4] == 1);
         }
+        if (d->backend->hasTransformFeedback()) {
+            const Svga3GbDefineSurface feedback{25, svga3_vlkn::VlknSurface::streamOutputFlag, SVGA3D_BUFFER,
+                                                1, 0, 0, {64, 1, 1}};
+            CHECK(packet(d, 1097, feedback) == SVGA3_VLKN_SUCCESS);
+            const uint32_t declaration[] = {0, 1, 15, 0};
+            memcpy(page(ppnOf(60)) + 2600, declaration, sizeof(declaration));
+            const uint32_t captureGeometry[] = {
+                1201, 12, 8, 3, sizeof(gsTriangle), 1203, 16, 4, 8, 18, 1728, 1150, 8, 8, 3,
+                1273, 32, 2, 1, 1, 16, 0, 0, 0, 0,
+                1275, 16, 2, 18, 2600, sizeof(declaration), 1206, 4, 2,
+                1173, 16, 0, 25, 0, 48, 1176, 20, 5, 0x3f800000, 0, 0, 0x3f800000,
+                1152, 8, 3, 0,
+                1173, 4, 0, 1205, 4, 2, 1150, 8, SVGA3D_INVALID_ID, 3, 1202, 4, 8,
+            };
+            CHECK(svga3_vlkn_command_buffer_execute(d, 4, captureGeometry, sizeof(captureGeometry), &badOffset) ==
+                  SVGA3_VLKN_SUCCESS);
+            std::array<float, 16> captured{};
+            CHECK(svga3_vlkn_surface_dma_download(d, 25, 0, nullptr, captured.data(), sizeof(captured)) ==
+                  SVGA3_VLKN_SUCCESS);
+            for (size_t i = 0; i < 12; ++i) CHECK(captured[i] == (i % 4 == 0 ? 0.0f : 1.0f));
+            CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+            CHECK(host1[8 * 16 + 8] == 0xFF00FFFFu);
+            CHECK(packet(d, 1098, Svga3GbSid{25}) == SVGA3_VLKN_SUCCESS);
+        }
     }
 
     if (d->backend->properties().limits.maxColorAttachments >= 3) {

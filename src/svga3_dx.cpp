@@ -607,7 +607,7 @@ static size_t dxAluSourceCount(uint32_t opcode)
 // Check instruction framing, register bounds and structured control flow
 // before handing the supported DXBC subset to the compiler.
 static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t type,
-                                 bool drawParameters, uint32_t &inputVertices)
+                                 bool drawParameters, DxGeometryInfo &geometry)
 {
     if (count < 2 || code[1] < 3 || code[1] > count || code[1] > 1024) return false;
     const size_t codeWords = code[1];
@@ -638,7 +638,13 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
     uint32_t comparisonSamplers = 0;
     uint32_t samplers = 0, temps = 0, immediateVectors = 0;
     bool position = false, fragmentDepth = false, earlyDepth = false, executable = false;
-    uint32_t geometryOutput = 0, geometryMaxVertices = 0, geometryEmits = 0;
+    uint32_t geometryEmits = 0, stripVertices = 0;
+    bool fixedGeometryOutput = true;
+    auto finishGeometryStrip = [&] {
+        if (stripVertices && stripVertices != geometry.verticesPerPrimitive) fixedGeometryOutput = false;
+        if (stripVertices && stripVertices == geometry.verticesPerPrimitive) ++geometry.primitivesPerInvocation;
+        stripVertices = 0;
+    };
     enum class Flow { If, Else, Loop };
     std::array<Flow, 16> flow{};
     size_t flowDepth = 0, loopDepth = 0;
@@ -659,7 +665,7 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
                 return available >= 2 + extra && indices[0] < 32 &&
                        (inputs & (1u << indices[0])) ? 2 + extra : 0;
             case 0x00201000: // geometry input with immediate vertex and register indices
-                return available >= 3 + extra && type == 3 && indices[0] < inputVertices &&
+                return available >= 3 + extra && type == 3 && indices[0] < geometry.inputVertices &&
                        indices[1] < 32 && (inputs & (1u << indices[1])) ? 3 + extra : 0;
             case 0x00109000: // immediate constant vector
                 return available >= 2 + extra && indices[0] < immediateVectors ? 2 + extra : 0;
@@ -764,17 +770,28 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
                    length == 4 && ins[1] == 0x00101012 && ins[2] < 32 && ins[3] == 9) {
             inputs |= 1u << ins[2];
         } else if (type == 3 && opcode == 93 && length == 1) {
-            if (inputVertices || (op != (93 | 2u << 11) && op != (93 | 3u << 11))) return false;
-            inputVertices = op >> 11;
+            if (geometry.inputVertices) return false;
+            switch (op >> 11) {
+            case 1: geometry.inputVertices = 1; break;
+            case 2: geometry.inputVertices = 2; break;
+            case 3: geometry.inputVertices = 3; break;
+            case 6: geometry.inputVertices = 4; break;
+            case 7: geometry.inputVertices = 6; break;
+            default: return false;
+            }
         } else if (type == 3 && opcode == 92 && length == 1) {
-            if (geometryOutput || (op != (92 | 3u << 11) && op != (92 | 5u << 11))) return false;
-            geometryOutput = op >> 11;
+            if (geometry.verticesPerPrimitive) return false;
+            switch (op >> 11) {
+            case 3: geometry.verticesPerPrimitive = 2; break;
+            case 5: geometry.verticesPerPrimitive = 3; break;
+            default: return false;
+            }
         } else if (type == 3 && op == 94 && length == 2) {
-            if (geometryMaxVertices || !ins[1] || ins[1] > 32) return false;
-            geometryMaxVertices = ins[1];
+            if (geometry.maxOutputVertices || !ins[1] || ins[1] > 32) return false;
+            geometry.maxOutputVertices = ins[1];
         } else if (type == 3 && (op == 95 || op == 97)) {
-            if (length != (op == 95 ? 4u : 5u) || !inputVertices ||
-                ins[1] != 0x002010f2 || ins[2] != inputVertices || ins[3] >= 32 ||
+            if (length != (op == 95 ? 4u : 5u) || !geometry.inputVertices ||
+                ins[1] != 0x002010f2 || ins[2] != geometry.inputVertices || ins[3] >= 32 ||
                 (op == 97 && ins[4] != 1)) return false;
             inputs |= 1u << ins[3];
         } else if (op == 103 && type != 2 && length == 4 && ins[1] == 0x001020f2 &&
@@ -850,13 +867,21 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             if (length < 2 || sourceWords(ins + 1, length - 1) != length - 1)
                 return false;
         } else if (type == 3 && (op == 9 || op == 19 || op == 20) && length == 1) {
-            if (op != 9 && ++geometryEmits > geometryMaxVertices) return false;
+            if (flowDepth) fixedGeometryOutput = false;
+            if (op != 9) {
+                if (++geometryEmits > geometry.maxOutputVertices) return false;
+                ++stripVertices;
+            }
+            if (op != 19) finishGeometryStrip();
         } else if (op == 62 && length == 1 && i + 1 == code[1]) {
             if (flowDepth) return false;
-            if (type == 3)
-                return position && inputVertices && geometryOutput && geometryMaxVertices &&
+            if (type == 3) {
+                finishGeometryStrip();
+                if (!fixedGeometryOutput) geometry.primitivesPerInvocation = 0;
+                return position && geometry.inputVertices && geometry.verticesPerPrimitive && geometry.maxOutputVertices &&
                        __builtin_popcount(outputs) <= 31 &&
-                       geometryMaxVertices * (4 + 4 * __builtin_popcount(outputs)) <= 1024;
+                       geometry.maxOutputVertices * (4 + 4 * __builtin_popcount(outputs)) <= 1024;
+            }
             return type == 2 || position;
         } else {
             return false;
@@ -878,7 +903,7 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
         if (bind[2] == SVGA3D_INVALID_ID) {
             shader->second.code = {};
             shader->second.words.clear();
-            shader->second.inputVertices = 0;
+            shader->second.geometry = {};
             return SVGA3_VLKN_SUCCESS;
         }
         std::vector<uint32_t> words(shader->second.bytes / sizeof(uint32_t));
@@ -886,9 +911,9 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
                                                words.data(), shader->second.bytes);
         if (status != SVGA3_VLKN_SUCCESS) return status;
         if (words == shader->second.words) return SVGA3_VLKN_SUCCESS;
-        uint32_t inputVertices = 0;
+        DxGeometryInfo geometry;
         if (!supportedGuestShader(words.data(), words.size(), shader->second.type,
-                                  dev->backend->shaderDrawParameters(), inputVertices)) {
+                                  dev->backend->shaderDrawParameters(), geometry)) {
             static const bool trace = std::getenv("SVGA3_VLKN_TRACE_FIFO") != nullptr;
             static std::atomic<uint32_t> reports{0};
             if (trace && reports.fetch_add(1, std::memory_order_relaxed) < 16) {
@@ -902,7 +927,7 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
         status = compileDxShader(words.data(), words.size(), shader->second.type, shader->second.code);
         if (status == SVGA3_VLKN_SUCCESS) {
             shader->second.words = std::move(words);
-            shader->second.inputVertices = inputVertices;
+            shader->second.geometry = geometry;
             shader->second.generation = ++context.shaderGeneration;
         }
         return status;
@@ -937,7 +962,7 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
     if (context.shaders.count(id)) return SVGA3_VLKN_ERROR_ALREADY_EXISTS;
     if (context.shaders.size() >= 256) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
-    context.shaders.emplace(id, DxShader{type, fields[2], {}, {}});
+    context.shaders.emplace(id, DxShader{type, fields[2], {}, {}, {}});
     return SVGA3_VLKN_SUCCESS;
 }
 
@@ -1372,7 +1397,7 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
         auto context = dev->dxContexts.find(dxContext);
         if (context == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
         memcpy(&topology, payload, sizeof(topology));
-        if (topology < SVGA3D_PRIMITIVE_TRIANGLELIST || topology > 10)
+        if (topology < SVGA3D_PRIMITIVE_TRIANGLELIST || topology > SVGA3D_PRIMITIVE_TRIANGLESTRIP_ADJ)
             return SVGA3_VLKN_ERROR_INVALID_PARAM;
         context->second.topology = topology;
         *bytesRead = sizeof(topology);

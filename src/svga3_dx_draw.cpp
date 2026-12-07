@@ -477,19 +477,35 @@ Svga3VlknStatus prepareCapture(::Svga3VlknDevice *dev, const DxContext &context,
     if (!dev->backend->hasTransformFeedback()) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
     if (output->second.entries.empty()) return SVGA3_VLKN_ERROR_NOT_FOUND;
 
-    const uint32_t primitiveSize = context.topology == SVGA3D_PRIMITIVE_TRIANGLELIST ? 3 :
-                                   context.topology == SVGA3D_PRIMITIVE_LINELIST ? 2 :
-                                   context.topology == SVGA3D_PRIMITIVE_POINTLIST ? 1 : 0;
-    if (!primitiveSize) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
-    capture.primitivesNeeded = uint64_t(draw.count / primitiveSize) * draw.instances;
+    uint32_t inputVertices;
+    switch (context.topology) {
+    case SVGA3D_PRIMITIVE_POINTLIST: inputVertices = 1; break;
+    case SVGA3D_PRIMITIVE_LINELIST: inputVertices = 2; break;
+    case SVGA3D_PRIMITIVE_TRIANGLELIST: inputVertices = 3; break;
+    case SVGA3D_PRIMITIVE_LINELIST_ADJ: inputVertices = 4; break;
+    case SVGA3D_PRIMITIVE_TRIANGLELIST_ADJ: inputVertices = 6; break;
+    default: return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+    }
+    const bool geometry = context.activeShaders[2] != SVGA3D_INVALID_ID;
+    const auto &producer = context.shaders.at(context.activeShaders[geometry ? 2 : 0]);
+    const auto &deviceLimits = dev->backend->properties().limits;
+    uint32_t primitiveSize = inputVertices;
+    uint32_t outputComponents = deviceLimits.maxVertexOutputComponents;
+    capture.primitivesNeeded = uint64_t(draw.count / inputVertices) * draw.instances;
+    if (geometry) {
+        if (!producer.geometry.primitivesPerInvocation) return SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER;
+        capture.primitivesNeeded *= producer.geometry.primitivesPerInvocation;
+        primitiveSize = producer.geometry.verticesPerPrimitive;
+        outputComponents = std::min(deviceLimits.maxGeometryOutputComponents,
+            deviceLimits.maxGeometryTotalOutputComponents / producer.geometry.maxOutputVertices);
+    }
     capture.primitivesWritten = capture.primitivesNeeded;
-    const auto &vs = context.shaders.at(context.activeShaders[0]);
-    if (output->second.entries.size() + __builtin_popcount(vs.code.outputMask) >
-        std::min(32u, dev->backend->properties().limits.maxVertexOutputComponents / 4))
+    const size_t outputRegisters = output->second.entries.size() + __builtin_popcount(producer.code.outputMask);
+    if (outputRegisters > 32 || outputRegisters + (geometry ? 1 : 0) > outputComponents / 4)
         return SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER;
 
     for (const auto &entry : output->second.entries) {
-        if (!(vs.code.outputMask & (1u << entry.reg))) return SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER;
+        if (!(producer.code.outputMask & (1u << entry.reg))) return SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER;
         capture.count = std::max(capture.count, entry.buffer + 1);
     }
     const auto &limits = dev->backend->transformFeedbackProperties;
@@ -517,7 +533,7 @@ Svga3VlknStatus prepareCapture(::Svga3VlknDevice *dev, const DxContext &context,
         capture.bytesWritten[i] = uint32_t(capture.primitivesWritten * primitiveSize * output->second.strides[i]);
         capture.sizes[i] = capture.bytesWritten[i];
     }
-    return compileDxShader(vs.words.data(), vs.words.size(), vs.type, shader, &output->second);
+    return compileDxShader(producer.words.data(), producer.words.size(), producer.type, shader, &output->second);
 }
 
 std::vector<uint64_t> pipelineKey(const DxContext &context, bool ps, bool gs,
@@ -749,23 +765,25 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     }
 
     VkPrimitiveTopology topology;
+    uint32_t inputVertices;
     switch (context.topology) {
-    case SVGA3D_PRIMITIVE_POINTLIST: topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST; break;
-    case SVGA3D_PRIMITIVE_TRIANGLELIST: topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; break;
-    case SVGA3D_PRIMITIVE_TRIANGLESTRIP: topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP; break;
-    case SVGA3D_PRIMITIVE_TRIANGLEFAN: topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN; break;
-    case SVGA3D_PRIMITIVE_LINELIST: topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST; break;
-    case SVGA3D_PRIMITIVE_LINESTRIP: topology = VK_PRIMITIVE_TOPOLOGY_LINE_STRIP; break;
+    case SVGA3D_PRIMITIVE_POINTLIST: topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST; inputVertices = 1; break;
+    case SVGA3D_PRIMITIVE_LINELIST: topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST; inputVertices = 2; break;
+    case SVGA3D_PRIMITIVE_LINESTRIP: topology = VK_PRIMITIVE_TOPOLOGY_LINE_STRIP; inputVertices = 2; break;
+    case SVGA3D_PRIMITIVE_TRIANGLELIST: topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; inputVertices = 3; break;
+    case SVGA3D_PRIMITIVE_TRIANGLESTRIP: topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP; inputVertices = 3; break;
+    case SVGA3D_PRIMITIVE_TRIANGLEFAN: topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN; inputVertices = 3; break;
+    case SVGA3D_PRIMITIVE_LINELIST_ADJ: topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY; inputVertices = 4; break;
+    case SVGA3D_PRIMITIVE_LINESTRIP_ADJ: topology = VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY; inputVertices = 4; break;
+    case SVGA3D_PRIMITIVE_TRIANGLELIST_ADJ: topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY; inputVertices = 6; break;
+    case SVGA3D_PRIMITIVE_TRIANGLESTRIP_ADJ: topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY; inputVertices = 6; break;
     default: return unsupportedDraw("primitive topology");
     }
 
+    if (!gs && inputVertices > 3) return unsupportedDraw("adjacency without a geometry shader");
     if (gs) {
         const auto &shader = context.shaders.at(context.activeShaders[2]);
-        const uint32_t inputVertices = topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ||
-                                       topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP ||
-                                       topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN ? 3 :
-                                       topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST ? 1 : 2;
-        if (shader.inputVertices != inputVertices ||
+        if (shader.geometry.inputVertices != inputVertices ||
             (gs->inputMask && 4u * (32u - __builtin_clz(gs->inputMask)) >
                 dev->backend->properties().limits.maxGeometryInputComponents))
             return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
@@ -773,7 +791,9 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
 
     const bool restart = draw.indexed &&
         (topology == VK_PRIMITIVE_TOPOLOGY_LINE_STRIP ||
-         topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP || topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN);
+         topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP || topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN ||
+         topology == VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY ||
+         topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY);
     IndexState index;
     uint32_t lastVertex = draw.first + draw.count - 1;
     if (draw.indexed) {
@@ -853,7 +873,6 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     CaptureState capture;
     status = prepareCapture(dev, context, draw, input, index, descriptors, captureShader, capture);
     if (status != SVGA3_VLKN_SUCCESS) return status;
-    if (gs && capture.count) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
     DrawObjects objects{backend};
     status = createDescriptors(objects, descriptors);
     if (status != SVGA3_VLKN_SUCCESS) return status;
@@ -872,8 +891,9 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
         objects.renderPass = cached->renderPass;
         objects.ownsPipeline = false;
     } else {
-        status = createPipeline(objects, capture.primitivesWritten ? captureShader : *vs, ps, gs,
-                                colors, topology, restart, input, depth, output);
+        const auto &vertex = capture.primitivesWritten && !gs ? captureShader : *vs;
+        const auto *geometry = capture.primitivesWritten && gs ? &captureShader : gs;
+        status = createPipeline(objects, vertex, ps, geometry, colors, topology, restart, input, depth, output);
         if (status != SVGA3_VLKN_SUCCESS) return status;
     }
     status = createFramebuffer(objects, colors, depth);

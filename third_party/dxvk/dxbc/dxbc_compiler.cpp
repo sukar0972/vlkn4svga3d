@@ -782,7 +782,8 @@ namespace dxvk {
 
       // In xfb mode, we set up the actual
       // output vars when emitting a vertex
-      if (m_moduleInfo.xfb != nullptr && m_programInfo.type() == DxbcProgramType::GeometryShader)
+      if (m_moduleInfo.xfb != nullptr && m_programInfo.type() == DxbcProgramType::GeometryShader &&
+          (!m_moduleInfo.xfb->singleStream || m_moduleInfo.xfb->rasterizedStream < 0))
         info.sclass = spv::StorageClassPrivate;
       
       // In geometry shaders, don't duplicate system value outputs
@@ -2321,8 +2322,13 @@ namespace dxvk {
     uint32_t streamVar = 0;
 
     if (m_moduleInfo.xfb != nullptr) {
-      streamId  = ins.dstCount > 0 ? ins.dst[0].idx[0].offset : 0;
-      streamVar = m_module.constu32(streamId);
+      if (m_moduleInfo.xfb->singleStream) {
+        if (m_xfbVars.empty())
+          emitXfbOutputDeclarations();
+      } else {
+        streamId  = ins.dstCount > 0 ? ins.dst[0].idx[0].offset : 0;
+        streamVar = m_module.constu32(streamId);
+      }
     }
 
     // Checking the negation is easier for EmitThenCut/EmitThenCutStream
@@ -6961,7 +6967,8 @@ namespace dxvk {
 
     // Enable capabilities for xfb mode if necessary
     if (m_moduleInfo.xfb) {
-      m_module.enableCapability(spv::CapabilityGeometryStreams);
+      if (!m_moduleInfo.xfb->singleStream)
+        m_module.enableCapability(spv::CapabilityGeometryStreams);
       m_module.enableCapability(spv::CapabilityTransformFeedback);
       
       m_module.setExecutionMode(m_entryPointId, spv::ExecutionModeXfb);
@@ -6982,8 +6989,8 @@ namespace dxvk {
       spv::BuiltInCullDistance,
       spv::StorageClassOutput);
     
-    // Emit Xfb variables if necessary
-    if (m_moduleInfo.xfb)
+    // In single-stream mode the first emit can use the ordinary output locations.
+    if (m_moduleInfo.xfb && !m_moduleInfo.xfb->singleStream)
       emitXfbOutputDeclarations();
 
     // Main function of the vertex shader
@@ -7210,13 +7217,15 @@ namespace dxvk {
       
       m_module.decorateXfb(xfbVar.varId,
         xfbEntry->streamId, xfbEntry->bufferId, xfbEntry->offset,
-        m_moduleInfo.xfb->strides[xfbEntry->bufferId], !vertexShader);
+        m_moduleInfo.xfb->strides[xfbEntry->bufferId], !vertexShader && !m_moduleInfo.xfb->singleStream);
     }
 
     // TODO Compact location/component assignment
     uint32_t location = 0;
     for (auto& var : m_xfbVars) {
-      while (vertexShader && location < 32 && (m_outputMask & (1u << location)))
+      const bool usesLocations = vertexShader ||
+        (m_moduleInfo.xfb->singleStream && m_moduleInfo.xfb->rasterizedStream >= 0);
+      while (usesLocations && location < 32 && (m_outputMask & (1u << location)))
         ++location;
       var.location = location++;
       var.component = 0;

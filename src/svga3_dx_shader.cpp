@@ -103,9 +103,10 @@ Svga3VlknStatus compileDxShader(const uint32_t *words, size_t count, uint32_t ty
         dxvk::DxbcXfbInfo feedback{};
         if (streamOutput) {
             const auto outputs = module.osgn();
-            if (type != 1 || !outputs || streamOutput->entries.size() > std::size(feedback.entries))
+            if ((type != 1 && type != 3) || !outputs || streamOutput->entries.size() > std::size(feedback.entries))
                 return SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER;
-            feedback.rasterizedStream = 0;
+            feedback.rasterizedStream = streamOutput->rasterize ? 0 : -1;
+            feedback.singleStream = true;
             std::copy(streamOutput->strides.begin(), streamOutput->strides.end(), feedback.strides);
             for (const auto &entry : streamOutput->entries) {
                 const auto *signature = outputs->find("REG", entry.reg, 0);

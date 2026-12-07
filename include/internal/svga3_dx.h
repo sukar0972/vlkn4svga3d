@@ -156,11 +156,18 @@ struct DxDraw {
     bool indexed = false;
 };
 
+struct DxGeometryInfo {
+    uint32_t inputVertices = 0;
+    uint32_t maxOutputVertices = 0;
+    uint32_t verticesPerPrimitive = 0;
+    uint32_t primitivesPerInvocation = 0;
+};
+
 struct DxShader {
     uint32_t type, bytes;
     DxShaderCode code;
     std::vector<uint32_t> words;
-    uint32_t inputVertices = 0;
+    DxGeometryInfo geometry;
     uint64_t generation = 0;
 };
 
