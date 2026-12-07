@@ -386,12 +386,11 @@ int main() {
     uint32_t arrayShader[std::size(psSample)];
     std::copy(std::begin(psSample), std::end(psSample), arrayShader);
     arrayShader[5] = 0x04004058; // dcl_resource_tex2darray
-    arrayShader[20] = 0x3f800000; // sample array layer 1
     memcpy(page(ppnOf(60)) + 2800, arrayShader, sizeof(arrayShader));
     const uint32_t drawArray[] = {
         1210, 48, 29, 4, 12, 24, 30, 1, 0, 0, 0, 2, 2, 1,
         1201, 12, 11, 2, sizeof(arrayShader), 1203, 16, 4, 11, 18, 2800, 1150, 8, 11, 2,
-        1185, 32, 3, 30, SVGA3D_A8R8G8B8, 3, 0, 0, 1, 2,
+        1185, 32, 3, 30, SVGA3D_A8R8G8B8, 3, 0, 1, 1, 1,
         1149, 12, 0, 2, 3,
         1199, 44, 2, 0, 0x00030303, 0, 0, 0, 0, 0, 0, 0, 0,
         1151, 12, 0, 2, 2,

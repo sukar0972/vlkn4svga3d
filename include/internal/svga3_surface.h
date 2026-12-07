@@ -7,6 +7,7 @@
 
 #include "svga3_vlkn.h"
 #include "vlkn_backend.h"
+#include <map>
 #include <unordered_map>
 #include <vector>
 #include <memory>
@@ -61,6 +62,8 @@ public:
     VkImageView getRenderTargetView(uint32_t mip, uint32_t face, bool srgb = false);
     VkFormat viewFormat(bool srgb) const;
     VkImageView sampledView(bool srgb);
+    VkImageView sampledView(VkImageViewType type, uint32_t baseMip, uint32_t mipCount,
+                            uint32_t baseLayer, uint32_t layerCount, bool srgb);
     VkImageLayout currentLayout() const {
         if (m_subresourceLayouts.empty()) return m_currentLayout;
         for (auto layout:m_subresourceLayouts) if (layout!=m_subresourceLayouts[0]) return VK_IMAGE_LAYOUT_UNDEFINED;
@@ -223,6 +226,7 @@ private:
 
     std::vector<SurfaceMipLevel> m_mips;
     std::unordered_map<uint64_t, VkImageView> m_rtViews;
+    std::map<std::array<uint32_t, 6>, VkImageView> m_sampledViews;
 };
 
 class VlknSurfaceManager {

@@ -336,17 +336,8 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, DxContext &context, co
                 surface == depth || (shader.comparisonResources[binding.guestSlot] && !surface->isDepthStencil()) ||
                 shader.unsignedResources[binding.guestSlot] != (surface->svgaFormat() == SVGA3D_R10G10B10A2_UINT))
                 return unsupportedDraw("shader resource binding");
-            VkImageView image = VK_NULL_HANDLE;
-            const auto fullViewType = surface->flags() & SVGA3D_SURFACE_CUBEMAP ? VK_IMAGE_VIEW_TYPE_CUBE :
-                surface->isVolumeImage() ? VK_IMAGE_VIEW_TYPE_3D :
-                surface->arrayLayers() > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
-            if (binding.viewType == fullViewType &&
-                !range.firstMip && !range.firstLayer && range.layerCount == surface->arrayLayers() &&
-                range.mipCount == surface->mipLevels() && surface->ensureViewMipLevels(range.mipCount))
-                image = surface->sampledView(range.srgb);
-            else if (binding.viewType == VK_IMAGE_VIEW_TYPE_2D && !surface->isVolumeImage() &&
-                     !surface->isDepthStencil() && range.layerCount == 1 && range.mipCount == 1)
-                image = surface->getRenderTargetView(range.firstMip, range.firstLayer, range.srgb);
+            const VkImageView image = surface->sampledView(binding.viewType, range.firstMip, range.mipCount,
+                                                          range.firstLayer, range.layerCount, range.srgb);
             if (!image) return unsupportedDraw("shader resource binding");
             descriptors.images.back() = {VK_NULL_HANDLE, image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             descriptors.imageSurfaces.push_back(surface);

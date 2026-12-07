@@ -580,8 +580,9 @@ Svga3VlknStatus VlknSurface::ensureVolumeImage() {
     if (!cb) {
         std::vector<VkImageView> views{oldView};
         for (auto &view : m_rtViews) views.push_back(view.second);
+        for (const auto &entry : m_sampledViews) views.push_back(entry.second);
         views.insert(views.end(), m_previousSampledViews.begin(), m_previousSampledViews.end());
-        m_rtViews.clear(); m_previousSampledViews.clear();
+        m_rtViews.clear(); m_sampledViews.clear(); m_previousSampledViews.clear();
         m_backend->retireImage(oldImage, oldMemory, std::move(views));
         return SVGA3_VLKN_ERROR_DEVICE_LOST;
     }
@@ -615,8 +616,9 @@ Svga3VlknStatus VlknSurface::ensureVolumeImage() {
     if (status != SVGA3_VLKN_SUCCESS) {
         std::vector<VkImageView> views{oldView};
         for (auto &view:m_rtViews) views.push_back(view.second);
+        for (const auto &entry : m_sampledViews) views.push_back(entry.second);
         views.insert(views.end(),m_previousSampledViews.begin(),m_previousSampledViews.end());
-        m_rtViews.clear(); m_previousSampledViews.clear();
+        m_rtViews.clear(); m_sampledViews.clear(); m_previousSampledViews.clear();
         m_backend->retireImage(oldImage,oldMemory,std::move(views));
 
         return status;
@@ -624,6 +626,9 @@ Svga3VlknStatus VlknSurface::ensureVolumeImage() {
     m_backend->dispatch().vkDestroyImageView(m_backend->device(), oldView, nullptr);
     for (auto &view : m_rtViews) m_backend->dispatch().vkDestroyImageView(m_backend->device(), view.second, nullptr);
     m_rtViews.clear();
+    for (const auto &entry : m_sampledViews)
+        m_backend->dispatch().vkDestroyImageView(m_backend->device(), entry.second, nullptr);
+    m_sampledViews.clear();
     for (auto view:m_previousSampledViews) m_backend->dispatch().vkDestroyImageView(m_backend->device(),view,nullptr);
     m_previousSampledViews.clear();
     m_backend->dispatch().vkDestroyImage(m_backend->device(), oldImage, nullptr);
@@ -825,6 +830,7 @@ void VlknSurface::destroy() {
         std::vector<VkImageView> views;
         if (m_imageView) views.push_back(m_imageView);
         for (auto &view:m_rtViews) views.push_back(view.second);
+        for (const auto &entry : m_sampledViews) views.push_back(entry.second);
         views.insert(views.end(),m_previousSampledViews.begin(),m_previousSampledViews.end());
         /* The surface budget was released by its owner; keep its bytes
          * charged until the retired allocations are actually freed. */
@@ -837,7 +843,7 @@ void VlknSurface::destroy() {
                                     hasImage ? 0 : charge);
         }
         if (hasImage) m_backend->retireImage(m_image,m_memory,std::move(views),charge);
-        m_rtViews.clear(); m_previousSampledViews.clear();
+        m_rtViews.clear(); m_sampledViews.clear(); m_previousSampledViews.clear();
         m_image=VK_NULL_HANDLE; m_imageView=VK_NULL_HANDLE; m_memory=VK_NULL_HANDLE;
         m_buffer=VK_NULL_HANDLE; m_bufferMemory=VK_NULL_HANDLE; m_bufferMapped=nullptr; m_bufferSize=0;
         return;
@@ -863,6 +869,9 @@ void VlknSurface::destroy() {
         }
     }
     m_rtViews.clear();
+    for (const auto &entry : m_sampledViews)
+        m_backend->dispatch().vkDestroyImageView(m_backend->device(), entry.second, nullptr);
+    m_sampledViews.clear();
 
     for (VkImageView view : m_previousSampledViews) {
         m_backend->dispatch().vkDestroyImageView(m_backend->device(), view, nullptr);
@@ -918,6 +927,55 @@ VkImageView VlknSurface::sampledView(bool srgb) {
     if (m_backend->dispatch().vkCreateImageView(m_backend->device(), &info, nullptr, &view) != VK_SUCCESS)
         return VK_NULL_HANDLE;
     m_rtViews[key] = view;
+    return view;
+}
+
+VkImageView VlknSurface::sampledView(VkImageViewType type, uint32_t baseMip, uint32_t mipCount,
+                                      uint32_t baseLayer, uint32_t layerCount, bool srgb)
+{
+    if (!m_image || !mipCount || uint64_t(baseMip) + mipCount > m_mipLevels ||
+        !layerCount || uint64_t(baseLayer) + layerCount > m_arrayLayers)
+        return VK_NULL_HANDLE;
+
+    const bool volume = isVolumeImage();
+    switch (type) {
+    case VK_IMAGE_VIEW_TYPE_3D:
+        if (!volume) return VK_NULL_HANDLE;
+        break;
+    case VK_IMAGE_VIEW_TYPE_CUBE:
+        if (!m_isCubeMap || baseLayer % 6 || layerCount != 6) return VK_NULL_HANDLE;
+        break;
+    case VK_IMAGE_VIEW_TYPE_2D:
+        if (volume || layerCount != 1) return VK_NULL_HANDLE;
+        break;
+    case VK_IMAGE_VIEW_TYPE_2D_ARRAY:
+        if (volume) return VK_NULL_HANDLE;
+        break;
+    default:
+        return VK_NULL_HANDLE;
+    }
+
+    const auto defaultType = m_isCubeMap ? VK_IMAGE_VIEW_TYPE_CUBE : volume ? VK_IMAGE_VIEW_TYPE_3D :
+        m_arrayLayers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+    if (type == defaultType && !baseMip && mipCount == m_viewMipLevels && !baseLayer && layerCount == m_arrayLayers)
+        return sampledView(srgb);
+
+    const std::array<uint32_t, 6> key{uint32_t(type), baseMip, mipCount, baseLayer, layerCount, srgb};
+    auto found = m_sampledViews.find(key);
+    if (found != m_sampledViews.end()) return found->second;
+    if (m_sampledViews.size() >= SVGA3_MAX_RT_VIEWS) return VK_NULL_HANDLE;
+    VkImageViewCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    info.image = m_image;
+    info.viewType = type;
+    info.format = viewFormat(srgb);
+    info.components = sampleComponents(m_svgaFormat);
+    const VkImageAspectFlags aspect = m_isDepthStencil ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+    info.subresourceRange = {aspect, baseMip, mipCount, baseLayer, layerCount};
+    VkImageView view = VK_NULL_HANDLE;
+    if (m_backend->dispatch().vkCreateImageView(m_backend->device(), &info, nullptr, &view) != VK_SUCCESS)
+        return VK_NULL_HANDLE;
+    m_sampledViews.emplace(key, view);
     return view;
 }
 
