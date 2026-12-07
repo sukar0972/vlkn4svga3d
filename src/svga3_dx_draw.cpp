@@ -468,10 +468,11 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
 
 }
 
-Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
+Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
                              const DxDraw &draw)
 {
-    if (!draw.count || !draw.instances) return SVGA3_VLKN_SUCCESS;
+    if (!draw.count || !draw.instances || !svga3_dx_should_render(context))
+        return SVGA3_VLKN_SUCCESS;
     if (uint64_t(draw.first) + draw.count > UINT32_MAX ||
         uint64_t(draw.firstInstance) + draw.instances > UINT32_MAX ||
         uint64_t(draw.count) * draw.instances > (1u << 20))
@@ -574,6 +575,9 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
     if (status != SVGA3_VLKN_SUCCESS) return status;
 
     dev->contextMgr->endAllRenderPasses();
+    VkQueryPool queryPool = VK_NULL_HANDLE;
+    status = svga3_dx_prepare_query_draw(dev, context, queryPool);
+    if (status != SVGA3_VLKN_SUCCESS) return status;
     status = backend.prepareDxDraw();
     if (status != SVGA3_VLKN_SUCCESS) return status;
     const VkCommandBuffer cb = backend.getActiveCommandBuffer();
@@ -599,9 +603,14 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
             0, nullptr, uint32_t(descriptors.barriers.size()), descriptors.barriers.data(), 0, nullptr);
         for (auto *buffer : descriptors.bufferSurfaces) buffer->markBoundForDraw(backend.recordingSerial());
     }
+    if (queryPool) vk.vkCmdResetQueryPool(cb, queryPool, context.querySlots, 1);
     begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     begin.renderArea = {{0, 0}, extent};
     backend.cmdBeginRenderPass(cb, &begin, VK_SUBPASS_CONTENTS_INLINE);
+    if (queryPool) {
+        const auto flags = backend.features().occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0;
+        vk.vkCmdBeginQuery(cb, queryPool, context.querySlots, flags);
+    }
     backend.bindGraphicsPipeline(cb, pipeline);
     GraphicsDrawState state{};
     state.viewport = viewport;
@@ -633,6 +642,10 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
         vk.vkCmdDrawIndexed(cb, draw.count, draw.instances, draw.first, draw.baseVertex, draw.firstInstance);
     } else {
         vk.vkCmdDraw(cb, draw.count, draw.instances, draw.first, draw.firstInstance);
+    }
+    if (queryPool) {
+        vk.vkCmdEndQuery(cb, queryPool, context.querySlots);
+        ++context.querySlots;
     }
     backend.cmdEndRenderPass(cb);
     return SVGA3_VLKN_SUCCESS;

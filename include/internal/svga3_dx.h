@@ -30,6 +30,14 @@
 #define SVGA_3D_CMD_DX_SET_BLEND_STATE 1162
 #define SVGA_3D_CMD_DX_SET_DEPTH_STENCIL_STATE 1163
 #define SVGA_3D_CMD_DX_SET_RASTERIZER_STATE 1164
+#define SVGA_3D_CMD_DX_DEFINE_QUERY 1165
+#define SVGA_3D_CMD_DX_DESTROY_QUERY 1166
+#define SVGA_3D_CMD_DX_BIND_QUERY 1167
+#define SVGA_3D_CMD_DX_SET_QUERY_OFFSET 1168
+#define SVGA_3D_CMD_DX_BEGIN_QUERY 1169
+#define SVGA_3D_CMD_DX_END_QUERY 1170
+#define SVGA_3D_CMD_DX_READBACK_QUERY 1171
+#define SVGA_3D_CMD_DX_SET_PREDICATION 1172
 #define SVGA_3D_CMD_DX_SET_VIEWPORTS 1174
 #define SVGA_3D_CMD_DX_SET_SCISSOR_RECTS 1175
 #define SVGA_3D_CMD_DX_CLEAR_RENDER_TARGET_VIEW 1176
@@ -61,6 +69,8 @@
 #define SVGA_3D_CMD_DX_DESTROY_SHADER 1202
 #define SVGA_3D_CMD_DX_BIND_SHADER 1203
 #define SVGA_3D_CMD_DX_BUFFER_COPY 1209
+#define SVGA_3D_CMD_DX_BIND_ALL_QUERY 1213
+#define SVGA_3D_CMD_DX_READBACK_ALL_QUERY 1214
 // Upper bound covers the current extended protocol, including later DX opcodes.
 #define SVGA_3D_CMD_DX_MAX 1304
 struct SVGA3dCmdDXDefineContext { uint32_t cid; };
@@ -137,7 +147,20 @@ struct DxBlendState {
     bool alphaToCoverage = false;
 };
 
+struct DxQuery {
+    uint32_t type;
+    uint32_t mobid = SVGA3D_INVALID_ID, offset = 0;
+    uint64_t samples = 0;
+    bool active = false, finished = false;
+};
+
 struct DxContext {
+    std::unordered_map<uint32_t, DxQuery> queries;
+    VkQueryPool occlusionPool = VK_NULL_HANDLE;
+    uint32_t querySlots = 0, queryMob = SVGA3D_INVALID_ID;
+    uint32_t predicate = SVGA3D_INVALID_ID;
+    bool predicateValue = false;
+
     std::unordered_map<uint32_t, DxRasterizerState> rasterizerStates;
     std::unordered_map<uint32_t, DxBlendState> blendStates;
     uint32_t rasterizerState = SVGA3D_INVALID_ID;
@@ -188,7 +211,12 @@ static_assert(sizeof(DxScissorRect) == 16);
 
 Svga3VlknStatus svga3_dx_render_state(DxContext &context, uint32_t cmd,
                                      const uint8_t *payload, size_t size);
-Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
+Svga3VlknStatus svga3_dx_query_command(::Svga3VlknDevice *dev, DxContext &context,
+                                      uint32_t cmd, const uint8_t *payload, size_t size);
+Svga3VlknStatus svga3_dx_prepare_query_draw(::Svga3VlknDevice *dev, DxContext &context, VkQueryPool &pool);
+bool svga3_dx_should_render(const DxContext &context);
+void svga3_dx_release_queries(::Svga3VlknDevice *dev, DxContext &context);
+Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
                              const DxDraw &draw);
 Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
                                 const uint8_t *payload, size_t payloadSize,

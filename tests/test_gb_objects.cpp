@@ -347,6 +347,42 @@ int main() {
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF0000FFu);
 
+    // Mesa can gather the sample count and an occlusion predicate together.
+    const uint32_t queryDraw[] = {
+        1165, 12, 1, 0, 0, 1165, 12, 2, 4, 1,
+        1213, 8, 4, 18,
+        1168, 8, 1, 2048, 1168, 8, 2, 2060,
+        1169, 4, 1, 1169, 4, 2,
+        1152, 8, 3, 0,
+        1170, 4, 1, 1170, 4, 2,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, queryDraw, sizeof(queryDraw), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    uint32_t sampleCount[2]{}, predicate[2]{};
+    memcpy(sampleCount, page(ppnOf(60)) + 2048, sizeof(sampleCount));
+    memcpy(predicate, page(ppnOf(60)) + 2060, sizeof(predicate));
+    CHECK(sampleCount[0] == SVGA3D_QUERYSTATE_SUCCEEDED && sampleCount[1] > 0);
+    CHECK(predicate[0] == SVGA3D_QUERYSTATE_SUCCEEDED && predicate[1] == 1);
+    const uint32_t skipDraw[] = {
+        1176, 20, 5, 0x3f800000, 0, 0, 0x3f800000,
+        1172, 8, 2, 1,
+        1152, 8, 3, 0,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, skipDraw, sizeof(skipDraw), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0xFFFF0000u);
+    const uint32_t allowDraw[] = {
+        1172, 8, 2, 0,
+        1152, 8, 3, 0,
+        1172, 8, SVGA3D_INVALID_ID, 0,
+        1166, 4, 1, 1166, 4, 2,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, allowDraw, sizeof(allowDraw), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0xFF0000FFu);
+
     CHECK(packet(d, 1098, Svga3GbSid{19}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{18}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{19}) == SVGA3_VLKN_SUCCESS);

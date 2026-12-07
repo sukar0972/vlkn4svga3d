@@ -673,7 +673,7 @@ static Svga3VlknStatus inputCommand(DxContext &context, uint32_t cmd, const uint
     }
 }
 
-static Svga3VlknStatus drawCommand(::Svga3VlknDevice *dev, const DxContext &context, uint32_t cmd,
+static Svga3VlknStatus drawCommand(::Svga3VlknDevice *dev, DxContext &context, uint32_t cmd,
                                     const uint8_t *payload, size_t size)
 {
     uint32_t fields[5]{};
@@ -712,24 +712,40 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
     if (cmd == SVGA_3D_CMD_DX_PRED_COPY_REGION) {
         SVGA3dCmdDXPredCopyRegion copy;
         if (payloadSize != sizeof(copy)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
-        if (!dev->dxContexts.count(dxContext)) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        const auto context = dev->dxContexts.find(dxContext);
+        if (context == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
         memcpy(&copy, payload, sizeof(copy));
-        // DX contexts currently execute with the default, unpredicated state.
-        const auto status = copyRegion(dev, copy);
+        const auto status = svga3_dx_should_render(context->second) ?
+            copyRegion(dev, copy) : SVGA3_VLKN_SUCCESS;
         if (status == SVGA3_VLKN_SUCCESS) *bytesRead = sizeof(copy);
         return status;
     }
     if (cmd == SVGA_3D_CMD_DX_PRED_COPY) {
         uint32_t ids[2];
         if (payloadSize != sizeof(ids)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
-        if (!dev->dxContexts.count(dxContext)) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        const auto context = dev->dxContexts.find(dxContext);
+        if (context == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
         memcpy(ids, payload, sizeof(ids));
-        const auto status = copyResource(dev, ids[0], ids[1]);
+        const auto status = svga3_dx_should_render(context->second) ?
+            copyResource(dev, ids[0], ids[1]) : SVGA3_VLKN_SUCCESS;
         if (status == SVGA3_VLKN_SUCCESS) *bytesRead = sizeof(ids);
         return status;
     }
     if (cmd >= SVGA_3D_CMD_DX_UPDATE_SUBRESOURCE && cmd <= SVGA_3D_CMD_DX_INVALIDATE_SUBRESOURCE) {
         const auto status = transferSubresource(dev, cmd, payload, payloadSize);
+        if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
+        return status;
+    }
+    const bool explicitQueryContext = cmd == SVGA_3D_CMD_DX_BIND_ALL_QUERY ||
+                                      cmd == SVGA_3D_CMD_DX_READBACK_ALL_QUERY;
+    if ((cmd >= SVGA_3D_CMD_DX_DEFINE_QUERY && cmd <= SVGA_3D_CMD_DX_SET_PREDICATION) || explicitQueryContext) {
+        if (explicitQueryContext) {
+            if (payloadSize < sizeof(dxContext)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+            memcpy(&dxContext, payload, sizeof(dxContext));
+        }
+        auto context = dev->dxContexts.find(dxContext);
+        if (context == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        const auto status = svga3_dx_query_command(dev, context->second, cmd, payload, payloadSize);
         if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
         return status;
     }
@@ -879,8 +895,15 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
             return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
         try { dev->dxContexts.try_emplace(cid); }
         catch (const std::bad_alloc &) { return SVGA3_VLKN_ERROR_OUT_OF_MEMORY; }
-    } else if (!dev->dxContexts.erase(cid)) {
-        return SVGA3_VLKN_ERROR_NOT_FOUND;
+    } else {
+        auto context = dev->dxContexts.find(cid);
+        if (context == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        if (context->second.querySlots) {
+            const auto status = dev->backend->flushCommandBuffer();
+            if (status != SVGA3_VLKN_SUCCESS) return status;
+        }
+        svga3_dx_release_queries(dev, context->second);
+        dev->dxContexts.erase(context);
     }
     *bytesRead = sizeof(cid);
     return SVGA3_VLKN_SUCCESS;

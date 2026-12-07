@@ -382,8 +382,13 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
             if (s.mobid == c.mobid) s.mobid = SVGA3D_MOBID_INVALID;
         for (auto it = dev->gbContextMob.begin(); it != dev->gbContextMob.end();)
             it = it->second == c.mobid ? dev->gbContextMob.erase(it) : std::next(it);
-        for (auto &[cid, context] : dev->dxContexts)
+        for (auto &[cid, context] : dev->dxContexts) {
             if (context.mobid == c.mobid) context.mobid = SVGA3D_MOBID_INVALID;
+            if (context.queryMob == c.mobid) context.queryMob = SVGA3D_MOBID_INVALID;
+            for (auto &[id, query] : context.queries) {
+                if (query.mobid == c.mobid) query.mobid = SVGA3D_MOBID_INVALID;
+            }
+        }
         Svga3VlknStatus st = mem.destroyMob(c.mobid);
         return st == SVGA3_VLKN_ERROR_NOT_FOUND ? SVGA3_VLKN_SUCCESS : st;
     }
