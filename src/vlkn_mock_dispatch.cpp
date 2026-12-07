@@ -679,6 +679,13 @@ static void VKAPI_CALL mock_vkCmdDrawIndexed(VkCommandBuffer commandBuffer, uint
     if (cb) cb->drawCount++;
 }
 
+static void VKAPI_CALL mock_vkCmdClearDepthStencilImage(VkCommandBuffer commandBuffer, VkImage,
+    VkImageLayout, const VkClearDepthStencilValue *, uint32_t, const VkImageSubresourceRange *)
+{
+    auto *cb = reinterpret_cast<MockCommandBuffer_T *>(commandBuffer);
+    if (cb) cb->clearCount++;
+}
+
 static void VKAPI_CALL mock_vkCmdClearColorImage(VkCommandBuffer commandBuffer, VkImage image,
     VkImageLayout layout, const VkClearColorValue *color, uint32_t count,
     const VkImageSubresourceRange *ranges) {
@@ -1083,6 +1090,7 @@ void vlkn_mock_dispatch_init(VlknDispatchTable *t) {
     t->vkCmdBindIndexBuffer = mock_vkCmdBindIndexBuffer;
     t->vkCmdDraw = mock_vkCmdDraw;
     t->vkCmdDrawIndexed = mock_vkCmdDrawIndexed;
+    t->vkCmdClearDepthStencilImage = mock_vkCmdClearDepthStencilImage;
     t->vkCmdClearColorImage = mock_vkCmdClearColorImage;
     t->vkCmdClearAttachments = mock_vkCmdClearAttachments;
     t->vkCmdPipelineBarrier = mock_vkCmdPipelineBarrier;

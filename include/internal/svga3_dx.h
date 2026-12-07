@@ -27,9 +27,12 @@
 #define SVGA_3D_CMD_DX_SET_VIEWPORTS 1174
 #define SVGA_3D_CMD_DX_SET_SCISSOR_RECTS 1175
 #define SVGA_3D_CMD_DX_CLEAR_RENDER_TARGET_VIEW 1176
+#define SVGA_3D_CMD_DX_CLEAR_DEPTH_STENCIL_VIEW 1177
 #define SVGA_3D_CMD_DX_PRED_COPY_REGION 1178
 #define SVGA_3D_CMD_DX_DEFINE_RENDER_TARGET_VIEW 1187
 #define SVGA_3D_CMD_DX_DESTROY_RENDER_TARGET_VIEW 1188
+#define SVGA_3D_CMD_DX_DEFINE_DEPTH_STENCIL_VIEW 1189
+#define SVGA_3D_CMD_DX_DESTROY_DEPTH_STENCIL_VIEW 1190
 #define SVGA_3D_CMD_DX_DEFINE_ELEMENT_LAYOUT 1191
 #define SVGA_3D_CMD_DX_DESTROY_ELEMENT_LAYOUT 1192
 #define SVGA_3D_CMD_DX_DEFINE_SHADER 1201
@@ -58,6 +61,11 @@ struct DxScissorRect {
 
 struct DxRenderTargetView {
     uint32_t sid, mip, firstLayer, layerCount;
+};
+
+struct DxDepthStencilView {
+    DxRenderTargetView target;
+    uint32_t readOnly;
 };
 
 struct DxInputElement {
@@ -99,6 +107,8 @@ struct DxContext {
     static constexpr size_t maxRenderTargetViews = 4096;
     std::unordered_map<uint32_t, DxRenderTargetView> renderTargetViews;
     std::array<uint32_t, 8> renderTargets;
+    std::unordered_map<uint32_t, DxDepthStencilView> depthStencilViews;
+    uint32_t depthStencilTarget = SVGA3D_INVALID_ID;
 
     DxContext() { renderTargets.fill(SVGA3D_INVALID_ID); }
 

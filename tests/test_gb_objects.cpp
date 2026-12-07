@@ -182,6 +182,25 @@ int main() {
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, destroyView, sizeof(destroyView), &badOffset) ==
           SVGA3_VLKN_SUCCESS);
     CHECK(d->dxContexts.at(4).renderTargets[0] == SVGA3D_INVALID_ID);
+    // A depth view with the same ID belongs to a distinct object table.
+    const Svga3GbDefineSurface dxDepth{20, SVGA3D_SURFACE_HINT_DEPTHSTENCIL,
+                                     SVGA3D_Z_D24S8, 1, 0, 0, {4, 4, 1}};
+    CHECK(packet(d, 1097, dxDepth) == SVGA3_VLKN_SUCCESS);
+    const uint32_t depthCommands[] = {
+        1189, 32, 5, 20, SVGA3D_Z_D24S8, 3, 0, 0, 1, 0,
+        1161, 4, 5,
+        1177, 12, (0x79 << 16) | SVGA3D_CLEAR_STENCIL, 5, 0,
+        1177, 12, SVGA3D_CLEAR_DEPTH, 5, 0x3f800000,
+        1190, 4, 5,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, depthCommands, sizeof(depthCommands), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(4).depthStencilTarget == SVGA3D_INVALID_ID);
+    uint32_t depthPixels[16]{};
+    CHECK(svga3_vlkn_surface_dma_download(d, 20, 0, nullptr, depthPixels, 16) == SVGA3_VLKN_SUCCESS);
+    for (auto pixel : depthPixels) CHECK(pixel == 0xffffff79u);
+    CHECK(packet(d, 1098, Svga3GbSid{20}) == SVGA3_VLKN_SUCCESS);
+
     CHECK(packet(d, 1144, uint32_t{4}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1098, Svga3GbSid{18}) == SVGA3_VLKN_SUCCESS);
 

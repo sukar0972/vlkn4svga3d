@@ -92,6 +92,9 @@ void svga3_dx_forget_surface(::Svga3VlknDevice *dev, uint32_t sid)
         for (auto &[id, view] : context.renderTargetViews) {
             if (view.sid == sid) view.sid = SVGA3D_INVALID_ID;
         }
+        for (auto &[id, view] : context.depthStencilViews) {
+            if (view.target.sid == sid) view.target.sid = SVGA3D_INVALID_ID;
+        }
     }
 }
 
@@ -140,7 +143,11 @@ static Svga3VlknStatus renderTargetCommand(::Svga3VlknDevice *dev, DxContext &co
     case SVGA_3D_CMD_DX_SET_RENDER_TARGETS: {
         if (size % sizeof(id) || size > (context.renderTargets.size() + 1) * sizeof(id))
             return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
-        if (id != SVGA3D_INVALID_ID) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+        if (id != SVGA3D_INVALID_ID) {
+            const auto depth = context.depthStencilViews.find(id);
+            if (depth == context.depthStencilViews.end() || depth->second.target.sid == SVGA3D_INVALID_ID)
+                return SVGA3_VLKN_ERROR_NOT_FOUND;
+        }
         auto ids = context.renderTargets;
         ids.fill(SVGA3D_INVALID_ID);
         memcpy(ids.data(), data + sizeof(id), size - sizeof(id));
@@ -151,6 +158,7 @@ static Svga3VlknStatus renderTargetCommand(::Svga3VlknDevice *dev, DxContext &co
                 return SVGA3_VLKN_ERROR_NOT_FOUND;
         }
         context.renderTargets = ids;
+        context.depthStencilTarget = id;
         return SVGA3_VLKN_SUCCESS;
     }
 
@@ -183,6 +191,83 @@ static Svga3VlknStatus renderTargetCommand(::Svga3VlknDevice *dev, DxContext &co
     default:
         return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
     }
+}
+
+static Svga3VlknStatus depthViewCommand(::Svga3VlknDevice *dev, DxContext &context,
+                                        uint32_t cmd, const uint8_t *data, size_t size)
+{
+    auto &views = context.depthStencilViews;
+    if (cmd == SVGA_3D_CMD_DX_DEFINE_DEPTH_STENCIL_VIEW) {
+        struct Define {
+            uint32_t id, sid, format, dimension, mip, firstLayer, layerCount, flags;
+        } define;
+        if (size != sizeof(define)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        memcpy(&define, data, size);
+        const auto *surface = dev->surfaceMgr->getSurface(define.sid);
+        if (!surface) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        constexpr uint32_t texture2D = 3;
+        if (define.id == SVGA3D_INVALID_ID || define.dimension != texture2D ||
+            !surface->image() || !surface->isDepthStencil() || surface->isVolumeImage() ||
+            define.format != surface->svgaFormat() || define.mip >= surface->mipLevels() ||
+            !define.layerCount || uint64_t(define.firstLayer) + define.layerCount > surface->arrayLayers() ||
+            (define.flags & ~3u))
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        if (views.count(define.id)) return SVGA3_VLKN_ERROR_ALREADY_EXISTS;
+        if (views.size() >= DxContext::maxRenderTargetViews) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+        views.emplace(define.id, DxDepthStencilView{
+            {define.sid, define.mip, define.firstLayer, define.layerCount}, define.flags
+        });
+        return SVGA3_VLKN_SUCCESS;
+    }
+
+    if (cmd == SVGA_3D_CMD_DX_DESTROY_DEPTH_STENCIL_VIEW) {
+        uint32_t id;
+        if (size != sizeof(id)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        memcpy(&id, data, size);
+        if (!views.erase(id)) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        if (context.depthStencilTarget == id) context.depthStencilTarget = SVGA3D_INVALID_ID;
+        return SVGA3_VLKN_SUCCESS;
+    }
+
+    struct Clear {
+        uint16_t flags, stencil;
+        uint32_t id;
+        float depth;
+    } clear;
+    if (size != sizeof(clear)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+    memcpy(&clear, data, size);
+    const auto view = views.find(clear.id);
+    if (view == views.end() || view->second.target.sid == SVGA3D_INVALID_ID)
+        return SVGA3_VLKN_ERROR_NOT_FOUND;
+    auto *surface = dev->surfaceMgr->getSurface(view->second.target.sid);
+    if (!surface || !surface->image() || surface->isVolumeImage())
+        return SVGA3_VLKN_ERROR_NOT_FOUND;
+    constexpr uint32_t depth = SVGA3D_CLEAR_DEPTH, stencil = SVGA3D_CLEAR_STENCIL;
+    if (!(clear.flags & (depth | stencil)) || clear.flags & ~(depth | stencil))
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+
+    VkImageAspectFlags aspects = 0;
+    if (clear.flags & depth) {
+        if (view->second.readOnly & 1 || !std::isfinite(clear.depth) || clear.depth < 0 || clear.depth > 1)
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        aspects |= VK_IMAGE_ASPECT_DEPTH_BIT;
+    }
+    if (clear.flags & stencil) {
+        if (view->second.readOnly & 2 || !(surface->nativeAspectMask() & VK_IMAGE_ASPECT_STENCIL_BIT))
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        aspects |= VK_IMAGE_ASPECT_STENCIL_BIT;
+    }
+
+    dev->contextMgr->endAllRenderPasses();
+    const auto cb = dev->backend->getActiveCommandBuffer();
+    if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    constexpr auto layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    surface->transitionLayout(cb, layout);
+    const auto &target = view->second.target;
+    const VkImageSubresourceRange range{aspects, target.mip, 1, target.firstLayer, target.layerCount};
+    const VkClearDepthStencilValue value{clear.depth, uint32_t(clear.stencil) & 255};
+    dev->backend->dispatch().vkCmdClearDepthStencilImage(cb, surface->image(), layout, &value, 1, &range);
+    return SVGA3_VLKN_SUCCESS;
 }
 
 // Until the general DXBC instruction validator is available, only admit the
@@ -409,6 +494,14 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
         const auto status = cmd == SVGA_3D_CMD_DX_SET_VIEWPORTS ?
             setRasterAreas(payload, payloadSize, context.viewports, context.viewportCount, validViewport) :
             setRasterAreas(payload, payloadSize, context.scissors, context.scissorCount, validScissor);
+        if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
+        return status;
+    }
+    if (cmd == SVGA_3D_CMD_DX_DEFINE_DEPTH_STENCIL_VIEW || cmd == SVGA_3D_CMD_DX_DESTROY_DEPTH_STENCIL_VIEW ||
+        cmd == SVGA_3D_CMD_DX_CLEAR_DEPTH_STENCIL_VIEW) {
+        auto context = dev->dxContexts.find(dxContext);
+        if (context == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        const auto status = depthViewCommand(dev, context->second, cmd, payload, payloadSize);
         if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
         return status;
     }
