@@ -588,10 +588,18 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
     const char *feedbackExtension = VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME;
     const char *borderExtension = VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME;
     bool syncFdFences = false;
+    VkPhysicalDeviceShaderDrawParametersFeatures drawParameters{};
+    drawParameters.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES;
     const uint32_t requestedVersion = config && config->apiVersion ? config->apiVersion : VK_API_VERSION_1_1;
     if (requestedVersion >= VK_API_VERSION_1_1 && !m_dispatch.isMock && m_dispatch.vkGetInstanceProcAddr) {
         auto enumerate = (PFN_vkEnumerateDeviceExtensionProperties)m_dispatch.vkGetInstanceProcAddr(m_instance, "vkEnumerateDeviceExtensionProperties");
         auto getFeatures = (PFN_vkGetPhysicalDeviceFeatures2)m_dispatch.vkGetInstanceProcAddr(m_instance, "vkGetPhysicalDeviceFeatures2");
+        if (getFeatures && m_props.apiVersion >= VK_API_VERSION_1_1) {
+            VkPhysicalDeviceFeatures2 features{};
+            features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            features.pNext = &drawParameters;
+            getFeatures(m_physicalDevice, &features);
+        }
         uint32_t count = 0;
         if (enumerate && enumerate(m_physicalDevice, nullptr, &count, nullptr) == VK_SUCCESS) {
             std::vector<VkExtensionProperties> extensions(count);
@@ -681,6 +689,11 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
         feedbackFeatures.pNext = const_cast<void *>(deviceCreateInfo.pNext);
         deviceCreateInfo.pNext = &feedbackFeatures;
         deviceExtensions.push_back(feedbackExtension);
+    }
+    if (drawParameters.shaderDrawParameters) {
+        drawParameters.pNext = const_cast<void *>(deviceCreateInfo.pNext);
+        deviceCreateInfo.pNext = &drawParameters;
+        m_shaderDrawParameters = true;
     }
     deviceCreateInfo.enabledExtensionCount = deviceExtensions.size();
     deviceCreateInfo.ppEnabledExtensionNames = deviceExtensions.data();

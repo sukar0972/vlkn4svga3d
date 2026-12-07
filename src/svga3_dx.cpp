@@ -606,7 +606,8 @@ static size_t dxAluSourceCount(uint32_t opcode)
 
 // Check instruction framing, register bounds and structured control flow
 // before handing the supported DXBC subset to the compiler.
-static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t type, uint32_t &inputVertices)
+static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t type,
+                                 bool drawParameters, uint32_t &inputVertices)
 {
     if (count < 2 || code[1] < 3 || code[1] > count || code[1] > 1024) return false;
     const size_t codeWords = code[1];
@@ -619,11 +620,13 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             const uint32_t *entry = signature + 4 + i * 5;
             const bool input = i < signature[1];
             const bool frontFace = type == 2 && input && entry[1] == 9;
-            const bool unsignedValue = entry[3] == 1 && type == 2 && (!input || frontFace);
-            const bool positionValue = entry[1] == 1 && (type == 3 || (type == 2) == input);
-            if (entry[0] >= 32 || (entry[2] != 15 && !(frontFace && entry[2] == 1)) ||
+            const bool drawId = type == 1 && input && drawParameters && (entry[1] == 6 || entry[1] == 8);
+            const bool scalarSystemValue = frontFace || drawId;
+            const bool unsignedValue = entry[3] == 1 && (scalarSystemValue || (type == 2 && !input));
+            const bool positionValue = entry[1] == 1 && (type == 3 || (type == 2 && input) || (type == 1 && !input));
+            if (entry[0] >= 32 || (entry[2] != 15 && !(scalarSystemValue && entry[2] == 1)) ||
                 (entry[3] != 3 && !unsignedValue) || entry[4] ||
-                (entry[1] && !positionValue && !frontFace))
+                (entry[1] && !positionValue && !scalarSystemValue))
                 return false;
         }
     }
@@ -753,6 +756,9 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
         } else if ((op == (99 | 2u << 11) || op == (100 | 2u << 11)) && type == 2 &&
                    length == 4 && ins[1] == 0x001010f2 && ins[2] < 32 && ins[3] == 1) {
             inputs |= 1u << ins[2];
+        } else if ((op == 96 || op == 97) && type == 1 && drawParameters &&
+                   length == 4 && ins[1] == 0x00101012 && ins[2] < 32 && (ins[3] == 6 || ins[3] == 8)) {
+            inputs |= 1u << ins[2];
         } else if ((opcode == 99 || opcode == 100) && (op >> 11) <= 1 && type == 2 &&
                    length == 4 && ins[1] == 0x00101012 && ins[2] < 32 && ins[3] == 9) {
             inputs |= 1u << ins[2];
@@ -880,7 +886,8 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
         if (status != SVGA3_VLKN_SUCCESS) return status;
         if (words == shader->second.words) return SVGA3_VLKN_SUCCESS;
         uint32_t inputVertices = 0;
-        if (!supportedGuestShader(words.data(), words.size(), shader->second.type, inputVertices)) {
+        if (!supportedGuestShader(words.data(), words.size(), shader->second.type,
+                                  dev->backend->shaderDrawParameters(), inputVertices)) {
             static const bool trace = std::getenv("SVGA3_VLKN_TRACE_FIFO") != nullptr;
             static std::atomic<uint32_t> reports{0};
             if (trace && reports.fetch_add(1, std::memory_order_relaxed) < 16) {

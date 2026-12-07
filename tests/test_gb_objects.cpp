@@ -719,6 +719,33 @@ int main() {
           SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF00FF00u);
+    if (d->backend->shaderDrawParameters()) {
+        const uint32_t vsInstanceId[] = {
+            0x10040, 37, 0x0300005f, 0x001010f2, 0, 0x0300005f, 0x001010f2, 1,
+            0x04000060, 0x00101012, 2, 8, // SV_InstanceID
+            0x04000067, 0x001020f2, 0, 1, 0x03000065, 0x001020f2, 1,
+            0x05000036, 0x001020f2, 0, 0x00101e46, 0,
+            0x0c000037, 0x001020f2, 1, 0x0010100a, 2,
+            0x00004002, 0x3f800000, 0, 0, 0x3f800000, 0x00101e46, 1,
+            0x0100003e,
+            0x08a92d12, 3, 2, 0, 0, 0, 15, 3, 0, 1, 0, 15, 3, 0, 2, 8, 1, 1, 0,
+            0, 1, 15, 3, 0, 1, 0, 15, 3, 0,
+        };
+        memcpy(page(ppnOf(60)) + 1728, vsInstanceId, sizeof(vsInstanceId));
+        const uint32_t instanceIdDraw[] = {
+            1201, 12, 10, 1, sizeof(vsInstanceId), 1203, 16, 4, 10, 18, 1728,
+            1150, 8, 10, 1, 1150, 8, 6, 2,
+            1191, 52, 2, 0, 0, 122, 0, 0, 0, 1, 0, SVGA3D_R8G8B8A8_UNORM, 1, 1, 1,
+            1157, 4, 2, 1158, 16, 1, 27, 4, 0,
+            1176, 20, 5, 0x3f800000, 0, 0, 0x3f800000,
+            1154, 16, 3, 1, 0, 1,
+            1157, 4, 1, 1192, 4, 2, 1150, 8, 5, 1, 1202, 4, 10,
+        };
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, instanceIdDraw, sizeof(instanceIdDraw), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+        CHECK(host1[8 * 16 + 8] == 0xFF00FF00u);
+    }
     CHECK(packet(d, 1098, Svga3GbSid{27}) == SVGA3_VLKN_SUCCESS);
 
     VkFormatProperties integerColor{};
