@@ -178,6 +178,12 @@ struct DxQuery {
     std::array<uint64_t, 11> pipelineCounts{};
 };
 
+struct DxSampler {
+    VkSamplerCreateInfo info{};
+    VkSampler handle{};
+    uint64_t serial = 0;
+};
+
 struct DxCachedPipeline {
     std::vector<uint64_t> key;
     VkPipeline pipeline{};
@@ -229,7 +235,7 @@ struct DxContext {
     std::unordered_map<uint32_t, DxShaderResourceView> shaderResourceViews;
     std::array<std::array<uint32_t, 128>, 6> shaderResources;
     std::array<std::array<DxConstantBuffer, 16>, 6> constantBuffers{};
-    std::unordered_map<uint32_t, VkSamplerCreateInfo> samplers;
+    std::unordered_map<uint32_t, DxSampler> samplers;
     std::array<std::array<uint32_t, 16>, 6> activeSamplers;
 
     DxContext()
@@ -252,7 +258,8 @@ static_assert(sizeof(DxViewport) == 24);
 static_assert(sizeof(DxScissorRect) == 16);
 
 
-Svga3VlknStatus svga3_dx_render_state(DxContext &context, uint32_t cmd,
+void svga3_dx_release_samplers(::Svga3VlknDevice *dev, DxContext &context);
+Svga3VlknStatus svga3_dx_render_state(::Svga3VlknDevice *dev, DxContext &context, uint32_t cmd,
                                      const uint8_t *payload, size_t size);
 Svga3VlknStatus svga3_dx_query_command(::Svga3VlknDevice *dev, DxContext &context,
                                       uint32_t cmd, const uint8_t *payload, size_t size);
@@ -260,7 +267,7 @@ void svga3_dx_accumulate_stream_output(DxContext &context, uint64_t written, uin
 Svga3VlknStatus svga3_dx_prepare_query_draw(::Svga3VlknDevice *dev, DxContext &context, std::array<VkQueryPool, 2> &pools);
 bool svga3_dx_should_render(const DxContext &context);
 void svga3_dx_release_queries(::Svga3VlknDevice *dev, DxContext &context);
-void svga3_dx_release_draw_pipeline(::Svga3VlknDevice *dev, DxContext &context);
+void svga3_dx_release_draw_resources(::Svga3VlknDevice *dev, DxContext &context);
 Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
                              const DxDraw &draw);
 Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,

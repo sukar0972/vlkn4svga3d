@@ -139,9 +139,9 @@ public:
     Svga3VlknStatus prepareDxDraw();
     void retireCachedPipeline(VkPipeline pipeline, VkPipelineLayout layout,
                               VkRenderPass renderPass, uint64_t serial);
+    void retireDxSampler(VkSampler sampler, uint64_t serial);
     void retireDrawPipeline(VkPipeline pipeline, VkPipelineLayout layout,
-                            VkRenderPass renderPass, VkFramebuffer framebuffer, VkDescriptorSet set,
-                            const std::vector<VkSampler> &samplers);
+                            VkRenderPass renderPass, VkFramebuffer framebuffer, VkDescriptorSet set);
     void retireDescriptorSets(std::vector<VkDescriptorSet> sets);
     /* Serial of the command buffer the next recorded command will join. */
     uint64_t nextCommandSerial() const { return m_cmdBufferRecording ? m_recordingSerial : m_recordingSerial + 1; }
@@ -347,7 +347,7 @@ private:
         VkPipeline pipeline = VK_NULL_HANDLE;
         VkPipelineLayout layout = VK_NULL_HANDLE;
         VkRenderPass renderPass = VK_NULL_HANDLE;
-        std::vector<VkSampler> samplers{};
+        VkSampler sampler = VK_NULL_HANDLE;
     };
     std::vector<RetiredObjects> m_retiredObjects;
     uint32_t m_recordedDxDraws = 0;

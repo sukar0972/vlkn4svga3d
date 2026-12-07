@@ -1203,7 +1203,7 @@ static Svga3VlknStatus bindCotable(::Svga3VlknDevice *dev, uint32_t cmd, const u
         context.rasterizerState = SVGA3D_INVALID_ID;
         break;
     case 7:
-        context.samplers.clear();
+        svga3_dx_release_samplers(dev, context);
         for (auto &stage : context.activeSamplers) stage.fill(SVGA3D_INVALID_ID);
         break;
     case 8:
@@ -1383,7 +1383,7 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
         cmd == SVGA_3D_CMD_DX_SET_SAMPLERS) {
         auto context = dev->dxContexts.find(dxContext);
         if (context == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
-        const auto status = svga3_dx_render_state(context->second, cmd, payload, payloadSize);
+        const auto status = svga3_dx_render_state(dev, context->second, cmd, payload, payloadSize);
         if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
         return status;
     }
@@ -1393,7 +1393,7 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
         cmd == SVGA_3D_CMD_DX_DESTROY_RASTERIZER_STATE) {
         auto context = dev->dxContexts.find(dxContext);
         if (context == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
-        const auto status = svga3_dx_render_state(context->second, cmd, payload, payloadSize);
+        const auto status = svga3_dx_render_state(dev, context->second, cmd, payload, payloadSize);
         if (status == SVGA3_VLKN_SUCCESS) *bytesRead = payloadSize;
         return status;
     }
@@ -1495,7 +1495,7 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
             const auto status = dev->backend->flushCommandBuffer();
             if (status != SVGA3_VLKN_SUCCESS) return status;
         }
-        svga3_dx_release_draw_pipeline(dev, context->second);
+        svga3_dx_release_draw_resources(dev, context->second);
         svga3_dx_release_queries(dev, context->second);
         dev->dxContexts.erase(context);
     }

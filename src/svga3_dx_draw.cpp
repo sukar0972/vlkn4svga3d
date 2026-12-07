@@ -28,7 +28,6 @@ struct DrawObjects {
     bool ownsPipeline = true;
     VkDescriptorSetLayout descriptorLayout{};
     VkDescriptorSet descriptors{};
-    std::vector<VkSampler> samplers;
 
     explicit DrawObjects(VlknBackend &deviceBackend) : backend(deviceBackend) {}
 
@@ -47,7 +46,6 @@ struct DrawObjects {
         if (vertex) vk.vkDestroyShaderModule(device, vertex, nullptr);
         if (descriptors) vk.vkFreeDescriptorSets(device, backend.descriptorPool(), 1, &descriptors);
         if (descriptorLayout) vk.vkDestroyDescriptorSetLayout(device, descriptorLayout, nullptr);
-        for (VkSampler sampler : samplers) vk.vkDestroySampler(device, sampler, nullptr);
     }
 };
 
@@ -289,13 +287,13 @@ struct DescriptorState {
     std::vector<VkDescriptorSetLayoutBinding> layout;
     std::vector<VkDescriptorBufferInfo> buffers;
     std::vector<VkDescriptorImageInfo> images;
-    std::vector<const VkSamplerCreateInfo *> samplers;
+    std::vector<DxSampler *> samplers;
     std::vector<VkBufferMemoryBarrier> barriers;
     std::vector<VlknSurface *> bufferSurfaces;
     std::vector<VlknSurface *> imageSurfaces;
 };
 
-Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, const DxContext &context, const DxShaderCode &shader,
+Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, DxContext &context, const DxShaderCode &shader,
                                    size_t stage, const ColorAttachments &colors, const VlknSurface *depth,
                                    DescriptorState &descriptors)
 {
@@ -315,12 +313,12 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, const DxContext &conte
                 return unsupportedDraw("shader resource binding");
             const auto sampler = context.samplers.find(context.activeSamplers[stage][binding.guestSlot]);
             if (sampler == context.samplers.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
-            const auto &info = sampler->second;
+            const auto &info = sampler->second.info;
             if (std::abs(info.mipLodBias) > limits.maxSamplerLodBias || info.compareEnable ||
                 (info.anisotropyEnable && (!dev->backend->features().samplerAnisotropy ||
                     info.maxAnisotropy < 1 || info.maxAnisotropy > limits.maxSamplerAnisotropy)))
                 return unsupportedDraw("shader resource binding");
-            descriptors.samplers.back() = &info;
+            descriptors.samplers.back() = &sampler->second;
             continue;
         }
 
@@ -400,7 +398,6 @@ Svga3VlknStatus createDescriptors(DrawObjects &objects, DescriptorState &descrip
     allocate.pSetLayouts = &objects.descriptorLayout;
     if (vk.vkAllocateDescriptorSets(device, &allocate, &objects.descriptors) != VK_SUCCESS)
         return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
-    objects.samplers.reserve(descriptors.layout.size());
     std::vector<VkWriteDescriptorSet> writes(descriptors.layout.size());
     for (size_t i = 0; i < writes.size(); ++i) {
         auto &write = writes[i];
@@ -409,12 +406,11 @@ Svga3VlknStatus createDescriptors(DrawObjects &objects, DescriptorState &descrip
         write.dstBinding = descriptors.layout[i].binding;
         write.descriptorCount = 1;
         write.descriptorType = descriptors.layout[i].descriptorType;
-        if (const auto *info = descriptors.samplers[i]) {
-            VkSampler sampler = VK_NULL_HANDLE;
-            if (vk.vkCreateSampler(device, info, nullptr, &sampler) != VK_SUCCESS)
+        if (auto *sampler = descriptors.samplers[i]) {
+            if (!sampler->handle &&
+                vk.vkCreateSampler(device, &sampler->info, nullptr, &sampler->handle) != VK_SUCCESS)
                 return SVGA3_VLKN_ERROR_PIPELINE_CREATION;
-            objects.samplers.push_back(sampler);
-            descriptors.images[i].sampler = sampler;
+            descriptors.images[i].sampler = sampler->handle;
         }
         write.pBufferInfo = &descriptors.buffers[i];
         write.pImageInfo = &descriptors.images[i];
@@ -671,13 +667,14 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
 
 }
 
-void svga3_dx_release_draw_pipeline(::Svga3VlknDevice *dev, DxContext &context)
+void svga3_dx_release_draw_resources(::Svga3VlknDevice *dev, DxContext &context)
 {
     if (dev->backend) {
         for (const auto &entry : context.drawPipelines)
             dev->backend->retireCachedPipeline(entry.pipeline, entry.layout, entry.renderPass, entry.serial);
     }
     context.drawPipelines.clear();
+    svga3_dx_release_samplers(dev, context);
 }
 
 Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
@@ -816,10 +813,11 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
         if (status != SVGA3_VLKN_SUCCESS) return status;
     }
     const bool linear = std::any_of(descriptors.samplers.begin(), descriptors.samplers.end(),
-        [](const VkSamplerCreateInfo *sampler) {
-            return sampler && (sampler->minFilter == VK_FILTER_LINEAR ||
-                sampler->magFilter == VK_FILTER_LINEAR || sampler->anisotropyEnable ||
-                sampler->mipmapMode == VK_SAMPLER_MIPMAP_MODE_LINEAR);
+        [](const DxSampler *sampler) {
+            if (!sampler) return false;
+            const auto &info = sampler->info;
+            return info.minFilter == VK_FILTER_LINEAR || info.magFilter == VK_FILTER_LINEAR ||
+                   info.anisotropyEnable || info.mipmapMode == VK_SAMPLER_MIPMAP_MODE_LINEAR;
         });
     if (linear) {
         for (auto *image : descriptors.imageSurfaces) {
@@ -886,8 +884,10 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     backend.retireDrawPipeline(objects.ownsPipeline ? objects.pipeline : VK_NULL_HANDLE,
                                objects.ownsPipeline ? objects.layout : VK_NULL_HANDLE,
                                objects.ownsPipeline ? objects.renderPass : VK_NULL_HANDLE,
-                               objects.framebuffer, objects.descriptors, objects.samplers);
-    objects.samplers.clear();
+                               objects.framebuffer, objects.descriptors);
+    for (auto *sampler : descriptors.samplers) {
+        if (sampler) sampler->serial = backend.recordingSerial();
+    }
     const VkDescriptorSet set = std::exchange(objects.descriptors, VK_NULL_HANDLE);
     const VkPipeline pipeline = std::exchange(objects.pipeline, VK_NULL_HANDLE);
     const VkPipelineLayout layout = std::exchange(objects.layout, VK_NULL_HANDLE);

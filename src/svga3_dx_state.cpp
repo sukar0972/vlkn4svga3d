@@ -1,3 +1,4 @@
+#include "svga3_device.h"
 #include "svga3_dx.h"
 
 #include <cmath>
@@ -127,7 +128,7 @@ Svga3VlknStatus defineSampler(DxContext &context, const uint8_t *payload, size_t
             sampler.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
         else return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
     }
-    return defineState(context.samplers, wire.id, sampler);
+    return defineState(context.samplers, wire.id, DxSampler{sampler});
 }
 
 Svga3VlknStatus defineBlend(DxContext &context, const uint8_t *payload, size_t size)
@@ -165,7 +166,16 @@ Svga3VlknStatus defineBlend(DxContext &context, const uint8_t *payload, size_t s
 }
 }
 
-Svga3VlknStatus svga3_dx_render_state(DxContext &context, uint32_t cmd,
+void svga3_dx_release_samplers(::Svga3VlknDevice *dev, DxContext &context)
+{
+    if (dev->backend) {
+        for (const auto &entry : context.samplers)
+            dev->backend->retireDxSampler(entry.second.handle, entry.second.serial);
+    }
+    context.samplers.clear();
+}
+
+Svga3VlknStatus svga3_dx_render_state(::Svga3VlknDevice *dev, DxContext &context, uint32_t cmd,
                                      const uint8_t *payload, size_t size)
 {
     uint32_t id;
@@ -174,15 +184,19 @@ Svga3VlknStatus svga3_dx_render_state(DxContext &context, uint32_t cmd,
     switch (cmd) {
     case SVGA_3D_CMD_DX_DEFINE_SAMPLER:
         return defineSampler(context, payload, size);
-    case SVGA_3D_CMD_DX_DESTROY_SAMPLER:
+    case SVGA_3D_CMD_DX_DESTROY_SAMPLER: {
         if (size != sizeof(id)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
-        if (!context.samplers.erase(id)) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        const auto sampler = context.samplers.find(id);
+        if (sampler == context.samplers.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        if (dev->backend) dev->backend->retireDxSampler(sampler->second.handle, sampler->second.serial);
+        context.samplers.erase(sampler);
         for (auto &stage : context.activeSamplers) {
             for (auto &active : stage) {
                 if (active == id) active = SVGA3D_INVALID_ID;
             }
         }
         return SVGA3_VLKN_SUCCESS;
+    }
     case SVGA_3D_CMD_DX_SET_SAMPLERS: {
         if (size < 8 || size % sizeof(id)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
         uint32_t type;

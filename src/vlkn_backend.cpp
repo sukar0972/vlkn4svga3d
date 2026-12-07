@@ -295,14 +295,25 @@ void VlknBackend::retireCachedPipeline(VkPipeline pipeline, VkPipelineLayout lay
     m_retiredObjects.push_back({VK_NULL_HANDLE, {}, serial, pipeline, layout, renderPass, {}});
 }
 
+void VlknBackend::retireDxSampler(VkSampler sampler, uint64_t serial)
+{
+    if (!sampler) return;
+    if (serial <= m_completedSubmissionSerial) {
+        m_dispatch.vkDestroySampler(m_device, sampler, nullptr);
+        return;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_retiredObjects.push_back({VK_NULL_HANDLE, {}, serial, VK_NULL_HANDLE,
+                                VK_NULL_HANDLE, VK_NULL_HANDLE, sampler});
+}
+
 void VlknBackend::retireDrawPipeline(VkPipeline pipeline, VkPipelineLayout layout,
-                                     VkRenderPass renderPass, VkFramebuffer framebuffer, VkDescriptorSet set,
-                                     const std::vector<VkSampler> &samplers)
+                                     VkRenderPass renderPass, VkFramebuffer framebuffer, VkDescriptorSet set)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     std::vector<VkDescriptorSet> sets;
     if (set) sets.push_back(set);
-    m_retiredObjects.push_back({framebuffer, std::move(sets), m_recordingSerial, pipeline, layout, renderPass, samplers});
+    m_retiredObjects.push_back({framebuffer, std::move(sets), m_recordingSerial, pipeline, layout, renderPass});
     ++m_recordedDxDraws;
 }
 
@@ -326,7 +337,7 @@ void VlknBackend::cleanupRetiredObjects(bool forceAll) {
         if (it->renderPass) m_dispatch.vkDestroyRenderPass(m_device, it->renderPass, nullptr);
         if (!it->sets.empty() && m_dispatch.vkFreeDescriptorSets)
             m_dispatch.vkFreeDescriptorSets(m_device, m_descriptorPool, uint32_t(it->sets.size()), it->sets.data());
-        for (VkSampler sampler : it->samplers) m_dispatch.vkDestroySampler(m_device, sampler, nullptr);
+        if (it->sampler) m_dispatch.vkDestroySampler(m_device, it->sampler, nullptr);
         it = m_retiredObjects.erase(it);
     }
 }

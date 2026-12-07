@@ -369,11 +369,16 @@ int main() {
         1199, 44, 2, 0, 0x00030303, 0, 0, 0, 0, 0, 0, 0, 0,
         1151, 12, 0, 2, 2,
         1152, 8, 3, 0,
-        1200, 4, 2,
-        1186, 4, 3,
     };
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, sampledDraw, sizeof(sampledDraw), &badOffset) ==
           SVGA3_VLKN_SUCCESS);
+    const auto samplerHandle = d->dxContexts.at(4).samplers.at(2).handle;
+    CHECK(samplerHandle != VK_NULL_HANDLE);
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, draw, sizeof(draw), &badOffset) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->dxContexts.at(4).samplers.at(2).handle == samplerHandle);
+    const uint32_t destroySamplerAndView[] = {1200, 4, 2, 1186, 4, 3};
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, destroySamplerAndView, sizeof(destroySamplerAndView),
+          &badOffset) == SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF0000FFu);
     const Svga3GbDefineSurfaceV2 arrayTexture{30, 0, SVGA3D_A8R8G8B8, 1, 0, 0, {2, 2, 1}, 2, 0};
