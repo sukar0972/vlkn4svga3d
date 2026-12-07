@@ -617,10 +617,13 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
         if (signature[3] || entries > 33 || count - codeWords != 4 + entries * 5) return false;
         for (size_t i = 0; i < entries; ++i) {
             const uint32_t *entry = signature + 4 + i * 5;
-            const bool uintOutput = type == 2 && i >= signature[1] && entry[3] == 1;
-            if (entry[0] >= 32 || entry[2] != 15 || (entry[3] != 3 && !uintOutput) || entry[4] ||
-                (entry[1] && (entry[1] != 1 || (type == 2 && i >= signature[1]) ||
-                              (type == 1 && i < signature[1]))))
+            const bool input = i < signature[1];
+            const bool frontFace = type == 2 && input && entry[1] == 9;
+            const bool unsignedValue = entry[3] == 1 && type == 2 && (!input || frontFace);
+            const bool positionValue = entry[1] == 1 && (type == 3 || (type == 2) == input);
+            if (entry[0] >= 32 || (entry[2] != 15 && !(frontFace && entry[2] == 1)) ||
+                (entry[3] != 3 && !unsignedValue) || entry[4] ||
+                (entry[1] && !positionValue && !frontFace))
                 return false;
         }
     }
@@ -701,7 +704,7 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
         } else if (op == 90 && type != 3 && length == 3 && ins[1] == 0x00106000 &&
                    ins[2] < 16 && !(samplers & (1u << ins[2]))) {
             samplers |= 1u << ins[2];
-        } else if ((op == 72 && type != 3) || ((op == 69 || op == 74) && type == 2)) {
+        } else if ((op == 72 && type != 3) || ((op == 69 || op == 73 || op == 74) && type == 2)) {
             if (length < 9) return false;
             const bool dest = (ins[1] == 0x001000f2 && ins[2] < temps) ||
                               (ins[1] == 0x001020f2 && ins[2] < 8 && (outputs & (1u << ins[2])));
@@ -711,9 +714,16 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             if (bindings[0] != 0x00107e46 || bindings[1] >= resources.size() ||
                 !resources[bindings[1]] || bindings[2] != 0x00106000 ||
                 bindings[3] >= 16 || !(samplers & (1u << bindings[3]))) return false;
-            const size_t remaining = length - 7 - coordWords;
-            if (op == 69 ? remaining != 0 : !remaining || sourceWords(bindings + 4, remaining) != remaining)
-                return false;
+            size_t remaining = length - 7 - coordWords;
+            const auto *argument = bindings + 4;
+            const size_t argumentCount = op == 69 ? 0 : op == 73 ? 2 : 1;
+            for (size_t arg = 0; arg < argumentCount; ++arg) {
+                const size_t consumed = sourceWords(argument, remaining);
+                if (!consumed) return false;
+                argument += consumed;
+                remaining -= consumed;
+            }
+            if (remaining) return false;
         } else if (op == 45 && type != 3) {
             if (length < 7 || ins[2] >= 32) return false;
             const bool dest = (ins[1] == 0x001000f2 && ins[2] < temps) ||
@@ -726,11 +736,15 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
         } else if (op == 89 && length == 4 && ins[1] == 0x00208e46 &&
             ins[2] < constants.size() && ins[3] && ins[3] <= 4096 && !constants[ins[2]]) {
             constants[ins[2]] = ins[3];
-        } else if (((op == 95 && type == 1) || (op == (98 | 2u << 11) && type == 2)) &&
+        } else if (((op == 95 && type == 1) ||
+                    (opcode == 98 && type == 2 && (op >> 11) >= 1 && (op >> 11) <= 5)) &&
                    length == 3 && ins[1] == 0x001010f2 && ins[2] < 32) {
             inputs |= 1u << ins[2];
         } else if ((op == (99 | 2u << 11) || op == (100 | 2u << 11)) && type == 2 &&
                    length == 4 && ins[1] == 0x001010f2 && ins[2] < 32 && ins[3] == 1) {
+            inputs |= 1u << ins[2];
+        } else if ((opcode == 99 || opcode == 100) && (op >> 11) <= 1 && type == 2 &&
+                   length == 4 && ins[1] == 0x00101012 && ins[2] < 32 && ins[3] == 9) {
             inputs |= 1u << ins[2];
         } else if (type == 3 && opcode == 93 && length == 1) {
             if (inputVertices || (op != (93 | 2u << 11) && op != (93 | 3u << 11))) return false;

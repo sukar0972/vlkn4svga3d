@@ -401,10 +401,17 @@ int main() {
     CHECK(packet(d, 1098, Svga3GbSid{30}) == SVGA3_VLKN_SUCCESS);
     const Svga3GbDefineSurface volumeTexture{35, 0, SVGA3D_A8R8G8B8, 1, 0, 0, {2, 2, 2}};
     CHECK(packet(d, 1097, volumeTexture) == SVGA3_VLKN_SUCCESS);
-    uint32_t volumeShader[std::size(psSample)];
-    std::copy(std::begin(psSample), std::end(psSample), volumeShader);
-    volumeShader[5] = 0x04002858; // dcl_resource_tex3d
-    volumeShader[20] = 0x3f400000; // sample the second Z slice
+    const uint32_t volumeShader[] = {
+        0x40, 47, 0x03000065, 0x001020f2, 0,
+        0x04002858, 0x00107000, 0, 0x5555, 0x0300005a, 0x00106000, 0,
+        0x02000068, 1,
+        0x08000036, 0x001000f2, 0, 0x00004002, 0x3f400000, 0x3f400000, 0x3f400000, 0,
+        0x13000049, 0x001000f2, 0, 0x00100e46, 0, // sample_d on the second Z slice
+        0x00107e46, 0, 0x00106000, 0,
+        0x00004002, 0, 0, 0, 0, 0x00004002, 0, 0, 0, 0,
+        0x05000036, 0x001020f2, 0, 0x00100e46, 0, 0x0100003e,
+        0x08a92d12, 0, 1, 0, 0, 0, 15, 3, 0,
+    };
     memcpy(page(ppnOf(60)) + 2800, volumeShader, sizeof(volumeShader));
     const uint32_t drawVolume[] = {
         1210, 48, 29, 4, 12, 24, 35, 0, 0, 0, 1, 2, 2, 1,
@@ -453,10 +460,11 @@ int main() {
         0x08a92d12, 1, 2, 0, 0, 0, 15, 3, 0, 0, 1, 15, 3, 0, 1, 0, 15, 3, 0,
     };
     const uint32_t psVarying[] = {
-        0x40, 14, 0x03001062, 0x001010f2, 1,
+        0x40, 18, 0x03002062, 0x001010f2, 1, // noperspective
+        0x04000063, 0x00101012, 0, 9, // front facing
         0x03000065, 0x001020f2, 0, 0x05000036, 0x001020f2, 0, 0x00101e46, 1,
         0x0100003e,
-        0x08a92d12, 1, 1, 0, 1, 0, 15, 3, 0, 0, 0, 15, 3, 0,
+        0x08a92d12, 2, 1, 0, 1, 0, 15, 3, 0, 0, 9, 1, 1, 0, 0, 0, 15, 3, 0,
     };
     memcpy(page(ppnOf(60)) + 1024, vsVarying, sizeof(vsVarying));
     memcpy(page(ppnOf(60)) + 1280, psVarying, sizeof(psVarying));
