@@ -1301,7 +1301,10 @@ Svga3VlknStatus VlknSurface::dmaUpload(uint32_t mipLevel,
          * Charge both allocations until the retired one is completed. An
          * unsynchronized upload promises not to touch data in use, so it is
          * written in place; a discarding one needs no old contents. */
-        if (m_lastBoundDrawSerial > m_backend->completedSubmissionSerial() && !m_uploadUnsynchronized) {
+        const bool overlapsDraw = !m_boundRangeEnd || (offset < m_boundRangeEnd &&
+                                                       offset + len > m_boundRangeStart);
+        if (m_lastBoundDrawSerial > m_backend->completedSubmissionSerial() &&
+            overlapsDraw && !m_uploadUnsynchronized) {
             const bool reserved = m_backend->resourceBudgets().tryReserveSurfaceBytes(m_bufferSize);
             VkBuffer newBuffer = VK_NULL_HANDLE;
             VkDeviceMemory newMemory = VK_NULL_HANDLE;
@@ -1761,6 +1764,19 @@ Svga3VlknStatus VlknSurface::dmaDownloadToStaging(uint32_t mipLevel,
     outLock = std::move(lock);
 
     return SVGA3_VLKN_SUCCESS;
+}
+
+void VlknSurface::markBoundRangeForDraw(uint64_t serial, size_t offset, size_t size)
+{
+    const size_t end = offset + size;
+    if (m_lastBoundDrawSerial <= m_backend->completedSubmissionSerial()) {
+        m_boundRangeStart = offset;
+        m_boundRangeEnd = end;
+    } else if (m_boundRangeEnd) {
+        m_boundRangeStart = std::min(m_boundRangeStart, offset);
+        m_boundRangeEnd = std::max(m_boundRangeEnd, end);
+    }
+    m_lastBoundDrawSerial = serial;
 }
 
 Svga3VlknStatus VlknSurface::indexBounds(uint32_t offset, uint32_t count, uint32_t elementBytes,

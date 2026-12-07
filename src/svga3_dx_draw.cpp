@@ -1049,7 +1049,10 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
             VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
                 (gs ? VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT : 0), 0,
             0, nullptr, uint32_t(descriptors.barriers.size()), descriptors.barriers.data(), 0, nullptr);
-        for (auto *buffer : descriptors.bufferSurfaces) buffer->markBoundForDraw(backend.recordingSerial());
+        for (size_t i = 0; i < descriptors.bufferSurfaces.size(); ++i) {
+            const auto &range = descriptors.barriers[i];
+            descriptors.bufferSurfaces[i]->markBoundRangeForDraw(backend.recordingSerial(), range.offset, range.size);
+        }
     }
     if (feedback) {
         VkMemoryBarrier barrier{};

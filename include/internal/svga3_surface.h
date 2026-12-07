@@ -93,7 +93,11 @@ public:
                m_backend->hasTransformFeedback();
     }
     uint64_t lastBoundDrawSerial() const { return m_lastBoundDrawSerial; }
-    void markBoundForDraw(uint64_t serial) { m_lastBoundDrawSerial = serial; }
+    void markBoundForDraw(uint64_t serial) {
+        m_lastBoundDrawSerial = serial;
+        m_boundRangeEnd = 0;
+    }
+    void markBoundRangeForDraw(uint64_t serial, size_t offset, size_t size);
     struct IndexBounds {
         uint32_t minimum = UINT32_MAX, maximum = 0;
         bool hasIndices = false;
@@ -225,6 +229,7 @@ private:
     bool m_uploadDiscard = false, m_uploadUnsynchronized = false;
     size_t m_bufferSize;
     uint64_t m_lastBoundDrawSerial = 0, m_lastStreamOutputWrite = 0;
+    size_t m_boundRangeStart = 0, m_boundRangeEnd = 0;
     StreamOutputRange m_streamOutputRange;
 
 

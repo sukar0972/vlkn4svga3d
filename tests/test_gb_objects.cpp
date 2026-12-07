@@ -403,6 +403,10 @@ int main() {
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF00FFFFu);
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, draw, sizeof(draw), &badOffset) == SVGA3_VLKN_SUCCESS);
+    const auto uniformBuffer = d->surfaceMgr->getSurface(23)->buffer();
+    const SVGA3dBox secondConstant{256, 0, 0, sizeof(cyan), 1, 1};
+    CHECK(svga3_vlkn_surface_dma_upload(d, 23, 0, &secondConstant, cyan, sizeof(cyan)) == SVGA3_VLKN_SUCCESS);
+    CHECK(d->surfaceMgr->getSurface(23)->buffer() == uniformBuffer);
     const float white[] = {1, 1, 1, 1};
     const SVGA3dBox firstConstant{0, 0, 0, sizeof(white), 1, 1};
     CHECK(svga3_vlkn_surface_dma_upload(d, 23, 0, &firstConstant, white, sizeof(white)) == SVGA3_VLKN_SUCCESS);
