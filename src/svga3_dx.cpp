@@ -487,8 +487,8 @@ static size_t dxAluSourceCount(uint32_t opcode)
     }
 }
 
-// Until the general DXBC instruction validator is available, only admit the
-// straight-line vertex and pixel programs that the initial draw path supports.
+// Check instruction framing, register bounds and structured control flow
+// before handing the supported DXBC subset to the compiler.
 static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t type)
 {
     if (count < 2 || code[1] < 3 || code[1] > count || code[1] > 256) return false;
@@ -509,7 +509,9 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
     std::array<uint32_t, 16> constants{};
     std::array<bool, 128> resources{};
     uint32_t samplers = 0, temps = 0;
-    bool position = false;
+    bool position = false, executable = false;
+    std::array<bool, 16> sawElse{};
+    size_t ifDepth = 0;
     auto sourceWords = [&](const uint32_t *src, size_t available) -> size_t {
         if (!available) return 0;
         switch (src[0] & ~0xff0u) {
@@ -519,8 +521,10 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             return available >= 2 && src[1] < 32 && (inputs & (1u << src[1])) ? 2 : 0;
         case 0x00208006: // constant buffer with immediate vector index
             return available >= 3 && src[1] < constants.size() && src[2] < constants[src[1]] ? 3 : 0;
+        case 0x00004001: // scalar literal
+            return available >= 2 && src[0] == 0x00004001 ? 2 : 0;
         case 0x00004002: // literal vector
-            return available >= 5 ? 5 : 0;
+            return available >= 5 && src[0] == 0x00004002 ? 5 : 0;
         default:
             return 0;
         }
@@ -532,6 +536,12 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
         if (!length || length > code[1] - i) return false;
 
         const uint32_t *ins = code + i;
+        const uint32_t opcode = op & 0x7ff;
+        if (opcode >= 88 && opcode <= 106) {
+            if (executable) return false;
+        } else {
+            executable = true;
+        }
         if (op == (88 | 3u << 11) && type == 2 && length == 4 &&
             ins[1] == 0x00107000 && ins[2] < resources.size() && ins[3] == 0x5555 &&
             !resources[ins[2]]) {
@@ -579,8 +589,21 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
                 offset += consumed;
             }
             if (offset != length) return false;
+        } else if ((op & ~(1u << 18)) == 31) { // if
+            if (ifDepth == sawElse.size() || length < 2 || sourceWords(ins + 1, length - 1) != length - 1)
+                return false;
+            sawElse[ifDepth++] = false;
+        } else if (op == 18 && length == 1) { // else
+            if (!ifDepth || sawElse[ifDepth - 1]) return false;
+            sawElse[ifDepth - 1] = true;
+        } else if (op == 21 && length == 1) { // endif
+            if (!ifDepth) return false;
+            --ifDepth;
+        } else if ((op & ~(1u << 18)) == 13 && type == 2) { // discard
+            if (length < 2 || sourceWords(ins + 1, length - 1) != length - 1)
+                return false;
         } else if (op == 62 && length == 1 && i + 1 == code[1]) {
-            return type == 1 ? position : outputs != 0;
+            return !ifDepth && (type == 1 ? position : outputs != 0);
         } else {
             return false;
         }
