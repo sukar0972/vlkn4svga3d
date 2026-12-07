@@ -51,6 +51,38 @@ static Svga3VlknStatus copyRegion(::Svga3VlknDevice *dev, const SVGA3dCmdDXPredC
                                  copy.dstSubresource % dstLevels, copy.dstSubresource / dstLevels);
 }
 
+static Svga3VlknStatus copyResource(::Svga3VlknDevice *dev, uint32_t dstSid, uint32_t srcSid)
+{
+    const auto *src = dev->surfaceMgr->getSurface(srcSid);
+    const auto *dst = dev->surfaceMgr->getSurface(dstSid);
+    if (!src || !dst) return SVGA3_VLKN_ERROR_NOT_FOUND;
+    if (src == dst) return SVGA3_VLKN_SUCCESS;
+    if (src->svgaFormat() != dst->svgaFormat() || src->mipLevels() != dst->mipLevels() ||
+        src->arrayLayers() != dst->arrayLayers() || src->width() != dst->width() ||
+        src->height() != dst->height() || src->depth() != dst->depth())
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+
+    if (src->svgaFormat() == SVGA3D_BUFFER)
+        return copyBuffer(dev, {dstSid, srcSid, 0, 0, src->width()});
+    if (!src->image() || !dst->image() || src->isVolumeImage() != dst->isVolumeImage())
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    for (uint32_t mip = 0; mip < src->mipLevels(); ++mip) {
+        const auto *s = src->getMipInfo(mip);
+        const auto *d = dst->getMipInfo(mip);
+        if (!s || !d || s->width != d->width || s->height != d->height || s->depth != d->depth)
+            return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    }
+    for (uint32_t mip = 0; mip < src->mipLevels(); ++mip) {
+        const auto *shape = src->getMipInfo(mip);
+        const SVGA3dCopyBox box{0, 0, 0, shape->width, shape->height, shape->depth, 0, 0, 0};
+        for (uint32_t face = 0; face < src->arrayLayers(); ++face) {
+            const auto status = dev->surfaceMgr->copy(srcSid, dstSid, &box, 1, mip, face, mip, face);
+            if (status != SVGA3_VLKN_SUCCESS) return status;
+        }
+    }
+    return SVGA3_VLKN_SUCCESS;
+}
+
 static Svga3VlknStatus transferSubresource(::Svga3VlknDevice *dev, uint32_t cmd,
                                            const uint8_t *data, size_t size)
 {
@@ -685,6 +717,15 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
         // DX contexts currently execute with the default, unpredicated state.
         const auto status = copyRegion(dev, copy);
         if (status == SVGA3_VLKN_SUCCESS) *bytesRead = sizeof(copy);
+        return status;
+    }
+    if (cmd == SVGA_3D_CMD_DX_PRED_COPY) {
+        uint32_t ids[2];
+        if (payloadSize != sizeof(ids)) return SVGA3_VLKN_ERROR_INVALID_COMMAND_BUFFER;
+        if (!dev->dxContexts.count(dxContext)) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        memcpy(ids, payload, sizeof(ids));
+        const auto status = copyResource(dev, ids[0], ids[1]);
+        if (status == SVGA3_VLKN_SUCCESS) *bytesRead = sizeof(ids);
         return status;
     }
     if (cmd >= SVGA_3D_CMD_DX_UPDATE_SUBRESOURCE && cmd <= SVGA_3D_CMD_DX_INVALIDATE_SUBRESOURCE) {

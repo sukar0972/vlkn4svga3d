@@ -444,6 +444,14 @@ int main() {
         const uint8_t expected = i >= 11 && i < 30 ? srcBytes[i - 11 + 3] : 0xFF;
         CHECK(dstBytes[i] == expected);
     }
+    CHECK(packet(d, 1143, uint32_t{4}) == SVGA3_VLKN_SUCCESS);
+    const uint32_t copyBufferResource[] = {1179, 8, 17, 16};
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, copyBufferResource, sizeof(copyBufferResource), &badOffset)
+          == SVGA3_VLKN_SUCCESS);
+    CHECK(packet(d, 1103, Svga3GbImage{17, 0, 0}) == SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_device_wait_idle(d) == SVGA3_VLKN_SUCCESS);
+    CHECK(memcmp(dstBytes, srcBytes, bufferSize) == 0);
+    CHECK(packet(d, 1144, uint32_t{4}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1098, Svga3GbSid{16}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1098, Svga3GbSid{17}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{16}) == SVGA3_VLKN_SUCCESS);
