@@ -818,7 +818,7 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
                 return position && inputVertices && geometryOutput && geometryMaxVertices &&
                        __builtin_popcount(outputs) <= 31 &&
                        geometryMaxVertices * (4 + 4 * __builtin_popcount(outputs)) <= 1024;
-            return type == 1 ? position : outputs != 0;
+            return type == 2 || position;
         } else {
             return false;
         }

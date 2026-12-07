@@ -212,7 +212,7 @@ Svga3VlknStatus colorInput(::Svga3VlknDevice *dev, const DxContext &context, Col
         colors.mask |= 1u << i;
         if (surface->svgaFormat() == SVGA3D_R10G10B10A2_UINT) colors.unsignedMask |= 1u << i;
     }
-    return colors.count ? SVGA3_VLKN_SUCCESS : SVGA3_VLKN_ERROR_NOT_FOUND;
+    return SVGA3_VLKN_SUCCESS;
 }
 
 struct DepthAttachment {
@@ -222,7 +222,7 @@ struct DepthAttachment {
 };
 
 static Svga3VlknStatus depthInput(::Svga3VlknDevice *dev, const DxContext &context,
-                                 VkExtent2D extent, DepthAttachment &depth)
+                                 VkExtent2D &extent, DepthAttachment &depth)
 {
     depth.state.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
     if (context.depthStencilTarget == SVGA3D_INVALID_ID) return SVGA3_VLKN_SUCCESS;
@@ -235,6 +235,7 @@ static Svga3VlknStatus depthInput(::Svga3VlknDevice *dev, const DxContext &conte
     if (target.layerCount != 1 || !mip || mip->width < extent.width || mip->height < extent.height)
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
 
+    if (!extent.width) extent = {mip->width, mip->height};
     const auto state = context.depthStencilStates.find(context.depthStencilState);
     if (state != context.depthStencilStates.end()) depth.state = state->second;
     if (depth.state.stencilTestEnable && !(surface->nativeAspectMask() & VK_IMAGE_ASPECT_STENCIL_BIT))
@@ -693,7 +694,8 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     const auto *vs = activeShader(context, 0);
     const auto *ps = rasterize ? activeShader(context, 1) : nullptr;
     const auto *gs = activeShader(context, 2);
-    if ((context.activeShaders[2] != SVGA3D_INVALID_ID && !gs) || !vs || (rasterize && !ps))
+    if ((context.activeShaders[2] != SVGA3D_INVALID_ID && !gs) || !vs ||
+        (rasterize && context.activeShaders[1] != SVGA3D_INVALID_ID && !ps))
         return SVGA3_VLKN_ERROR_NOT_FOUND;
     if ((ps && (ps->inputMask & ~(gs ? gs->outputMask : vs->outputMask))) ||
         (gs && (gs->inputMask & ~vs->outputMask)))
@@ -706,7 +708,7 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     if (rasterize) {
         status = colorInput(dev, context, colors);
         if (status != SVGA3_VLKN_SUCCESS) return status;
-        if (ps->outputMask != colors.mask || ps->unsignedOutputMask != colors.unsignedMask)
+        if (ps && ((ps->unsignedOutputMask ^ colors.unsignedMask) & ps->outputMask & colors.mask))
             return unsupportedDraw("color attachment interface");
     } else {
         colors.extent = {1, 1};
@@ -752,7 +754,7 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     auto &backend = *dev->backend;
     const auto &limits = backend.properties().limits;
     VkViewport viewport{0, 0, 1, 1, 0, 1};
-    const VkExtent2D extent = colors.extent;
+    auto &extent = colors.extent;
     DepthAttachment depth;
     OutputState output;
     output.raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
@@ -765,18 +767,23 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
             vp.x < limits.viewportBoundsRange[0] || vp.y < limits.viewportBoundsRange[0] ||
             double(vp.x) + vp.width > limits.viewportBoundsRange[1] ||
             double(vp.y) + vp.height > limits.viewportBoundsRange[1] ||
-            ps->pushConstantBytes > std::min(128u, limits.maxPushConstantsSize))
+            (ps && ps->pushConstantBytes > std::min(128u, limits.maxPushConstantsSize)))
             return SVGA3_VLKN_ERROR_INVALID_PARAM;
         viewport = {vp.x, vp.y + vp.height, vp.width, -vp.height, vp.minDepth, vp.maxDepth};
 
         status = depthInput(dev, context, extent, depth);
         if (status != SVGA3_VLKN_SUCCESS) return status;
+        if (!extent.width) return unsupportedDraw("framebuffer without attachments");
         output.raster.rasterizerDiscardEnable = VK_FALSE;
         status = outputState(backend, context, output);
         if (status != SVGA3_VLKN_SUCCESS) return status;
     }
     for (uint32_t i = 0; i < colors.count; ++i) {
         auto &blend = output.blends[i];
+        if (!ps || !(ps->outputMask & (1u << i))) {
+            blend.colorWriteMask = 0;
+            blend.blendEnable = VK_FALSE;
+        }
         if (colors.unsignedMask & (1u << i)) blend.blendEnable = VK_FALSE;
         if (i && !backend.features().independentBlend && memcmp(&blend, &output.blends[0], sizeof(blend)))
             return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;

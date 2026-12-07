@@ -250,6 +250,17 @@ int main() {
           SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFFFF0000u);
+    const uint32_t depthOnly[] = {
+        1177, 12, SVGA3D_CLEAR_DEPTH, 6, 0x3f800000,
+        1161, 4, 6, 1150, 8, SVGA3D_INVALID_ID, 2,
+        1152, 8, 3, 0,
+        1161, 8, 6, 5, 1150, 8, 2, 2,
+        1152, 8, 3, 0,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, depthOnly, sizeof(depthOnly), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0xFFFF0000u);
     const uint32_t passDepth[] = {
         1177, 12, SVGA3D_CLEAR_DEPTH, 6, 0x3f800000,
         1152, 8, 3, 0,
