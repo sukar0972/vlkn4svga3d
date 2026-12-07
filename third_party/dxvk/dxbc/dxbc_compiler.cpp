@@ -2122,6 +2122,8 @@ namespace dxvk {
     DxbcRegisterValue constff = emitBuildConstVecu32(~0u, ~0u, ~0u, ~0u, srcMask);
 
     uint32_t cmpValue = m_module.opINotEqual(bvecId, src.at(1).id, const0.id);
+    const auto one = emitBuildConstVecu32(1u, 1u, 1u, 1u, srcMask);
+    const auto divisor = m_module.opSelect(getVectorTypeId(one.type), cmpValue, src.at(1).id, one.id);
 
     // Compute results only if the destination
     // operands are not NULL.
@@ -2132,7 +2134,7 @@ namespace dxvk {
       
       quotient.id = m_module.opUDiv(
         getVectorTypeId(quotient.type),
-        src.at(0).id, src.at(1).id);
+        src.at(0).id, divisor);
 
       quotient.id = m_module.opSelect(
         getVectorTypeId(quotient.type),
@@ -2149,7 +2151,7 @@ namespace dxvk {
       
       remainder.id = m_module.opUMod(
         getVectorTypeId(remainder.type),
-        src.at(0).id, src.at(1).id);
+        src.at(0).id, divisor);
 
       remainder.id = m_module.opSelect(
         getVectorTypeId(remainder.type),
@@ -2188,8 +2190,21 @@ namespace dxvk {
       result = emitDstOperandModifiers(result, ins.modifiers);
       emitRegisterStore(ins.dst[1], result);
     } else {
-      // TODO implement this
-      Logger::warn("DxbcCompiler: Extended Imul not yet supported");
+      const auto mask = ins.dst[0].mask;
+      const auto a = emitRegisterLoad(ins.src[0], mask);
+      const auto b = emitRegisterLoad(ins.src[1], mask);
+      const auto componentType = getVectorTypeId(a.type);
+      const uint32_t memberTypes[] = { componentType, componentType };
+      const auto pair = m_module.opMulExtended(m_module.defStructType(2, memberTypes),
+                                               a.id, b.id, ins.op == DxbcOpcode::IMul);
+      const uint32_t highMember = 1;
+      const DxbcRegisterValue high{ a.type, m_module.opCompositeExtract(componentType, pair, 1, &highMember) };
+      emitRegisterStore(ins.dst[0], high);
+      if (ins.dst[1].type != DxbcOperandType::Null) {
+        const uint32_t lowMember = 0;
+        const DxbcRegisterValue low{ a.type, m_module.opCompositeExtract(componentType, pair, 1, &lowMember) };
+        emitRegisterStore(ins.dst[1], low);
+      }
     }
   }
   

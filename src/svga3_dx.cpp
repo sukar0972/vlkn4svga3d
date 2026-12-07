@@ -899,21 +899,29 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
                 if (fragmentDepth) return false;
                 earlyDepth = true;
             }
-        } else if (op == 77) { // sincos, either result may be null
-            if (length < 6) return false;
+        } else if (op == 77 || op == 38 || op == 78 || op == 81) { // sincos, imul, udiv, umul
             size_t offset = 1;
+            uint32_t mask = 0;
             for (size_t result = 0; result < 2; ++result) {
                 if (offset >= length) return false;
                 if (ins[offset] == 0x0000d000) {
                     ++offset;
-                } else {
-                    const size_t consumed = destinationWords(ins + offset, length - offset);
-                    if (!consumed) return false;
-                    offset += consumed;
+                    continue;
                 }
+                const size_t consumed = destinationWords(ins + offset, length - offset);
+                if (consumed != 2) return false;
+                const uint32_t resultMask = ins[offset] & 0xf0u;
+                if (op != 77 && mask && mask != resultMask) return false;
+                mask = resultMask;
+                offset += consumed;
             }
-            if (offset == length || sourceWords(ins + offset, length - offset) != length - offset)
-                return false;
+            const size_t sources = op == 77 ? 1 : 2;
+            for (size_t arg = 0; arg < sources; ++arg) {
+                const size_t consumed = sourceWords(ins + offset, length - offset);
+                if (!consumed) return false;
+                offset += consumed;
+            }
+            if (!mask || offset != length) return false;
         } else if (const size_t operands = dxAluSourceCount(op & ~(1u << 13)) +
                     (type == 2 && (op == 11 || op == 12 || (op >= 122 && op <= 125)))) {
             const size_t destinationSize = destinationWords(ins + 1, length - 1);

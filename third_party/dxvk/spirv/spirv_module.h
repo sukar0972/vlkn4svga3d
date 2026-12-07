@@ -737,6 +737,12 @@ namespace dxvk {
             uint32_t                a,
             uint32_t                b);
     
+    uint32_t opMulExtended(
+            uint32_t                resultType,
+            uint32_t                a,
+            uint32_t                b,
+            bool                    isSigned);
+
     uint32_t opFMul(
             uint32_t                resultType,
             uint32_t                a,
