@@ -149,7 +149,7 @@ struct ColorAttachments {
     std::array<VlknSurface *, 8> surfaces{};
     std::array<VkImageView, 8> views{};
     VkExtent2D extent{};
-    uint32_t count = 0, mask = 0;
+    uint32_t count = 0, mask = 0, unsignedMask = 0;
 };
 
 Svga3VlknStatus colorInput(::Svga3VlknDevice *dev, const DxContext &context, ColorAttachments &colors)
@@ -175,6 +175,7 @@ Svga3VlknStatus colorInput(::Svga3VlknDevice *dev, const DxContext &context, Col
         colors.surfaces[i] = surface;
         colors.count = i + 1;
         colors.mask |= 1u << i;
+        if (surface->svgaFormat() == SVGA3D_R10G10B10A2_UINT) colors.unsignedMask |= 1u << i;
     }
     return colors.count ? SVGA3_VLKN_SUCCESS : SVGA3_VLKN_ERROR_NOT_FOUND;
 }
@@ -299,7 +300,8 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, const DxContext &conte
             auto *surface = dev->surfaceMgr->getSurface(range.sid);
             if (!surface || !surface->image()) return SVGA3_VLKN_ERROR_NOT_FOUND;
             if (std::find(colors.surfaces.begin(), colors.surfaces.end(), surface) != colors.surfaces.end() ||
-                surface == depth || surface->isVolumeImage())
+                surface == depth || surface->isVolumeImage() ||
+                shader.unsignedResources[binding.guestSlot] != (surface->svgaFormat() == SVGA3D_R10G10B10A2_UINT))
                 return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
             VkImageView image = VK_NULL_HANDLE;
             const bool array = binding.viewType == VK_IMAGE_VIEW_TYPE_2D_ARRAY;
@@ -614,7 +616,8 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     if (rasterize) {
         status = colorInput(dev, context, colors);
         if (status != SVGA3_VLKN_SUCCESS) return status;
-        if (ps->outputMask != colors.mask) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+        if (ps->outputMask != colors.mask || ps->unsignedOutputMask != colors.unsignedMask)
+            return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
     } else {
         colors.extent = {1, 1};
     }
@@ -680,7 +683,8 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
         if (status != SVGA3_VLKN_SUCCESS) return status;
     }
     for (uint32_t i = 0; i < colors.count; ++i) {
-        const auto &blend = output.blends[i];
+        auto &blend = output.blends[i];
+        if (colors.unsignedMask & (1u << i)) blend.blendEnable = VK_FALSE;
         if (i && !backend.features().independentBlend && memcmp(&blend, &output.blends[0], sizeof(blend)))
             return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
         auto *target = colors.surfaces[i];

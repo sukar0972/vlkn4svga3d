@@ -307,6 +307,12 @@ static Svga3VlknStatus renderTargetCommand(::Svga3VlknDevice *dev, DxContext &co
             if (!std::isfinite(value)) return SVGA3_VLKN_ERROR_INVALID_PARAM;
         }
         if (surface->svgaFormat() == SVGA3D_ALPHA8) color.float32[0] = color.float32[3];
+        if (surface->svgaFormat() == SVGA3D_R10G10B10A2_UINT) {
+            for (size_t i = 0; i < 4; ++i) {
+                const float value = std::clamp(color.float32[i], 0.0f, i == 3 ? 3.0f : 1023.0f);
+                color.uint32[i] = uint32_t(value);
+            }
+        }
 
         dev->contextMgr->endAllRenderPasses();
         const VkCommandBuffer cb = dev->backend->getActiveCommandBuffer();
@@ -576,7 +582,8 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
         if (signature[3] || entries > 33 || count - codeWords != 4 + entries * 5) return false;
         for (size_t i = 0; i < entries; ++i) {
             const uint32_t *entry = signature + 4 + i * 5;
-            if (entry[0] >= 32 || entry[2] != 15 || entry[3] != 3 || entry[4] ||
+            const bool uintOutput = type == 2 && i >= signature[1] && entry[3] == 1;
+            if (entry[0] >= 32 || entry[2] != 15 || (entry[3] != 3 && !uintOutput) || entry[4] ||
                 (entry[1] && (entry[1] != 1 || type == 2 || (type == 1 && i < signature[1]))))
                 return false;
         }
@@ -633,7 +640,7 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             executable = true;
         }
         if ((op == (88 | 3u << 11) || op == (88 | 8u << 11)) && type == 2 && length == 4 &&
-            ins[1] == 0x00107000 && ins[2] < resources.size() && ins[3] == 0x5555 &&
+            ins[1] == 0x00107000 && ins[2] < resources.size() && (ins[3] == 0x5555 || ins[3] == 0x4444) &&
             !resources[ins[2]]) {
             resources[ins[2]] = true;
         } else if (op == 90 && type == 2 && length == 3 && ins[1] == 0x00106000 &&
@@ -651,6 +658,15 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
                 bindings[3] >= 16 || !(samplers & (1u << bindings[3]))) return false;
             const size_t remaining = length - 7 - coordWords;
             if (op == 69 ? remaining != 0 : !remaining || sourceWords(bindings + 4, remaining) != remaining)
+                return false;
+        } else if (op == 45 && type == 2) {
+            if (length < 7 || ins[2] >= 32) return false;
+            const bool dest = (ins[1] == 0x001000f2 && ins[2] < temps) ||
+                              (ins[1] == 0x001020f2 && (outputs & (1u << ins[2])));
+            const size_t coordinates = sourceWords(ins + 3, length - 5);
+            if (!dest || !coordinates || length != 5 + coordinates) return false;
+            const auto *resource = ins + 3 + coordinates;
+            if (resource[0] != 0x00107e46 || resource[1] >= resources.size() || !resources[resource[1]])
                 return false;
         } else if (op == 89 && length == 4 && ins[1] == 0x00208e46 &&
             ins[2] < constants.size() && ins[3] && ins[3] <= 4096 && !constants[ins[2]]) {

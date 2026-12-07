@@ -31,6 +31,8 @@ struct DxShaderCode {
     VkShaderStageFlagBits stage{};
     uint32_t inputMask = 0;
     uint32_t outputMask = 0;
+    uint32_t unsignedOutputMask = 0;
+    std::array<bool, 128> unsignedResources{};
     uint32_t pushConstantBytes = 0;
     std::vector<uint32_t> spirv;
     std::vector<DxShaderBinding> bindings;

@@ -556,6 +556,45 @@ int main() {
     CHECK(host1[8 * 16 + 8] == 0xFF00FF00u);
     CHECK(packet(d, 1098, Svga3GbSid{27}) == SVGA3_VLKN_SUCCESS);
 
+    VkFormatProperties integerColor{};
+    d->backend->dispatch().vkGetPhysicalDeviceFormatProperties(d->backend->physicalDevice(),
+        VK_FORMAT_A2B10G10R10_UINT_PACK32, &integerColor);
+    if ((integerColor.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) &&
+        (integerColor.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) {
+        const Svga3GbDefineSurface integerTarget{32, SVGA3D_SURFACE_HINT_RENDERTARGET,
+                                                 SVGA3D_R10G10B10A2_UINT, 1, 0, 0, {16, 16, 1}};
+        CHECK(packet(d, 1097, integerTarget) == SVGA3_VLKN_SUCCESS);
+        const Svga3GbDefineSurface integerTexture{33, 0, SVGA3D_R10G10B10A2_UINT, 1, 0, 0, {2, 2, 1}};
+        CHECK(packet(d, 1097, integerTexture) == SVGA3_VLKN_SUCCESS);
+        constexpr uint32_t packed = (2u << 30) | (3u << 20) | (2u << 10) | 1u;
+        const uint32_t packedTexels[] = {packed, 0, 0, 0};
+        CHECK(svga3_vlkn_surface_dma_upload(d, 33, 0, nullptr, packedTexels, 8) == SVGA3_VLKN_SUCCESS);
+        const uint32_t psUint[] = {
+            0x40, 20, 0x03000065, 0x001020f2, 0,
+            0x04001858, 0x00107000, 0, 0x4444,
+            0x0a00002d, 0x001020f2, 0, 0x00004002, 0, 0, 0, 0, 0x00107e46, 0, 0x0100003e,
+            0x08a92d12, 0, 1, 0, 0, 0, 15, 1, 0,
+        };
+        memcpy(page(ppnOf(60)) + 3000, psUint, sizeof(psUint));
+        const uint32_t drawInteger[] = {
+            1201, 12, 12, 2, sizeof(psUint), 1203, 16, 4, 12, 18, 3000,
+            1150, 8, 12, 2,
+            1185, 32, 3, 33, SVGA3D_R10G10B10A2_UINT, 3, 0, 0, 1, 1, 1149, 12, 0, 2, 3,
+            1187, 28, 7, 32, SVGA3D_R10G10B10A2_UINT, 3, 0, 0, 1,
+            1161, 8, SVGA3D_INVALID_ID, 7,
+            1176, 20, 7, 0x40000000, 0, 0, 0,
+            1152, 8, 3, 0,
+            1161, 8, SVGA3D_INVALID_ID, 5, 1188, 4, 7, 1186, 4, 3, 1202, 4, 12,
+        };
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, drawInteger, sizeof(drawInteger), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        CHECK(svga3_vlkn_surface_dma_download(d, 32, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+        CHECK(host1[8 * 16 + 8] == packed);
+        CHECK(host1[0] == 2);
+        CHECK(packet(d, 1098, Svga3GbSid{32}) == SVGA3_VLKN_SUCCESS);
+        CHECK(packet(d, 1098, Svga3GbSid{33}) == SVGA3_VLKN_SUCCESS);
+    }
+
     const uint32_t psArithmetic[] = {
         0x40, 63, 0x03001062, 0x001010f2, 1, 0x03000065, 0x001020f2, 0, 0x02000068, 1,
         0x0a000038, 0x001000f2, 0, 0x00004002, 0, 0, 0, 0x3f800000,
