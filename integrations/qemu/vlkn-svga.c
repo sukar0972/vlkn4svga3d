@@ -22,7 +22,6 @@
 #include <vmsvga/svga3d_caps.h>
 
 #define VLKN_SVGA_MAX_PENDING_FENCES 64
-#define VLKN_SVGA_MAX_COMMAND_BUFFERS 32
 #define VLKN_SVGA_FENCE_IRQS (SVGA_IRQFLAG_ANY_FENCE | SVGA_IRQFLAG_FENCE_GOAL)
 
 /* Guest-backed object registers and capability (VMware svga_reg.h). */
@@ -53,7 +52,6 @@ enum {
     VLKN_CB_FLAG_NO_IRQ = 1 << 0,
     VLKN_CB_FLAG_DX_CONTEXT = 1 << 1,
     VLKN_CB_COMPLETED = 1,
-    VLKN_CB_QUEUE_FULL = 2,
     VLKN_CB_COMMAND_ERROR = 3,
     VLKN_CB_HEADER_ERROR = 4,
     VLKN_CB_SUBMISSION_ERROR = 6,
@@ -99,9 +97,6 @@ struct VlknSvga {
     uint32_t dev_cap_index;
     uint32_t command_high;
     bool command_context_enabled;
-    /* Only queue 0 uses the worker. Device commands complete on the doorbell. */
-    uint64_t command_buffers[VLKN_SVGA_MAX_COMMAND_BUFFERS];
-    unsigned command_head, command_count;
     /* Screen targets are shown from a host-owned buffer, not guest VRAM:
      * the guest keeps its own buffers in VRAM (vmwgfx places its front
      * buffer at offset 0), and real screen targets never scan VRAM out. */
@@ -314,60 +309,21 @@ void vlkn_svga_irq_ack(VlknSvga *s, uint32_t flags)
     update_irq(s);
 }
 
-static void submit_command_buffer(VlknSvga *s, uint64_t address, uint32_t context);
+static void submit_command_buffer(VlknSvga *s, uint32_t low);
 
-bool vlkn_svga_command_buffers_pending(VlknSvga *s)
+void vlkn_svga_reg_write(VlknSvga *s, uint32_t reg, uint32_t value)
 {
-    return s && s->command_count;
-}
-
-bool vlkn_svga_process_command_buffer(VlknSvga *s)
-{
-    if (!vlkn_svga_command_buffers_pending(s)) return false;
-    const uint64_t address = s->command_buffers[s->command_head];
-    s->command_head = (s->command_head + 1) % VLKN_SVGA_MAX_COMMAND_BUFFERS;
-    --s->command_count;
-    submit_command_buffer(s, address, 0);
-    return s->command_count != 0;
-}
-
-bool vlkn_svga_reg_write(VlknSvga *s, uint32_t reg, uint32_t value, bool threaded)
-{
-    if (!s) return false;
+    if (!s) return;
     if (reg == VLKN_REG_COMMAND_HIGH || reg == VLKN_REG_COMMAND_LOW) {
-        if (!s->guest_backed) return false;
-        if (reg == VLKN_REG_COMMAND_HIGH) {
-            s->command_high = value;
-            return false;
+        if (s->guest_backed) {
+            if (reg == VLKN_REG_COMMAND_HIGH) s->command_high = value;
+            else submit_command_buffer(s, value);
         }
-        const uint32_t context = value & VLKN_CB_CONTEXT_MASK;
-        const uint64_t address = ((uint64_t)s->command_high << 32) |
-                                 (value & ~VLKN_CB_CONTEXT_MASK);
-        if (!context && threaded && s->command_context_enabled) {
-            if (s->command_count == VLKN_SVGA_MAX_COMMAND_BUFFERS) {
-                uint32_t status;
-                stl_le_p(&status, VLKN_CB_QUEUE_FULL);
-                guest_write(s, address, &status, sizeof(status));
-                return false;
-            }
-            const unsigned tail = (s->command_head + s->command_count) % VLKN_SVGA_MAX_COMMAND_BUFFERS;
-            s->command_buffers[tail] = address;
-            ++s->command_count;
-            return true;
-        }
-        /* vmwgfx reads device-command status immediately. Complete earlier
-         * queue-0 commands before changing that queue's state. */
-        if (context == VLKN_CB_DEVICE_CONTEXT) {
-            while (vlkn_svga_process_command_buffer(s)) {
-                continue;
-            }
-        }
-        submit_command_buffer(s, address, context);
-        return false;
+        return;
     }
     if (reg == VLKN_REG_DEV_CAP) {
         s->dev_cap_index = value;
-        return false;
+        return;
     }
     if (reg == SVGA_REG_IRQMASK) {
         uint32_t newly_enabled = value & ~s->irq_mask;
@@ -386,7 +342,6 @@ bool vlkn_svga_reg_write(VlknSvga *s, uint32_t reg, uint32_t value, bool threade
             }
         }
     }
-    return false;
 }
 
 VlknSvga *vlkn_svga_new(PCIDevice *pci, QemuConsole *console,
@@ -447,7 +402,6 @@ void vlkn_svga_reset(VlknSvga *s)
     s->dev_cap_index = 0;
     s->command_high = 0;
     s->command_context_enabled = false;
-    s->command_head = s->command_count = 0;
     /* The console's next mode is VRAM-backed again; keep the old buffer
      * alive until vlkn_svga_free, since the current surface may still use it. */
     s->scanout_width = s->scanout_height = 0;
@@ -872,7 +826,7 @@ int vlkn_svga_dispatch(VlknSvga *s, uint8_t *fifo, uint32_t min,
 
 static bool execute_device_command(VlknSvga *s, const uint8_t *commands, uint32_t length)
 {
-    /* The doorbell drains pending work before processing device commands. */
+    /* The transport executes synchronously, so PREEMPT has no queued work. */
     if (length != 12) return false;
     uint32_t command = ldl_le_p(commands);
     uint32_t first = ldl_le_p(commands + 4);
@@ -890,8 +844,10 @@ static bool batchable_command(uint32_t cmd)
            cmd != VLKN_CMD_DEFINE_GB_SCREENTARGET && cmd != VLKN_CMD_DX_DESTROY_CONTEXT;
 }
 
-static void submit_command_buffer(VlknSvga *s, uint64_t address, uint32_t context)
+static void submit_command_buffer(VlknSvga *s, uint32_t low)
 {
+    uint32_t context = low & VLKN_CB_CONTEXT_MASK;
+    uint64_t address = ((uint64_t)s->command_high << 32) | (low & ~VLKN_CB_CONTEXT_MASK);
     uint8_t header[64];
     if (!guest_read(s, address, header, sizeof(header))) return;
 

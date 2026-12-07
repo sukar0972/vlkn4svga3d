@@ -175,32 +175,12 @@ def test_command_buffers(binary, directory):
         machine.configure()
         header, commands = 0x100000, 0x101000
 
-        def ring(data, queue=0, flags=0, cid=0, pointer=None, slot=0):
-            cb_header = header + slot * 64
-            cb_commands = commands + slot * 256
-            if pointer is None:
-                pointer = cb_commands
-            machine.write(cb_commands, data)
-            machine.write(cb_header, dwords(0, 0, 0, 0, flags, len(data),
-                                            pointer, 0, 0, cid, *([0] * 6)))
+        def submit(data, queue=0, flags=0, cid=0, pointer=commands):
+            machine.write(commands, data)
+            machine.write(header, dwords(0, 0, 0, 0, flags, len(data), pointer, 0, 0, cid, *([0] * 6)))
             machine.reg(49, 0)
-            machine.reg(48, cb_header | queue)
-            return cb_header
-
-        def completion(cb_header):
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline:
-                status, offset = struct.unpack('<II', machine.read(cb_header, 8))
-                if status:
-                    return status, offset
-                time.sleep(0.001)
-            raise AssertionError('Command buffer never completed')
-
-        def submit(data, **options):
-            cb_header = ring(data, **options)
-            if options.get('queue') == 0x3f:
-                return struct.unpack('<II', machine.read(cb_header, 8))
-            return completion(cb_header)
+            machine.reg(48, header | queue)
+            return struct.unpack('<II', machine.read(header, 8))
 
         machine.qt('outl 0xc008 0xffffffff')
         assert submit(packet(1143, 7)) == (6, 0)                     # queue stopped
@@ -208,11 +188,9 @@ def test_command_buffers(binary, directory):
         machine.qt('outl 0xc008 0xffffffff')
         assert submit(dwords(1, 1, 0), queue=0x3f, flags=1) == (1, 0)         # start queue
         assert not int(machine.qt('inl 0xc008'), 0) & 0x08
-        define = ring(packet(1143, 7))
-        set_topology = ring(packet(1160, 5), flags=2, cid=7, slot=1)
-        assert completion(define) == (1, 0)
-        assert completion(set_topology) == (1, 0)
+        assert submit(packet(1143, 7)) == (1, 0)
         assert int(machine.qt('inl 0xc008'), 0) & 0x08
+        assert submit(packet(1160, 5), flags=2, cid=7) == (1, 0)
         viewport = dwords(1174, 28, 0) + struct.pack('<6f', 0, 0, 16, 16, 0, 1)
         assert submit(viewport + packet(1175, 0, 0, 0, 16, 16), flags=2, cid=7) == (1, 0)
         assert submit(packet(1160, 5), flags=2, cid=8) == (3, 0)
