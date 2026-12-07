@@ -698,7 +698,7 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             executable = true;
         }
         const uint32_t resourceDim = op >> 11;
-        if (opcode == 88 && (resourceDim == 3 || resourceDim == 5 || resourceDim == 6 || resourceDim == 8) &&
+        if (opcode == 88 && (resourceDim == 2 || resourceDim == 3 || (resourceDim >= 5 && resourceDim <= 8)) &&
             type != 3 && length == 4 &&
             ins[1] == 0x00107000 && ins[2] < resources.size() && (ins[3] == 0x5555 || ins[3] == 0x4444) &&
             !resources[ins[2]]) {

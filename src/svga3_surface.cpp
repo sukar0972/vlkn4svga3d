@@ -182,6 +182,7 @@ VlknSurface::VlknSurface(VlknBackend *backend,
     , m_width(0)
     , m_height(0)
     , m_depth(1)
+    , m_volumeImage((surfaceFlags & SVGA3D_SURFACE_VOLUME) != 0)
     , m_mipLevels(1)
     , m_arrayLayers(1)
     , m_multisampleCount(multisampleCount ? multisampleCount : 1)
@@ -387,13 +388,15 @@ Svga3VlknStatus VlknSurface::allocate() {
         return st;
     }
 
-    if (m_isCubeMap && (m_width != m_height || m_depth != 1)) {
+    if ((m_isCubeMap && (m_width != m_height || isVolumeImage())) ||
+        (isVolumeImage() && (m_arrayLayers != 1 || m_multisampleCount > 1)) ||
+        (is1DImage() && (m_height != 1 || isVolumeImage() || m_isCubeMap || m_multisampleCount > 1)))
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
-    }
     const auto &limits = m_backend->properties().limits;
-    const uint32_t maxDim = m_isCubeMap ? limits.maxImageDimensionCube
-        : ((m_depth > 1 || m_volumeImage) ? limits.maxImageDimension3D : limits.maxImageDimension2D);
-    if (m_width > maxDim || m_height > maxDim || ((m_depth > 1 || m_volumeImage) && m_depth > maxDim)) {
+    const uint32_t maxDim = m_isCubeMap ? limits.maxImageDimensionCube :
+        isVolumeImage() ? limits.maxImageDimension3D :
+        is1DImage() ? limits.maxImageDimension1D : limits.maxImageDimension2D;
+    if (m_width > maxDim || m_height > maxDim || m_depth > maxDim) {
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
     }
     const uint32_t maxExtent = std::max({m_width, m_height, m_depth});
@@ -410,7 +413,8 @@ Svga3VlknStatus VlknSurface::allocate() {
         return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
     VkImageCreateInfo imgInfo = {};
     imgInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    imgInfo.imageType = ((m_depth > 1 || m_volumeImage) && !m_isCubeMap) ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
+    imgInfo.imageType = isVolumeImage() ? VK_IMAGE_TYPE_3D :
+        is1DImage() ? VK_IMAGE_TYPE_1D : VK_IMAGE_TYPE_2D;
     imgInfo.format = m_vkFormat;
     const VkFormat viewFormats[]{m_vkFormat, viewFormat(true)};
     VkImageFormatListCreateInfo formatList{};
@@ -493,13 +497,7 @@ Svga3VlknStatus VlknSurface::allocate() {
     VkImageViewCreateInfo viewInfo = {};
     viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     viewInfo.image = m_image;
-    if (m_isCubeMap) {
-        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_CUBE;
-    } else if (m_depth > 1 || m_volumeImage) {
-        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_3D;
-    } else {
-        viewInfo.viewType = m_arrayLayers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
-    }
+    viewInfo.viewType = defaultSampledViewType();
     viewInfo.format = m_vkFormat;
     viewInfo.components = sampleComponents(m_svgaFormat);
     /* Sample only depth; attachment views retain both depth and stencil. */
@@ -556,7 +554,7 @@ Svga3VlknStatus VlknSurface::allocate() {
 // Promote it once the shader's sampler declaration supplies that information.
 Svga3VlknStatus VlknSurface::ensureVolumeImage() {
     if (m_depth > 1 || m_volumeImage) return SVGA3_VLKN_SUCCESS;
-    if (!m_image || m_isCubeMap || m_buffer) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    if (!m_image || is1DImage() || m_arrayLayers != 1 || m_isCubeMap || m_buffer) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     VkCommandBuffer preCb = m_backend->getActiveCommandBuffer();
     if (!preCb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
     transitionLayout(preCb,VK_IMAGE_LAYOUT_GENERAL);
@@ -787,13 +785,7 @@ bool VlknSurface::ensureViewMipLevels(uint32_t levels) {
     VkImageViewCreateInfo viewInfo = {};
     viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     viewInfo.image = m_image;
-    if (m_isCubeMap) {
-        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_CUBE;
-    } else if (m_depth > 1 || m_volumeImage) {
-        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_3D;
-    } else {
-        viewInfo.viewType = m_arrayLayers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
-    }
+    viewInfo.viewType = defaultSampledViewType();
     viewInfo.format = m_vkFormat;
     viewInfo.components = sampleComponents(m_svgaFormat);
     /* Sample only depth; attachment views retain both depth and stencil. */
@@ -907,6 +899,14 @@ VkFormat VlknSurface::viewFormat(bool srgb) const {
     }
 }
 
+VkImageViewType VlknSurface::defaultSampledViewType() const
+{
+    if (m_isCubeMap) return VK_IMAGE_VIEW_TYPE_CUBE;
+    if (isVolumeImage()) return VK_IMAGE_VIEW_TYPE_3D;
+    if (is1DImage()) return m_arrayLayers > 1 ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_1D;
+    return m_arrayLayers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+}
+
 VkImageView VlknSurface::sampledView(bool srgb) {
     if (!srgb || viewFormat(true) == m_vkFormat) return m_imageView;
     // Share the bounded view cache; sampled entries use the otherwise unused high bit.
@@ -917,9 +917,7 @@ VkImageView VlknSurface::sampledView(bool srgb) {
     VkImageViewCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     info.image = m_image;
-    info.viewType = m_isCubeMap ? VK_IMAGE_VIEW_TYPE_CUBE :
-        (isVolumeImage() ? VK_IMAGE_VIEW_TYPE_3D :
-         m_arrayLayers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D);
+    info.viewType = defaultSampledViewType();
     info.format = viewFormat(true);
     info.components = sampleComponents(m_svgaFormat);
     info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, m_viewMipLevels, 0, m_arrayLayers};
@@ -945,19 +943,23 @@ VkImageView VlknSurface::sampledView(VkImageViewType type, uint32_t baseMip, uin
     case VK_IMAGE_VIEW_TYPE_CUBE:
         if (!m_isCubeMap || baseLayer % 6 || layerCount != 6) return VK_NULL_HANDLE;
         break;
+    case VK_IMAGE_VIEW_TYPE_1D:
+        if (!is1DImage() || layerCount != 1) return VK_NULL_HANDLE;
+        break;
+    case VK_IMAGE_VIEW_TYPE_1D_ARRAY:
+        if (!is1DImage()) return VK_NULL_HANDLE;
+        break;
     case VK_IMAGE_VIEW_TYPE_2D:
-        if (volume || layerCount != 1) return VK_NULL_HANDLE;
+        if (volume || is1DImage() || layerCount != 1) return VK_NULL_HANDLE;
         break;
     case VK_IMAGE_VIEW_TYPE_2D_ARRAY:
-        if (volume) return VK_NULL_HANDLE;
+        if (volume || is1DImage()) return VK_NULL_HANDLE;
         break;
     default:
         return VK_NULL_HANDLE;
     }
 
-    const auto defaultType = m_isCubeMap ? VK_IMAGE_VIEW_TYPE_CUBE : volume ? VK_IMAGE_VIEW_TYPE_3D :
-        m_arrayLayers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
-    if (type == defaultType && !baseMip && mipCount == m_viewMipLevels && !baseLayer && layerCount == m_arrayLayers)
+    if (type == defaultSampledViewType() && !baseMip && mipCount == m_viewMipLevels && !baseLayer && layerCount == m_arrayLayers)
         return sampledView(srgb);
 
     const std::array<uint32_t, 6> key{uint32_t(type), baseMip, mipCount, baseLayer, layerCount, srgb};
@@ -983,7 +985,7 @@ VkImageView VlknSurface::getRenderTargetView(uint32_t mip, uint32_t face, bool s
     /* Validate against the surface: out-of-range levels/faces make
      * vkCreateImageView fail or misbehave, and each unique (mip,face)
      * caches a view — unbounded without this check. */
-    if (mip >= m_mipLevels || face >= m_arrayLayers) {
+    if (is1DImage() || mip >= m_mipLevels || face >= m_arrayLayers) {
         return VK_NULL_HANDLE;
     }
     /* Bound the view cache: each entry holds a driver-side VkImageView. */

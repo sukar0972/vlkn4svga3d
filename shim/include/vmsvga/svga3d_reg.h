@@ -1181,7 +1181,9 @@ typedef enum {
    SVGA3D_SURFACE_HINT_DEPTHSTENCIL    = (1 << 7),
    SVGA3D_SURFACE_HINT_WRITEONLY       = (1 << 8),
    SVGA3D_SURFACE_MASKABLE_ANTIALIAS   = (1 << 9),
-   SVGA3D_SURFACE_AUTOGENMIPMAPS       = (1 << 10)
+   SVGA3D_SURFACE_AUTOGENMIPMAPS       = (1 << 10),
+   SVGA3D_SURFACE_VOLUME               = (1 << 15),
+   SVGA3D_SURFACE_1D                   = (1 << 18)
 } SVGA3dSurfaceFlags;
 
 typedef

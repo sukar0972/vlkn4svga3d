@@ -434,6 +434,27 @@ int main() {
     CHECK(host1[8 * 16 + 8] == 0xFF0000FFu);
     CHECK(packet(d, 1098, Svga3GbSid{35}) == SVGA3_VLKN_SUCCESS);
 
+    const Svga3GbDefineSurface lineTexture{36, SVGA3D_SURFACE_1D, SVGA3D_A8R8G8B8, 1, 0, 0, {2, 1, 1}};
+    CHECK(packet(d, 1097, lineTexture) == SVGA3_VLKN_SUCCESS);
+    const uint32_t lineTexels[] = {0xff00ff00, 0xff0000ff};
+    CHECK(svga3_vlkn_surface_dma_upload(d, 36, 0, nullptr, lineTexels, sizeof(lineTexels)) == SVGA3_VLKN_SUCCESS);
+    uint32_t lineShader[std::size(psSample)];
+    std::copy(std::begin(psSample), std::end(psSample), lineShader);
+    lineShader[5] = 0x04001058; // dcl_resource_tex1d
+    memcpy(page(ppnOf(60)) + 2800, lineShader, sizeof(lineShader));
+    const uint32_t drawLineTexture[] = {
+        1201, 12, 11, 2, sizeof(lineShader), 1203, 16, 4, 11, 18, 2800, 1150, 8, 11, 2,
+        1185, 32, 3, 36, SVGA3D_A8R8G8B8, 2, 0, 0, 1, 1,
+        1149, 12, 0, 2, 3, 1199, 44, 2, 0, 0x00030303, 0, 0, 0, 0, 0, 0, 0, 0,
+        1151, 12, 0, 2, 2, 1176, 20, 5, 0x3f800000, 0, 0, 0x3f800000, 1152, 8, 3, 0,
+        1200, 4, 2, 1186, 4, 3, 1202, 4, 11,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, drawLineTexture, sizeof(drawLineTexture), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0xFF0000FFu);
+    CHECK(packet(d, 1098, Svga3GbSid{36}) == SVGA3_VLKN_SUCCESS);
+
     const Svga3GbDefineSurface sampledDepth{34, SVGA3D_SURFACE_HINT_DEPTHSTENCIL,
                                              SVGA3D_D32_FLOAT, 1, 0, 0, {2, 2, 1}};
     CHECK(packet(d, 1097, sampledDepth) == SVGA3_VLKN_SUCCESS);

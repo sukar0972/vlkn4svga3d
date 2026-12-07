@@ -105,6 +105,7 @@ public:
     uint32_t height() const { return m_height; }
     uint32_t depth() const { return m_depth; }
     bool isVolumeImage() const { return m_depth > 1 || m_volumeImage; }
+    bool is1DImage() const { return m_flags & SVGA3D_SURFACE_1D; }
     uint32_t mipLevels() const { return m_mipLevels; }
     uint32_t viewMipLevels() const { return m_viewMipLevels; }
     /* Expand the sampled view to cover `levels` mip levels. Returns false
@@ -223,6 +224,7 @@ private:
     /* Bytes charged against the device aggregate surface budget. */
     size_t m_budgetedBytes = 0;
     size_t estimatedBytes() const;
+    VkImageViewType defaultSampledViewType() const;
 
     std::vector<SurfaceMipLevel> m_mips;
     std::unordered_map<uint64_t, VkImageView> m_rtViews;
