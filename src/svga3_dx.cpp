@@ -3,7 +3,10 @@
 #include "svga3_dx.h"
 #include "svga3_device.h"
 #include "svga3_gb.h"
+#include <atomic>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <new>
 namespace svga3_vlkn {
@@ -804,8 +807,17 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
                                                words.data(), shader->second.bytes);
         if (status != SVGA3_VLKN_SUCCESS) return status;
         uint32_t inputVertices = 0;
-        if (!supportedGuestShader(words.data(), words.size(), shader->second.type, inputVertices))
+        if (!supportedGuestShader(words.data(), words.size(), shader->second.type, inputVertices)) {
+            static const bool trace = std::getenv("SVGA3_VLKN_TRACE_FIFO") != nullptr;
+            static std::atomic<uint32_t> reports{0};
+            if (trace && reports.fetch_add(1, std::memory_order_relaxed) < 16) {
+                std::fprintf(stderr, "[DXBC-rejected] type=%u words=%zu", shader->second.type, words.size());
+                for (size_t i = 0; i < std::min<size_t>(words.size(), 256); ++i)
+                    std::fprintf(stderr, " %08x", words[i]);
+                std::fputc('\n', stderr);
+            }
             return SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER;
+        }
         status = compileDxShader(words.data(), words.size(), shader->second.type, shader->second.code);
         if (status == SVGA3_VLKN_SUCCESS) {
             if (shader->second.type == 1) shader->second.words = std::move(words);

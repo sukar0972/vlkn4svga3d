@@ -743,7 +743,11 @@ static int execute_packet(VlknSvga *s, uint8_t *fifo, const uint8_t *packet,
         svga3_vlkn_command_buffer_execute(s->device, dx_context, packet, packet_size, &consumed) :
         svga3_vlkn_fifo_execute(s->device, packet, packet_size, &consumed);
     if (status != SVGA3_VLKN_SUCCESS) {
-        error_report_once("SVGA3D command %u failed: %d", cmd, status);
+        if (g_getenv("SVGA3_VLKN_TRACE_FIFO")) {
+            error_report("SVGA3D command %u failed: %d", cmd, status);
+        } else {
+            error_report_once("SVGA3D command %u failed: %d", cmd, status);
+        }
     } else if (primary_width) {
         if (!show_screen_target(s, primary_width, primary_height)) {
             return -1;
