@@ -691,6 +691,12 @@ namespace dxvk {
           DxbcRegMask             regMask,
           DxbcSystemValue         sv,
           DxbcInterpolationMode   im) {
+    if (sv == DxbcSystemValue::None && regIdx < 32 &&
+        (m_moduleInfo.options.unlinkedInputs & (1u << regIdx))) {
+      m_vArrayLength = std::max(m_vArrayLength, regIdx + 1);
+      return;
+    }
+
     // Avoid declaring the same variable multiple times.
     // This may happen when multiple system values are
     // mapped to different parts of the same register.
@@ -7344,8 +7350,10 @@ namespace dxvk {
     const uint32_t ptrTypeId = m_module.defPointerType(
       arrayTypeId, spv::StorageClassPrivate);
     
-    const uint32_t varId = m_module.newVar(
-      ptrTypeId, spv::StorageClassPrivate);
+    // Initialize missing producer outputs without declaring unmatched SPIR-V inputs.
+    const uint32_t varId = m_moduleInfo.options.unlinkedInputs
+      ? m_module.newVarInit(ptrTypeId, spv::StorageClassPrivate, m_module.constNull(arrayTypeId))
+      : m_module.newVar(ptrTypeId, spv::StorageClassPrivate);
     
     m_module.setDebugName(varId, "shader_in");
     m_vArray = varId;

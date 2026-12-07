@@ -101,6 +101,7 @@ Svga3VlknStatus compileDxShader(const uint32_t *words, size_t count, uint32_t ty
         // Share an iteration limit across nested loops in each invocation.
         info.options.loopBudget = 4096;
         info.options.alphaAsRed = variant.alphaAsRed;
+        info.options.unlinkedInputs = variant.unlinkedInputs;
         if (variant.vertexTypes) {
             for (size_t i = 0; i < variant.vertexTypes->size(); ++i)
                 info.options.vertexInputComponents[i] = uint8_t((*variant.vertexTypes)[i]);

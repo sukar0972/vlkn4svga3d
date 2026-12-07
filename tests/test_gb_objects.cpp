@@ -432,6 +432,23 @@ int main() {
     };
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, restoreRanges, sizeof(restoreRanges), &badOffset) ==
           SVGA3_VLKN_SUCCESS);
+    const uint32_t psUnlinkedInput[] = {
+        0x40, 14, 0x03001062, 0x001010f2, 7,
+        0x03000065, 0x001020f2, 0,
+        0x05000036, 0x001020f2, 0, 0x00101e46, 7, 0x0100003e,
+    };
+    memcpy(page(ppnOf(60)) + 2200, psUnlinkedInput, sizeof(psUnlinkedInput));
+    const uint32_t drawUnlinked[] = {
+        1201, 12, 11, 2, sizeof(psUnlinkedInput),
+        1203, 16, 4, 11, 18, 2200, 1150, 8, 11, 2,
+        1176, 20, 5, 0x3f800000, 0, 0, 0x3f800000,
+        1152, 8, 3, 0,
+        1150, 8, 2, 2, 1202, 4, 11,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, drawUnlinked, sizeof(drawUnlinked), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0 && host1[0] == 0xFFFF0000u);
     const Svga3GbDefineSurface drawDepth{21, SVGA3D_SURFACE_HINT_DEPTHSTENCIL,
                                        SVGA3D_Z_D16, 1, 0, 0, {16, 16, 1}};
     CHECK(packet(d, 1097, drawDepth) == SVGA3_VLKN_SUCCESS);

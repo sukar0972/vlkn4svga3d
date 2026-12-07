@@ -575,7 +575,7 @@ struct CaptureState {
 
 Svga3VlknStatus prepareCapture(::Svga3VlknDevice *dev, const DxContext &context, const DxDraw &draw,
                               const InputState &input, const IndexState &index, const DescriptorState &descriptors,
-                              DxShaderCode &shader, CaptureState &capture)
+                              uint32_t unlinkedGeometryInputs, DxShaderCode &shader, CaptureState &capture)
 {
     auto output = context.streamOutputs.find(context.streamOutput);
     if (output == context.streamOutputs.end() ||
@@ -648,6 +648,7 @@ Svga3VlknStatus prepareCapture(::Svga3VlknDevice *dev, const DxContext &context,
     }
     DxShaderVariant variant;
     variant.streamOutput = &output->second;
+    if (geometry) variant.unlinkedInputs = unlinkedGeometryInputs;
     if (!geometry && input.hasTypeOverrides) variant.vertexTypes = &input.types;
     return compileDxShader(producer.words.data(), producer.words.size(), producer.type, shader, variant);
 }
@@ -878,9 +879,8 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     if ((context.activeShaders[2] != SVGA3D_INVALID_ID && !gs) || !vs ||
         (rasterize && context.activeShaders[1] != SVGA3D_INVALID_ID && !ps))
         return SVGA3_VLKN_ERROR_NOT_FOUND;
-    if ((ps && (ps->inputMask & ~(gs ? gs->outputMask : vs->outputMask))) ||
-        (gs && (gs->inputMask & ~vs->outputMask)))
-        return unsupportedDraw("shader stage interface");
+    const uint32_t unlinkedPixelInputs = ps ? ps->inputMask & ~(gs ? gs->outputMask : vs->outputMask) : 0;
+    const uint32_t unlinkedGeometryInputs = gs ? gs->inputMask & ~vs->outputMask : 0;
     // The validated shaders do not write a viewport array index.
     // Mesa can still populate every slot, with rasterization using slot zero.
     if (rasterize && !context.viewportCount) return SVGA3_VLKN_SUCCESS;
@@ -1012,7 +1012,8 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     }
     DxShaderCode captureShader;
     CaptureState capture;
-    status = prepareCapture(dev, context, draw, input, index, descriptors, captureShader, capture);
+    status = prepareCapture(dev, context, draw, input, index, descriptors,
+                            unlinkedGeometryInputs, captureShader, capture);
     if (status != SVGA3_VLKN_SUCCESS) return status;
     DrawObjects objects{backend};
     // Stream-output variants depend on the bound declarations and use the
@@ -1045,15 +1046,25 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
             if (status != SVGA3_VLKN_SUCCESS) return status;
             vertex = &typedVertex;
         }
-        DxShaderCode alphaShader;
+        DxShaderCode linkedGeometry;
+        if (gs && geometry == gs && unlinkedGeometryInputs) {
+            const auto &source = context.shaders.at(context.activeShaders[2]).words;
+            DxShaderVariant variant;
+            variant.unlinkedInputs = unlinkedGeometryInputs;
+            status = compileDxShader(source.data(), source.size(), 3, linkedGeometry, variant);
+            if (status != SVGA3_VLKN_SUCCESS) return status;
+            geometry = &linkedGeometry;
+        }
+        DxShaderCode linkedPixel;
         const auto *pixel = ps;
-        if (ps && (colors.alphaMask & ps->outputMask)) {
+        if (ps && ((colors.alphaMask & ps->outputMask) || unlinkedPixelInputs)) {
             const auto &source = context.shaders.at(context.activeShaders[1]).words;
             DxShaderVariant variant;
             variant.alphaAsRed = colors.alphaMask;
-            status = compileDxShader(source.data(), source.size(), 2, alphaShader, variant);
+            variant.unlinkedInputs = unlinkedPixelInputs;
+            status = compileDxShader(source.data(), source.size(), 2, linkedPixel, variant);
             if (status != SVGA3_VLKN_SUCCESS) return status;
-            pixel = &alphaShader;
+            pixel = &linkedPixel;
         }
         status = createPipeline(objects, *vertex, pixel, geometry, colors, topology, restart, input, depth, output);
         if (status != SVGA3_VLKN_SUCCESS) return status;
