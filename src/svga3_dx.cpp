@@ -492,7 +492,7 @@ static size_t dxAluSourceCount(uint32_t opcode)
 
 // Check instruction framing, register bounds and structured control flow
 // before handing the supported DXBC subset to the compiler.
-static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t type)
+static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t type, uint32_t &inputVertices)
 {
     if (count < 2 || code[1] < 3 || code[1] > count || code[1] > 256) return false;
     const size_t codeWords = code[1];
@@ -504,7 +504,7 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
         for (size_t i = 0; i < entries; ++i) {
             const uint32_t *entry = signature + 4 + i * 5;
             if (entry[0] >= 32 || entry[2] != 15 || entry[3] != 3 || entry[4] ||
-                (entry[1] && (type != 1 || i < signature[1] || entry[1] != 1)))
+                (entry[1] && (entry[1] != 1 || type == 2 || (type == 1 && i < signature[1]))))
                 return false;
         }
     }
@@ -513,6 +513,7 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
     std::array<bool, 128> resources{};
     uint32_t samplers = 0, temps = 0;
     bool position = false, executable = false;
+    uint32_t geometryOutput = 0, geometryMaxVertices = 0, geometryEmits = 0;
     std::array<bool, 16> sawElse{};
     size_t ifDepth = 0;
     auto sourceWords = [&](const uint32_t *src, size_t available) -> size_t {
@@ -522,6 +523,9 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             return available >= 2 && src[1] < temps ? 2 : 0;
         case 0x00101006: // shader input
             return available >= 2 && src[1] < 32 && (inputs & (1u << src[1])) ? 2 : 0;
+        case 0x00201006: // geometry shader input with immediate vertex and register indices
+            return available >= 3 && type == 3 && src[1] < inputVertices &&
+                   src[2] < 32 && (inputs & (1u << src[2])) ? 3 : 0;
         case 0x00208006: // constant buffer with immediate vector index
             return available >= 3 && src[1] < constants.size() && src[2] < constants[src[1]] ? 3 : 0;
         case 0x00004001: // scalar literal
@@ -568,12 +572,26 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
         } else if (((op == 95 && type == 1) || (op == (98 | 2u << 11) && type == 2)) &&
                    length == 3 && ins[1] == 0x001010f2 && ins[2] < 32) {
             inputs |= 1u << ins[2];
-        } else if (op == 103 && type == 1 && length == 4 && ins[1] == 0x001020f2 &&
+        } else if (type == 3 && opcode == 93 && length == 1) {
+            if (inputVertices || (op != (93 | 2u << 11) && op != (93 | 3u << 11))) return false;
+            inputVertices = op >> 11;
+        } else if (type == 3 && opcode == 92 && length == 1) {
+            if (geometryOutput || (op != (92 | 3u << 11) && op != (92 | 5u << 11))) return false;
+            geometryOutput = op >> 11;
+        } else if (type == 3 && op == 94 && length == 2) {
+            if (geometryMaxVertices || !ins[1] || ins[1] > 32) return false;
+            geometryMaxVertices = ins[1];
+        } else if (type == 3 && (op == 95 || op == 97)) {
+            if (length != (op == 95 ? 4u : 5u) || !inputVertices ||
+                ins[1] != 0x002010f2 || ins[2] != inputVertices || ins[3] >= 32 ||
+                (op == 97 && ins[4] != 1)) return false;
+            inputs |= 1u << ins[3];
+        } else if (op == 103 && type != 2 && length == 4 && ins[1] == 0x001020f2 &&
                    ins[2] < 32 && ins[3] == 1) {
             outputs |= 1u << ins[2];
             position = true;
         } else if (op == 101 && length == 3 && ins[1] == 0x001020f2 &&
-                   ins[2] < (type == 1 ? 32u : 1u)) {
+                   ins[2] < (type == 2 ? 1u : 32u)) {
             outputs |= 1u << ins[2];
         } else if (op == 104 && length == 2 && !temps && ins[1] && ins[1] <= 64) {
             temps = ins[1];
@@ -605,8 +623,15 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
         } else if ((op & ~(1u << 18)) == 13 && type == 2) { // discard
             if (length < 2 || sourceWords(ins + 1, length - 1) != length - 1)
                 return false;
+        } else if (type == 3 && (op == 9 || op == 19 || op == 20) && length == 1) {
+            if (op != 9 && ++geometryEmits > geometryMaxVertices) return false;
         } else if (op == 62 && length == 1 && i + 1 == code[1]) {
-            return !ifDepth && (type == 1 ? position : outputs != 0);
+            if (ifDepth) return false;
+            if (type == 3)
+                return position && inputVertices && geometryOutput && geometryMaxVertices &&
+                       __builtin_popcount(outputs) <= 31 &&
+                       geometryMaxVertices * (4 + 4 * __builtin_popcount(outputs)) <= 1024;
+            return type == 1 ? position : outputs != 0;
         } else {
             return false;
         }
@@ -627,16 +652,21 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
         if (bind[2] == SVGA3D_INVALID_ID) {
             shader->second.code = {};
             shader->second.words.clear();
+            shader->second.inputVertices = 0;
             return SVGA3_VLKN_SUCCESS;
         }
         std::vector<uint32_t> words(shader->second.bytes / sizeof(uint32_t));
         auto status = dev->guestMem->readGuest(GuestMemoryManager::mobPtr(bind[2], bind[3]),
                                                words.data(), shader->second.bytes);
         if (status != SVGA3_VLKN_SUCCESS) return status;
-        if (!supportedGuestShader(words.data(), words.size(), shader->second.type))
+        uint32_t inputVertices = 0;
+        if (!supportedGuestShader(words.data(), words.size(), shader->second.type, inputVertices))
             return SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER;
         status = compileDxShader(words.data(), words.size(), shader->second.type, shader->second.code);
-        if (status == SVGA3_VLKN_SUCCESS && shader->second.type == 1) shader->second.words = std::move(words);
+        if (status == SVGA3_VLKN_SUCCESS) {
+            if (shader->second.type == 1) shader->second.words = std::move(words);
+            shader->second.inputVertices = inputVertices;
+        }
         return status;
     }
 
@@ -655,7 +685,8 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
     }
 
     const uint32_t type = fields[1];
-    if (!type || type > context.activeShaders.size()) return SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER;
+    if (!type || type > context.activeShaders.size() ||
+        (type == 3 && !dev->backend->hasGeometryShaders())) return SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER;
     if (cmd == SVGA_3D_CMD_DX_SET_SHADER) {
         auto shader = context.shaders.find(id);
         if (id != SVGA3D_INVALID_ID && (shader == context.shaders.end() || shader->second.type != type))

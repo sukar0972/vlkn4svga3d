@@ -376,6 +376,50 @@ int main() {
         CHECK(packet(d, 1098, Svga3GbSid{25}) == SVGA3_VLKN_SUCCESS);
     }
 
+    if (d->backend->hasGeometryShaders()) {
+        const uint32_t gsTriangle[] = {
+            0x20040, 65,
+            0x0100185d, 0x0100285c, 0x0200005e, 3, // triangle input, triangle strip output, max 3
+            0x05000061, 0x002010f2, 3, 0, 1, // vertex position array
+            0x04000067, 0x001020f2, 0, 1, 0x03000065, 0x001020f2, 1,
+            0x06000036, 0x001020f2, 0, 0x00201e46, 0, 0,
+            0x08000036, 0x001020f2, 1, 0x00004002, 0, 0x3f800000, 0x3f800000, 0x3f800000,
+            0x01000013,
+            0x06000036, 0x001020f2, 0, 0x00201e46, 1, 0,
+            0x08000036, 0x001020f2, 1, 0x00004002, 0, 0x3f800000, 0x3f800000, 0x3f800000,
+            0x01000013,
+            0x06000036, 0x001020f2, 0, 0x00201e46, 2, 0,
+            0x08000036, 0x001020f2, 1, 0x00004002, 0, 0x3f800000, 0x3f800000, 0x3f800000,
+            0x01000013, 0x01000009, 0x0100003e,
+            0x08a92d12, 1, 2, 0, 0, 1, 15, 3, 0, 0, 1, 15, 3, 0, 1, 0, 15, 3, 0,
+        };
+        memcpy(page(ppnOf(60)) + 1728, gsTriangle, sizeof(gsTriangle));
+        const uint32_t geometryDraw[] = {
+            1201, 12, 8, 3, sizeof(gsTriangle), 1203, 16, 4, 8, 18, 1728,
+            1150, 8, 8, 3, 1152, 8, 3, 0,
+            1150, 8, SVGA3D_INVALID_ID, 3, 1202, 4, 8,
+        };
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, geometryDraw, sizeof(geometryDraw), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+        CHECK(host1[8 * 16 + 8] == 0xFF00FFFFu);
+        if (d->backend->features().pipelineStatisticsQuery) {
+            const uint32_t geometryStatistics[] = {
+                1165, 12, 7, 3, 0, 1168, 8, 7, 2340, 1169, 4, 7,
+            };
+            CHECK(svga3_vlkn_command_buffer_execute(d, 4, geometryStatistics, sizeof(geometryStatistics), &badOffset) ==
+                  SVGA3_VLKN_SUCCESS);
+            CHECK(svga3_vlkn_command_buffer_execute(d, 4, geometryDraw, sizeof(geometryDraw), &badOffset) ==
+                  SVGA3_VLKN_SUCCESS);
+            const uint32_t finish[] = {1170, 4, 7, 1166, 4, 7};
+            CHECK(svga3_vlkn_command_buffer_execute(d, 4, finish, sizeof(finish), &badOffset) ==
+                  SVGA3_VLKN_SUCCESS);
+            uint64_t counts[11]{};
+            memcpy(counts, page(ppnOf(60)) + 2344, sizeof(counts));
+            CHECK(counts[3] == 1 && counts[4] == 1);
+        }
+    }
+
     const uint32_t psArithmetic[] = {
         0x40, 49, 0x03001062, 0x001010f2, 1, 0x03000065, 0x001020f2, 0, 0x02000068, 1,
         0x0a000038, 0x001000f2, 0, 0x00004002, 0, 0, 0, 0x3f800000,

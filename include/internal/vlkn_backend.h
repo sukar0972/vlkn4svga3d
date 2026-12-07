@@ -98,6 +98,9 @@ public:
     // Only platform-owned allocations valid through process exit may opt in:
     // the device-loss policy retains GPU allocations when completion is unknown.
     Svga3VlknStatus enableFramebufferImport(bool enabled);
+    bool hasGeometryShaders() const {
+        return m_features.geometryShader && m_features.shaderClipDistance && m_features.shaderCullDistance;
+    }
     VkPhysicalDeviceTransformFeedbackPropertiesEXT transformFeedbackProperties{};
     PFN_vkCmdBindTransformFeedbackBuffersEXT bindTransformFeedbackBuffers = nullptr;
     PFN_vkCmdBeginTransformFeedbackEXT beginTransformFeedback = nullptr;

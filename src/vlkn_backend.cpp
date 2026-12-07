@@ -545,6 +545,10 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
     enabledFeatures.independentBlend = m_features.independentBlend;
     enabledFeatures.occlusionQueryPrecise = m_features.occlusionQueryPrecise;
     enabledFeatures.pipelineStatisticsQuery = m_features.pipelineStatisticsQuery;
+    const bool geometryShaders = m_features.geometryShader && m_features.shaderClipDistance && m_features.shaderCullDistance;
+    enabledFeatures.geometryShader = geometryShaders;
+    enabledFeatures.shaderClipDistance = geometryShaders;
+    enabledFeatures.shaderCullDistance = geometryShaders;
 
     VkDeviceCreateInfo deviceCreateInfo = {};
     deviceCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;

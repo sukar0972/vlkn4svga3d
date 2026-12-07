@@ -11,7 +11,7 @@ namespace {
 
 struct DrawObjects {
     VlknBackend &backend;
-    VkShaderModule vertex{}, fragment{};
+    VkShaderModule vertex{}, fragment{}, geometry{};
     VkPipelineLayout layout{};
     VkRenderPass renderPass{};
     VkFramebuffer framebuffer{};
@@ -30,6 +30,7 @@ struct DrawObjects {
         if (framebuffer) vk.vkDestroyFramebuffer(device, framebuffer, nullptr);
         if (renderPass) vk.vkDestroyRenderPass(device, renderPass, nullptr);
         if (layout) vk.vkDestroyPipelineLayout(device, layout, nullptr);
+        if (geometry) vk.vkDestroyShaderModule(device, geometry, nullptr);
         if (fragment) vk.vkDestroyShaderModule(device, fragment, nullptr);
         if (vertex) vk.vkDestroyShaderModule(device, vertex, nullptr);
         if (descriptors) vk.vkFreeDescriptorSets(device, backend.descriptorPool(), 1, &descriptors);
@@ -402,7 +403,7 @@ Svga3VlknStatus prepareCapture(::Svga3VlknDevice *dev, const DxContext &context,
     return compileDxShader(vs.words.data(), vs.words.size(), vs.type, shader, &output->second);
 }
 
-Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, const DxShaderCode &ps,
+Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, const DxShaderCode &ps, const DxShaderCode *gs,
                                VkFormat format, VkImageView imageView, VkExtent2D extent,
                                VkPrimitiveTopology topology, const InputState &input,
                                const DepthAttachment &depth, const OutputState &output)
@@ -416,7 +417,8 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
         info.pCode = shader.spirv.data();
         return vk.vkCreateShaderModule(device, &info, nullptr, &handle);
     };
-    if (module(vs, objects.vertex) != VK_SUCCESS || module(ps, objects.fragment) != VK_SUCCESS)
+    if (module(vs, objects.vertex) != VK_SUCCESS || module(ps, objects.fragment) != VK_SUCCESS ||
+        (gs && module(*gs, objects.geometry) != VK_SUCCESS))
         return SVGA3_VLKN_ERROR_SHADER_TRANSLATION;
 
     const VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, ps.pushConstantBytes};
@@ -479,6 +481,8 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
             VK_SHADER_STAGE_VERTEX_BIT, objects.vertex, "main", nullptr},
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
             VK_SHADER_STAGE_FRAGMENT_BIT, objects.fragment, "main", nullptr},
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+            VK_SHADER_STAGE_GEOMETRY_BIT, objects.geometry, "main", nullptr},
     };
     VkPipelineVertexInputStateCreateInfo vertex{};
     vertex.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
@@ -512,7 +516,7 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
     dynamic.pDynamicStates = dynamicStates;
     VkGraphicsPipelineCreateInfo pipeline{};
     pipeline.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-    pipeline.stageCount = 2;
+    pipeline.stageCount = gs ? 3 : 2;
     pipeline.pStages = stages;
     pipeline.pVertexInputState = &vertex;
     pipeline.pInputAssemblyState = &assembly;
@@ -541,9 +545,12 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
     const auto *vs = activeShader(context, 0);
     const auto *ps = activeShader(context, 1);
+    const auto *gs = activeShader(context, 2);
+    if (context.activeShaders[2] != SVGA3D_INVALID_ID && !gs) return SVGA3_VLKN_ERROR_NOT_FOUND;
     const auto color = context.renderTargetViews.find(context.renderTargets[0]);
     if (!vs || !ps || color == context.renderTargetViews.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
-    if ((ps->inputMask & ~vs->outputMask) || ps->outputMask != 1 ||
+    if ((ps->inputMask & ~(gs ? gs->outputMask : vs->outputMask)) ||
+        (gs && (gs->inputMask & ~vs->outputMask)) || ps->outputMask != 1 ||
         color->second.layerCount != 1 || context.viewportCount != 1 || context.scissorCount > 1 ||
         std::any_of(context.renderTargets.begin() + 1, context.renderTargets.end(),
                     [](uint32_t id) { return id != SVGA3D_INVALID_ID; }))
@@ -560,6 +567,16 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     case SVGA3D_PRIMITIVE_LINELIST: topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST; break;
     case SVGA3D_PRIMITIVE_LINESTRIP: topology = VK_PRIMITIVE_TOPOLOGY_LINE_STRIP; break;
     default: return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
+    }
+
+    if (gs) {
+        const auto &shader = context.shaders.at(context.activeShaders[2]);
+        const uint32_t inputVertices = topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ||
+                                       topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP ? 3 : 2;
+        if (shader.inputVertices != inputVertices ||
+            (gs->inputMask && 4u * (32u - __builtin_clz(gs->inputMask)) >
+                dev->backend->properties().limits.maxGeometryInputComponents))
+            return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
     }
 
     IndexState index;
@@ -616,6 +633,10 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     if (status != SVGA3_VLKN_SUCCESS) return status;
     status = appendDescriptors(dev, context, *ps, 1, surface, depth.surface, descriptors);
     if (status != SVGA3_VLKN_SUCCESS) return status;
+    if (gs) {
+        status = appendDescriptors(dev, context, *gs, 2, surface, depth.surface, descriptors);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
     const bool linear = std::any_of(descriptors.samplers.begin(), descriptors.samplers.end(),
         [](const VkSamplerCreateInfo *sampler) {
             return sampler && (sampler->minFilter == VK_FILTER_LINEAR ||
@@ -634,10 +655,11 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     CaptureState capture;
     status = prepareCapture(dev, context, draw, input, index, descriptors, captureShader, capture);
     if (status != SVGA3_VLKN_SUCCESS) return status;
+    if (gs && capture.count) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
     DrawObjects objects{backend};
     status = createDescriptors(objects, descriptors);
     if (status != SVGA3_VLKN_SUCCESS) return status;
-    status = createPipeline(objects, capture.primitivesWritten ? captureShader : *vs, *ps, surface->vkFormat(), view, extent, topology, input, depth, output);
+    status = createPipeline(objects, capture.primitivesWritten ? captureShader : *vs, *ps, gs, surface->vkFormat(), view, extent, topology, input, depth, output);
     if (status != SVGA3_VLKN_SUCCESS) return status;
 
     dev->contextMgr->endAllRenderPasses();
@@ -665,7 +687,8 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
         image->transitionLayout(cb, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     if (!descriptors.barriers.empty()) {
         vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-            VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+            VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                (gs ? VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT : 0), 0,
             0, nullptr, uint32_t(descriptors.barriers.size()), descriptors.barriers.data(), 0, nullptr);
         for (auto *buffer : descriptors.bufferSurfaces) buffer->markBoundForDraw(backend.recordingSerial());
     }

@@ -87,7 +87,7 @@ std::array<VkQueryPool, 2> activePools(const DxContext &context)
 }
 
 // Vulkan returns the enabled counters in flag-bit order.
-constexpr unsigned statsFields[] = {0, 1, 2, 5, 6, 7};
+constexpr size_t maxStatsFields = 8;
 constexpr VkQueryPipelineStatisticFlags statsFlags =
     VK_QUERY_PIPELINE_STATISTIC_INPUT_ASSEMBLY_VERTICES_BIT |
     VK_QUERY_PIPELINE_STATISTIC_INPUT_ASSEMBLY_PRIMITIVES_BIT |
@@ -95,6 +95,13 @@ constexpr VkQueryPipelineStatisticFlags statsFlags =
     VK_QUERY_PIPELINE_STATISTIC_CLIPPING_INVOCATIONS_BIT |
     VK_QUERY_PIPELINE_STATISTIC_CLIPPING_PRIMITIVES_BIT |
     VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT;
+
+VkQueryPipelineStatisticFlags pipelineStatistics(const VlknBackend &backend)
+{
+    return statsFlags | (backend.hasGeometryShaders() ?
+        VK_QUERY_PIPELINE_STATISTIC_GEOMETRY_SHADER_INVOCATIONS_BIT |
+        VK_QUERY_PIPELINE_STATISTIC_GEOMETRY_SHADER_PRIMITIVES_BIT : 0);
+}
 
 Svga3VlknStatus collect(::Svga3VlknDevice *dev, DxContext &context)
 {
@@ -104,11 +111,12 @@ Svga3VlknStatus collect(::Svga3VlknDevice *dev, DxContext &context)
     if (status != SVGA3_VLKN_SUCCESS) return status;
 
     const auto pools = activePools(context);
-    std::array<std::array<uint64_t, std::size(statsFields)>, 2> sums{};
+    const auto statistics = pipelineStatistics(backend);
+    std::array<std::array<uint64_t, maxStatsFields>, 2> sums{};
     for (size_t pool = 0; pool < pools.size(); ++pool) {
         if (!pools[pool]) continue;
-        const size_t fields = pool ? std::size(statsFields) : 1;
-        uint64_t results[slotsPerPool * std::size(statsFields)]{};
+        const size_t fields = pool ? __builtin_popcount(statistics) : 1;
+        uint64_t results[slotsPerPool * maxStatsFields]{};
         const VkResult read = backend.dispatch().vkGetQueryPoolResults(backend.device(), pools[pool],
             0, context.querySlots, sizeof(results), results, fields * sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
         if (read != VK_SUCCESS) return SVGA3_VLKN_ERROR_DEVICE_LOST;
@@ -126,9 +134,11 @@ Svga3VlknStatus collect(::Svga3VlknDevice *dev, DxContext &context)
             query.value += std::min(UINT64_MAX - query.value, sums[0][0]);
             continue;
         }
-        for (size_t i = 0; i < std::size(statsFields); ++i) {
-            auto &value = query.pipelineCounts[statsFields[i]];
-            value += std::min(UINT64_MAX - value, sums[1][i]);
+        size_t index = 0;
+        for (size_t field = 0; field < maxStatsFields; ++field) {
+            if (!(statistics & (1u << field))) continue;
+            auto &value = query.pipelineCounts[field];
+            value += std::min(UINT64_MAX - value, sums[1][index++]);
         }
     }
     context.querySlots = 0;
@@ -143,8 +153,8 @@ Svga3VlknStatus createPool(::Svga3VlknDevice *dev, DxContext &context, bool stat
     info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
     info.queryType = statistics ? VK_QUERY_TYPE_PIPELINE_STATISTICS : VK_QUERY_TYPE_OCCLUSION;
     info.queryCount = slotsPerPool;
-    info.pipelineStatistics = statistics ? statsFlags : 0;
     auto &backend = *dev->backend;
+    info.pipelineStatistics = statistics ? pipelineStatistics(backend) : 0;
     if (backend.dispatch().vkCreateQueryPool(backend.device(), &info, nullptr, &pool) != VK_SUCCESS)
         return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
     return SVGA3_VLKN_SUCCESS;

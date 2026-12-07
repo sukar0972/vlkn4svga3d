@@ -145,6 +145,7 @@ struct DxShader {
     uint32_t type, bytes;
     DxShaderCode code;
     std::vector<uint32_t> words;
+    uint32_t inputVertices = 0;
 };
 
 struct DxRasterizerState {
@@ -186,7 +187,7 @@ struct DxContext {
     uint32_t streamOutput = SVGA3D_INVALID_ID;
 
     std::unordered_map<uint32_t, DxShader> shaders;
-    std::array<uint32_t, 2> activeShaders{SVGA3D_INVALID_ID, SVGA3D_INVALID_ID};
+    std::array<uint32_t, 3> activeShaders{SVGA3D_INVALID_ID, SVGA3D_INVALID_ID, SVGA3D_INVALID_ID};
     std::unordered_map<uint32_t, std::vector<DxInputElement>> inputLayouts;
     std::array<DxVertexBuffer, 32> vertexBuffers{};
     DxIndexBuffer indexBuffer;
