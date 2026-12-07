@@ -480,7 +480,7 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, const DxContext &context,
     const auto *ps = activeShader(context, 1);
     const auto color = context.renderTargetViews.find(context.renderTargets[0]);
     if (!vs || !ps || color == context.renderTargetViews.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
-    if (ps->inputMask || ps->outputMask != 1 ||
+    if ((ps->inputMask & ~vs->outputMask) || ps->outputMask != 1 ||
         color->second.layerCount != 1 || context.viewportCount != 1 || context.scissorCount > 1 ||
         std::any_of(context.renderTargets.begin() + 1, context.renderTargets.end(),
                     [](uint32_t id) { return id != SVGA3D_INVALID_ID; }))

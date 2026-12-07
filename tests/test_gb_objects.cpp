@@ -293,6 +293,33 @@ int main() {
     CHECK(host1[8 * 16 + 8] == 0xFF0000FFu);
     CHECK(packet(d, 1098, Svga3GbSid{24}) == SVGA3_VLKN_SUCCESS);
 
+    // Interpolated vertex output reaches the pixel shader as a varying.
+    const uint32_t vsVarying[] = {
+        0x10040, 26, 0x0300005f, 0x001010f2, 0,
+        0x04000067, 0x001020f2, 0, 1, 0x03000065, 0x001020f2, 1,
+        0x05000036, 0x001020f2, 0, 0x00101e46, 0,
+        0x08000036, 0x001020f2, 1, 0x00004002, 0x3f800000, 0, 0x3f800000, 0x3f800000,
+        0x0100003e,
+        0x08a92d12, 1, 2, 0, 0, 0, 15, 3, 0, 0, 1, 15, 3, 0, 1, 0, 15, 3, 0,
+    };
+    const uint32_t psVarying[] = {
+        0x40, 14, 0x03001062, 0x001010f2, 1,
+        0x03000065, 0x001020f2, 0, 0x05000036, 0x001020f2, 0, 0x00101e46, 1,
+        0x0100003e,
+        0x08a92d12, 1, 1, 0, 1, 0, 15, 3, 0, 0, 0, 15, 3, 0,
+    };
+    memcpy(page(ppnOf(60)) + 1024, vsVarying, sizeof(vsVarying));
+    memcpy(page(ppnOf(60)) + 1280, psVarying, sizeof(psVarying));
+    const uint32_t varyingDraw[] = {
+        1201, 12, 5, 1, sizeof(vsVarying), 1201, 12, 6, 2, sizeof(psVarying),
+        1203, 16, 4, 5, 18, 1024, 1203, 16, 4, 6, 18, 1280,
+        1150, 8, 5, 1, 1150, 8, 6, 2, 1152, 8, 3, 0,
+    };
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, varyingDraw, sizeof(varyingDraw), &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0xFFFF00FFu);
+
     CHECK(packet(d, 1098, Svga3GbSid{19}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{18}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{19}) == SVGA3_VLKN_SUCCESS);

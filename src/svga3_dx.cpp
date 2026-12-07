@@ -482,14 +482,16 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
         } else if (op == 89 && length == 4 && ins[1] == 0x00208e46 &&
             ins[2] < constants.size() && ins[3] && ins[3] <= 4096 && !constants[ins[2]]) {
             constants[ins[2]] = ins[3];
-        } else if (op == 95 && type == 1 && length == 3 && ins[1] == 0x001010f2 && ins[2] < 32) {
+        } else if (((op == 95 && type == 1) || (op == (98 | 2u << 11) && type == 2)) &&
+                   length == 3 && ins[1] == 0x001010f2 && ins[2] < 32) {
             inputs |= 1u << ins[2];
         } else if (op == 103 && type == 1 && length == 4 && ins[1] == 0x001020f2 &&
                    ins[2] < 32 && ins[3] == 1) {
             outputs |= 1u << ins[2];
             position = true;
-        } else if (op == 101 && type == 2 && length == 3 && ins[1] == 0x001020f2 && ins[2] == 0) {
-            outputs = 1;
+        } else if (op == 101 && length == 3 && ins[1] == 0x001020f2 &&
+                   ins[2] < (type == 1 ? 32u : 1u)) {
+            outputs |= 1u << ins[2];
         } else if (op == 54 && length >= 5 && ins[1] == 0x001020f2 &&
                    ins[2] < 32 && (outputs & (1u << ins[2]))) {
             if (length == 5 && ins[3] == 0x00101e46) {
