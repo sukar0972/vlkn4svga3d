@@ -5900,6 +5900,15 @@ namespace dxvk {
     
     uint32_t regId = reg.idx[0].offset;
     DxbcRegisterValue constId = emitIndexLoad(reg.idx[1]);
+    uint32_t inBounds = 0;
+    if (reg.idx[1].relReg) {
+      // Keep the access chain in the declared SPIR-V array. Vulkan robustness
+      // handles any smaller range bound to the descriptor at draw time.
+      inBounds = m_module.opULessThan(m_module.defBoolType(), constId.id,
+        m_module.constu32(m_constantBuffers.at(regId).size));
+      constId.id = m_module.opSelect(getVectorTypeId(constId.type), inBounds,
+        constId.id, m_module.consti32(0));
+    }
     
     uint32_t ptrTypeId = getPointerTypeId(info);
     
@@ -5934,6 +5943,9 @@ namespace dxvk {
       ccomps[sindex] = m_module.opLoad(
         getScalarTypeId(DxbcScalarType::Float32),
         componentPtr);
+      if (inBounds)
+        ccomps[sindex] = m_module.opSelect(getScalarTypeId(DxbcScalarType::Float32),
+          inBounds, ccomps[sindex], m_module.constf32(0.0f));
     }
 
     for (uint32_t i = 0; i < 4; i++) {

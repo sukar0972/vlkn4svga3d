@@ -747,6 +747,11 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             case 0x00208000: // constant buffer with immediate vector index
                 return available >= 3 + extra && indices[0] < constants.size() &&
                        indices[1] < constants[indices[0]] ? 3 + extra : 0;
+            case 0x06208000: // cb[immediate slot][immediate vector + rN.component]
+                // Mesa uses this form for GLSL arrays even with a static CB declaration.
+                return available >= 5 + extra && indices[0] < constants.size() &&
+                       indices[1] < constants[indices[0]] &&
+                       (indices[2] & ~0xff0u) == 0x0010000a && indices[3] < temps ? 5 + extra : 0;
             default:
                 return 0;
             }
