@@ -8,6 +8,7 @@
 #include "../data/svga3d_reference.h"
 #include <cstring>
 #include <algorithm>
+#include <limits>
 #include <cmath>
 
 extern "C" void log_msg(const char *fmt, ...);
@@ -1819,6 +1820,31 @@ void VlknSurface::markBoundRangeForDraw(uint64_t serial, size_t offset, size_t s
     m_lastBoundDrawSerial = serial;
 }
 
+/* Min/max over the non-restart values of indices [first, end), noting
+ * whether the restart value and any other value occur. Branch-free so the
+ * compiler can vectorize it. */
+template <typename T>
+static void scanIndexRange(const uint8_t *base, uint64_t first, uint64_t end, uint32_t &minimum,
+                           uint32_t &maximum, bool &hasCut, bool &hasOther)
+{
+    constexpr T cut = std::numeric_limits<T>::max();
+    T low = cut, high = 0;
+    bool cutSeen = false, otherSeen = false;
+    for (uint64_t i = first; i < end; ++i) {
+        T value;
+        memcpy(&value, base + i * sizeof(T), sizeof(T));
+        const bool isCut = value == cut;
+        cutSeen |= isCut;
+        otherSeen |= !isCut;
+        low = std::min<T>(low, isCut ? cut : value);
+        high = std::max<T>(high, isCut ? T(0) : value);
+    }
+    hasCut = cutSeen;
+    hasOther = otherSeen;
+    minimum = otherSeen ? low : UINT32_MAX;
+    maximum = otherSeen ? high : 0;
+}
+
 Svga3VlknStatus VlknSurface::indexBounds(uint32_t offset, uint32_t count, uint32_t elementBytes,
                                         bool restart, IndexBounds &bounds)
 {
@@ -1840,15 +1866,54 @@ Svga3VlknStatus VlknSurface::indexBounds(uint32_t offset, uint32_t count, uint32
         m_backend->dispatch().vkMapMemory(m_backend->device(), m_bufferMemory, 0,
                                             m_bufferSize, 0, &m_bufferMapped) != VK_SUCCESS)
         return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
-    const auto *data = static_cast<const uint8_t *>(m_bufferMapped) + offset;
+    const auto *base = static_cast<const uint8_t *>(m_bufferMapped);
     const uint32_t cut = elementBytes == 2 ? UINT16_MAX : UINT32_MAX;
+    constexpr uint64_t blockElements = 256;
+    if (m_indexSummary.elementBytes != elementBytes) {
+        m_indexSummary.elementBytes = elementBytes;
+        m_indexSummary.blocks.assign((m_bufferSize / elementBytes + blockElements - 1) / blockElements, {});
+        ++m_indexSummary.generation;
+    }
+    IndexBlock total;
+    auto merge = [&](const IndexBlock &b) {
+        total.minimum = std::min(total.minimum, b.minimum);
+        total.maximum = std::max(total.maximum, b.maximum);
+        total.hasCut |= b.hasCut;
+        total.hasOther |= b.hasOther;
+    };
+    auto scan = [&](uint64_t first, uint64_t end) {
+        IndexBlock b;
+        if (elementBytes == 2)
+            scanIndexRange<uint16_t>(base, first, end, b.minimum, b.maximum, b.hasCut, b.hasOther);
+        else
+            scanIndexRange<uint32_t>(base, first, end, b.minimum, b.maximum, b.hasCut, b.hasOther);
+        return b;
+    };
+    const uint64_t first = offset / elementBytes, end = first + count;
+    const uint64_t firstBlock = (first + blockElements - 1) / blockElements, endBlock = end / blockElements;
+    if (firstBlock >= endBlock) {
+        merge(scan(first, end));
+    } else {
+        merge(scan(first, firstBlock * blockElements));
+        for (uint64_t i = firstBlock; i < endBlock; ++i) {
+            auto &block = m_indexSummary.blocks[i];
+            if (block.generation != m_indexSummary.generation) {
+                block = scan(i * blockElements, (i + 1) * blockElements);
+                block.generation = m_indexSummary.generation;
+            }
+            merge(block);
+        }
+        merge(scan(endBlock * blockElements, end));
+    }
     bounds = {};
-    for (uint32_t i = 0; i < count; ++i) {
-        uint32_t value = 0;
-        memcpy(&value, data + i * elementBytes, elementBytes);
-        if (restart && value == cut) continue;
-        bounds.minimum = std::min(bounds.minimum, value);
-        bounds.maximum = std::max(bounds.maximum, value);
+    if (total.hasOther) {
+        bounds.minimum = total.minimum;
+        bounds.maximum = total.maximum;
+        bounds.hasIndices = true;
+    }
+    if (!restart && total.hasCut) {
+        bounds.minimum = std::min(bounds.minimum, cut);
+        bounds.maximum = cut;
         bounds.hasIndices = true;
     }
     m_indexBounds = {offset, count, elementBytes, restart, bounds};

@@ -105,7 +105,7 @@ public:
     };
     Svga3VlknStatus indexBounds(uint32_t offset, uint32_t count, uint32_t elementBytes,
                                bool restart, IndexBounds &bounds);
-    void invalidateIndexBounds() { m_indexBounds.count = 0; }
+    void invalidateIndexBounds() { m_indexBounds.count = 0; ++m_indexSummary.generation; }
     struct StreamOutputRange {
         uint32_t first = 0, end = 0, stride = 0;
     };
@@ -258,6 +258,21 @@ private:
         IndexBounds bounds;
     };
     IndexBoundsCache m_indexBounds;
+    /* Min/max of each fixed block of indices, filled lazily. Sodium-style
+     * renderers draw many index ranges of one shared buffer, so per-draw
+     * bounds come from block summaries instead of a full rescan. A block is
+     * valid while its generation matches; any buffer write bumps it. */
+    struct IndexBlock {
+        uint64_t generation = 0;
+        uint32_t minimum = UINT32_MAX, maximum = 0;   /* over non-restart values */
+        bool hasCut = false, hasOther = false;
+    };
+    struct IndexSummary {
+        uint64_t generation = 1;
+        uint32_t elementBytes = 0;
+        std::vector<IndexBlock> blocks;
+    };
+    IndexSummary m_indexSummary;
 
     std::vector<SurfaceMipLevel> m_mips;
     std::unordered_map<uint64_t, VkImageView> m_rtViews;

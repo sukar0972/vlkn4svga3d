@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include <algorithm>
 #include <limits>
 
 #ifdef SVGA3_TEST_SUBMIT_DRAWS
@@ -575,7 +576,62 @@ static bool staging_wrap_regression() {
   printf("staging wrap and context initialization: %s\n", ok ? "PASS" : "FAIL");
   return ok;
 }
+// Block-summarized index bounds match a brute-force scan for any range,
+// element size and restart mode, and follow buffer writes.
+static bool index_bounds_regression() {
+  Svga3VlknConfig cfg{};cfg.enableValidationLayers=true;
+  auto *d=svga3_vlkn_device_create(&cfg);if(!d)return false;
+  bool ok=true;
+  constexpr uint32_t bytes=64*1024;
+  SVGA3dSize size{bytes,1,1};
+  ok &= svga3_vlkn_surface_define(d,7,SVGA3D_SURFACE_HINT_INDEXBUFFER,SVGA3D_BUFFER,&size,1)==SVGA3_VLKN_SUCCESS;
+  std::vector<uint8_t> data(bytes);
+  uint32_t seed=12345;
+  auto next=[&]{seed=seed*1103515245u+12345u;return seed>>8;};
+  auto fill=[&]{
+    for(auto &b:data)b=uint8_t(next());
+    // Sprinkle restart values of both widths, including runs of them.
+    for(int i=0;i<400;++i){uint32_t at=next()%(bytes-8)&~3u;memset(&data[at],0xff,(next()&1)?2:4);}
+    memset(&data[4096],0xff,2048);
+    ok &= svga3_vlkn_surface_dma_upload(d,7,0,nullptr,data.data(),bytes)==SVGA3_VLKN_SUCCESS;
+  };
+  auto expect=[&](uint32_t offset,uint32_t count,uint32_t eb,bool restart){
+    svga3_vlkn::VlknSurface::IndexBounds e{};
+    const uint32_t cut=eb==2?0xffffu:0xffffffffu;
+    for(uint32_t i=0;i<count;++i){uint32_t v=0;memcpy(&v,&data[offset+i*eb],eb);
+      if(restart&&v==cut)continue;e.minimum=std::min(e.minimum,v);e.maximum=std::max(e.maximum,v);e.hasIndices=true;}
+    return e;
+  };
+  auto *surface=d->surfaceMgr->getSurface(7);
+  ok &= surface!=nullptr;
+  for(int round=0;ok&&round<4;++round){
+    fill();
+    for(int i=0;ok&&i<3000;++i){
+      const uint32_t eb=round<2?2:4;   // same width across a rewrite
+      const uint32_t elements=bytes/eb;
+      uint32_t first=next()%elements, count=1+next()%((i&7)==0?elements:2048);
+      if(i%5==0)first=0;   // Sodium-style: shared buffer drawn from its start
+      if(i%11==0)first=1024/eb;  // inside the all-restart run
+      if(first+count>elements)count=elements-first;
+      const bool restart=next()&1;
+      svga3_vlkn::VlknSurface::IndexBounds got{};
+      ok &= surface->indexBounds(first*eb,count,eb,restart,got)==SVGA3_VLKN_SUCCESS;
+      const auto want=expect(first*eb,count,eb,restart);
+      if(got.hasIndices!=want.hasIndices||got.minimum!=want.minimum||got.maximum!=want.maximum){
+        printf("index bounds mismatch eb=%u first=%u count=%u restart=%d got=%u..%u/%d want=%u..%u/%d\n",
+               eb,first,count,restart,got.minimum,got.maximum,got.hasIndices,want.minimum,want.maximum,want.hasIndices);
+        ok=false;
+      }
+    }
+  }
+  d->contextMgr->clear();d->surfaceMgr->clear();d->backend->shutdown();
+  ok &= !d->backend->validationErrors();
+  svga3_vlkn_device_destroy(d);
+  printf("index bounds summaries match brute force across writes: %s\n",ok?"PASS":"FAIL");
+  return ok;
+}
 int main() {
+  if (!index_bounds_regression()) return 1;
   if (!gamma_and_relative_regression()) return 1;
   if (!constant_epoch_regression()) return 1;
   Svga3VlknConfig cfg{};
