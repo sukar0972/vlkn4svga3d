@@ -50,9 +50,10 @@ and instancing divisors are rejected. Unknown and unmapped surface formats,
 including packed/planar YUV, fail definition instead of being replaced with BGRA.
 Stencil clears are ignored on attachments with no stencil aspect.
 LUMINANCE8_ALPHA8 render targets store L in native R and A in native G for
-clears, shader output and write masks; they are advertised with
-`SVGA3DFORMAT_OP_NOALPHABLEND` because one Vulkan color factor cannot blend
-the two channels with separate D3D color and alpha factors.
+clears, guest and built-in fixed-function shader output, and write masks.
+They are advertised with `SVGA3DFORMAT_OP_NOALPHABLEND` because one Vulkan
+color factor cannot blend the two channels with separate D3D color and alpha
+factors.
 
 ## Depth bias
 
