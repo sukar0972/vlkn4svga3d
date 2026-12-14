@@ -603,6 +603,49 @@ int main() {
         svga3_vlkn_context_set_render_state(dev, CID, SVGA3D_RS_BLENDENABLE, 0);
         svga3_vlkn_context_set_render_target(dev, CID, SVGA3D_RT_COLOR0, SID_RT, 0, 0);
         svga3_vlkn_surface_destroy(dev, 103); svga3_vlkn_surface_destroy(dev, 104);
+        // Luminance-alpha attachments store L in native R and A in native G.
+        // Mesa renders into them (for example blitter mipmap generation), so
+        // logical alpha must not be replaced by the shader's green output.
+        uint32_t laCap = 0;
+        svga3_vlkn_query_cap(dev, SVGA3D_DEVCAP_SURFACEFMT_LUMINANCE8_ALPHA8, &laCap);
+        if (laCap & SVGA3DFORMAT_OP_OFFSCREEN_RENDERTARGET) {
+            TEST_CHECK(svga3_vlkn_surface_define(dev, 108, SVGA3D_SURFACE_HINT_RENDERTARGET,
+                SVGA3D_LUMINANCE8_ALPHA8, &smallSize, 1) == SVGA3_VLKN_SUCCESS, "Define luminance-alpha target");
+            svga3_vlkn_context_set_render_target(dev, CID, SVGA3D_RT_COLOR0, 108, 0, 0);
+            std::vector<uint8_t> laPixels(64 * 64 * 2);
+            svga3_vlkn_context_clear(dev, CID, SVGA3D_CLEAR_COLOR, 0x40C02010, 1, 0, nullptr, 0);
+            svga3_vlkn_surface_dma_download(dev, 108, 0, nullptr, laPixels.data(), 64 * 2);
+            TEST_CHECK(laPixels[0] == 0xC0 && laPixels[1] == 0x40,
+                "Luminance-alpha clear stores R as L and A as A");
+            TEST_CHECK(svga3_vlkn_context_draw(dev, CID, SVGA3D_PRIMITIVE_TRIANGLELIST, decls, 2, &range, 1)
+                == SVGA3_VLKN_SUCCESS, "Draw into luminance-alpha target");
+            svga3_vlkn_surface_dma_download(dev, 108, 0, nullptr, laPixels.data(), 64 * 2);
+            const size_t center = (24 * 64 + 24) * 2;
+            if (abs(int(laPixels[center]) - 204) > 1 || abs(int(laPixels[center + 1]) - 128) > 1)
+                std::cerr << "luminance-alpha draw stored L=" << int(laPixels[center])
+                          << " A=" << int(laPixels[center + 1]) << std::endl;
+            TEST_CHECK(abs(int(laPixels[center]) - 204) <= 1 && abs(int(laPixels[center + 1]) - 128) <= 1,
+                "Luminance-alpha draw stores shader red as L and shader alpha as A");
+            svga3_vlkn_context_clear(dev, CID, SVGA3D_CLEAR_COLOR, 0x40C02010, 1, 0, nullptr, 0);
+            svga3_vlkn_context_set_render_state(dev, CID, SVGA3D_RS_COLORWRITEENABLE, 8);
+            svga3_vlkn_context_draw(dev, CID, SVGA3D_PRIMITIVE_TRIANGLELIST, decls, 2, &range, 1);
+            svga3_vlkn_surface_dma_download(dev, 108, 0, nullptr, laPixels.data(), 64 * 2);
+            TEST_CHECK(laPixels[center] == 0xC0 && abs(int(laPixels[center + 1]) - 128) <= 1,
+                "Alpha-only mask writes luminance-alpha A and preserves L");
+            svga3_vlkn_context_clear(dev, CID, SVGA3D_CLEAR_COLOR, 0x40C02010, 1, 0, nullptr, 0);
+            svga3_vlkn_context_set_render_state(dev, CID, SVGA3D_RS_COLORWRITEENABLE, 2);
+            svga3_vlkn_context_draw(dev, CID, SVGA3D_PRIMITIVE_TRIANGLELIST, decls, 2, &range, 1);
+            svga3_vlkn_surface_dma_download(dev, 108, 0, nullptr, laPixels.data(), 64 * 2);
+            TEST_CHECK(laPixels[center] == 0xC0 && laPixels[center + 1] == 0x40,
+                "Green-only mask leaves both luminance-alpha channels unchanged");
+            svga3_vlkn_context_set_render_state(dev, CID, SVGA3D_RS_COLORWRITEENABLE, 15);
+            svga3_vlkn_context_set_render_target(dev, CID, SVGA3D_RT_COLOR0, SID_RT, 0, 0);
+            svga3_vlkn_surface_destroy(dev, 108);
+        }
+        // One Vulkan blend factor covers native R and G, which hold different
+        // logical channels here, so blending must be left to the guest fallback.
+        TEST_CHECK(!(laCap & SVGA3DFORMAT_OP_OFFSCREEN_RENDERTARGET) || (laCap & SVGA3DFORMAT_OP_NOALPHABLEND),
+            "Luminance-alpha render targets are not advertised as alpha-blendable");
         // SWTNL sends screen-space POSITIONT and remapped color as TEXCOORD1.
         const uint32_t windowPS[] = {0xFFFF0300,
             31 | (2<<24), 0x80010005, D3D9_DST(1,0,15),

@@ -25,6 +25,8 @@ static VkClearColorValue attachmentClearColor(uint32_t packed, SVGA3dSurfaceForm
     value.float32[2] = float(packed & 255) / 255;
     value.float32[3] = float(packed >> 24) / 255;
     if (format == SVGA3D_ALPHA8) value.float32[0] = value.float32[3];
+    // LUMINANCE8_ALPHA8 is backed by R8G8: native G holds logical alpha.
+    if (format == SVGA3D_LUMINANCE8_ALPHA8) value.float32[1] = value.float32[3];
     return value;
 }
 
@@ -2354,6 +2356,7 @@ VkPipeline VlknContext::getOrCreatePipeline(SVGA3dPrimitiveType primitiveType,
             key.colorWriteMask[i] &= 15;
         }
         if (target && target->svgaFormat() == SVGA3D_ALPHA8) key.alphaTargetMask |= 1u << i;
+        if (target && target->svgaFormat() == SVGA3D_LUMINANCE8_ALPHA8) key.alphaTargetMask |= 1u << (4 + i);
         if (target && (target->svgaFormat() == SVGA3D_X8R8G8B8 || target->svgaFormat() == SVGA3D_X1R5G5B5))
             key.opaqueTargetMask |= 1u << i;
     }
@@ -2723,6 +2726,13 @@ VkPipeline VlknContext::getOrCreatePipeline(SVGA3dPrimitiveType primitiveType,
             blendAttachments[i].dstColorBlendFactor = alphaFactor(cbAttach.dstAlphaBlendFactor);
             blendAttachments[i].colorBlendOp = cbAttach.alphaBlendOp;
             blendAttachments[i].colorWriteMask = (key.colorWriteMask[i] & 8) ? VK_COLOR_COMPONENT_R_BIT : 0;
+        } else if (target && target->svgaFormat() == SVGA3D_LUMINANCE8_ALPHA8) {
+            // Native G stores logical alpha; logical G and B do not exist.
+            // Blending cannot use separate factors for R and G, so the cap
+            // advertises NOALPHABLEND for this format.
+            blendAttachments[i].colorWriteMask =
+                ((key.colorWriteMask[i] & 1) ? VK_COLOR_COMPONENT_R_BIT : 0) |
+                ((key.colorWriteMask[i] & 8) ? VK_COLOR_COMPONENT_G_BIT : 0);
         } else if (key.opaqueTargetMask & (1u << i)) {
             // The unused alpha bits are logically one, including for blending.
             auto opaqueFactor = [](VkBlendFactor factor) {
