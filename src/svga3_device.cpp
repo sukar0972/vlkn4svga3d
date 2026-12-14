@@ -483,6 +483,10 @@ uint32_t svga3_vlkn_query_cap(Svga3VlknDevice *dev, uint32_t capIndex, uint32_t 
                     val &= ~(SVGA3DFORMAT_OP_ZSTENCIL | SVGA3DFORMAT_OP_ZSTENCIL_WITH_ARBITRARY_COLOR_DEPTH);
                 if ((val & SVGA3DFORMAT_OP_OFFSCREEN_RENDERTARGET) && !(features & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT))
                     val |= SVGA3DFORMAT_OP_NOALPHABLEND;
+                /* R8G8 holds L in R and A in G; one Vulkan color factor cannot
+                 * blend them with D3D's separate color and alpha factors. */
+                if ((val & SVGA3DFORMAT_OP_OFFSCREEN_RENDERTARGET) && format == SVGA3D_LUMINANCE8_ALPHA8)
+                    val |= SVGA3DFORMAT_OP_NOALPHABLEND;
                 if (svga3_vlkn::svga3_format_is_compressed(format) && !dev->backend->features().textureCompressionBC) val = 0;
             }
             *outCapValue = val;

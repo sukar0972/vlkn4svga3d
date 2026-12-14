@@ -35,6 +35,9 @@ Svga3VlknStatus svga3_translate_shader_d3d9(SVGA3dShaderType type,
                                             bool *outHasBytecodeKill = nullptr,
                                             bool *outWritesDepth = nullptr,
                                             bool depthOnly = false, uint32_t alphaTargetMask = 0);
+/* alphaTargetMask bit i: color output i targets ALPHA8 (native R holds A).
+ * Bit 4 + i: color output i targets LUMINANCE8_ALPHA8 (native R holds L,
+ * native G holds A). */
 
 } // namespace svga3_vlkn
 

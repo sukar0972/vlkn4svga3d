@@ -395,6 +395,12 @@ private:
     VkShaderModule m_defaultFS;
     VkShaderModule m_defaultFSTex;
     VkShaderModule m_defaultFSTexPure;
+    /* Built-in pixel shader tokens, indexed like PipelineKey::ffTextureStage0
+     * (0 = vertex color, 1 = texture * color, 2 = texture only), and their
+     * output-remapped variants keyed by (kind << 8) | remap bits. */
+    std::array<std::vector<uint32_t>, 3> m_defaultPsTokens;
+    std::unordered_map<uint32_t, VkShaderModule> m_defaultFsVariants;
+    VkShaderModule defaultFragmentVariant(uint32_t kind, uint32_t remapMask);
 
     /* Descriptors and Constant Buffers */
     VkDescriptorSetLayout m_descriptorSetLayout;

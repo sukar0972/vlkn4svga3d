@@ -25,6 +25,8 @@ static VkClearColorValue attachmentClearColor(uint32_t packed, SVGA3dSurfaceForm
     value.float32[2] = float(packed & 255) / 255;
     value.float32[3] = float(packed >> 24) / 255;
     if (format == SVGA3D_ALPHA8) value.float32[0] = value.float32[3];
+    // LUMINANCE8_ALPHA8 is backed by R8G8: native G holds logical alpha.
+    if (format == SVGA3D_LUMINANCE8_ALPHA8) value.float32[1] = value.float32[3];
     return value;
 }
 
@@ -619,6 +621,7 @@ VlknContext::VlknContext(VlknBackend *backend, VlknSurfaceManager *surfaceMgr, u
         (1)  | (2 << 24), D3D9_DST(8, 0, 0xF), D3D9_SRC(1, 0, 0xE4), /* mov oC0, v0 */
         0x0000FFFF
     };
+    m_defaultPsTokens[0].assign(std::begin(defPsTokens), std::end(defPsTokens));
     std::vector<uint32_t> defPsSpirv;
     svga3_translate_shader_d3d9(SVGA3D_SHADERTYPE_PS, defPsTokens, sizeof(defPsTokens)/sizeof(uint32_t), defPsSpirv, defErr);
     smInfo.codeSize = defPsSpirv.size() * sizeof(uint32_t);
@@ -635,6 +638,7 @@ VlknContext::VlknContext(VlknBackend *backend, VlknSurfaceManager *surfaceMgr, u
         (5)  | (3 << 24), D3D9_DST(8, 0, 0xF), D3D9_SRC(0, 0, 0xE4), D3D9_SRC(1, 0, 0xE4), /* mul oC0, r0, v0 */
         0x0000FFFF
     };
+    m_defaultPsTokens[1].assign(std::begin(defPsTexTokens), std::end(defPsTexTokens));
     std::vector<uint32_t> defPsTexSpirv;
     svga3_translate_shader_d3d9(SVGA3D_SHADERTYPE_PS, defPsTexTokens, sizeof(defPsTexTokens)/sizeof(uint32_t), defPsTexSpirv, defErr);
     smInfo.codeSize = defPsTexSpirv.size() * sizeof(uint32_t);
@@ -650,6 +654,7 @@ VlknContext::VlknContext(VlknBackend *backend, VlknSurfaceManager *surfaceMgr, u
         (1)  | (2 << 24), D3D9_DST(8, 0, 0xF), D3D9_SRC(0, 0, 0xE4), /* mov oC0, r0 */
         0x0000FFFF
     };
+    m_defaultPsTokens[2].assign(std::begin(defPsTexPureTokens), std::end(defPsTexPureTokens));
     std::vector<uint32_t> defPsTexPureSpirv;
     svga3_translate_shader_d3d9(SVGA3D_SHADERTYPE_PS, defPsTexPureTokens, sizeof(defPsTexPureTokens)/sizeof(uint32_t), defPsTexPureSpirv, defErr);
     smInfo.codeSize = defPsTexPureSpirv.size() * sizeof(uint32_t);
@@ -736,6 +741,14 @@ VlknContext::~VlknContext() {
         m_backend->dispatch().vkDestroyShaderModule(m_backend->device(), m_defaultVS, nullptr);
         m_defaultVS = VK_NULL_HANDLE;
     }
+    // Variants may borrow a base module after a failed translation; free
+    // only their own modules, before the base handles are cleared.
+    for (const auto &variant : m_defaultFsVariants) {
+        if (variant.second && variant.second != m_defaultFS && variant.second != m_defaultFSTex &&
+            variant.second != m_defaultFSTexPure)
+            m_backend->dispatch().vkDestroyShaderModule(m_backend->device(), variant.second, nullptr);
+    }
+    m_defaultFsVariants.clear();
     if (m_defaultFS) {
         m_backend->dispatch().vkDestroyShaderModule(m_backend->device(), m_defaultFS, nullptr);
         m_defaultFS = VK_NULL_HANDLE;
@@ -2265,6 +2278,34 @@ Svga3VlknStatus VlknContext::clear(SVGA3dClearFlag flags,
     return SVGA3_VLKN_SUCCESS;
 }
 
+VkShaderModule VlknContext::defaultFragmentVariant(uint32_t kind, uint32_t remapMask) {
+    VkShaderModule base = kind == 1 ? m_defaultFSTex : kind == 2 ? m_defaultFSTexPure : m_defaultFS;
+    if (kind > 2) return base;
+    const uint32_t variantKey = (kind << 8) | remapMask;
+    auto found = m_defaultFsVariants.find(variantKey);
+    if (found != m_defaultFsVariants.end()) return found->second;
+    std::vector<uint32_t> spirv;
+    std::string err;
+    VkShaderModule module = VK_NULL_HANDLE;
+    const auto &tokens = m_defaultPsTokens[kind];
+    if (svga3_translate_shader_d3d9(SVGA3D_SHADERTYPE_PS, tokens.data(), uint32_t(tokens.size()), spirv, err,
+            nullptr, 0, nullptr, nullptr, false, remapMask) == SVGA3_VLKN_SUCCESS) {
+        VkShaderModuleCreateInfo info = {};
+        info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        info.codeSize = spirv.size() * sizeof(uint32_t);
+        info.pCode = spirv.data();
+        if (m_backend->dispatch().vkCreateShaderModule(m_backend->device(), &info, nullptr, &module) != VK_SUCCESS)
+            module = VK_NULL_HANDLE;
+    }
+    if (module == VK_NULL_HANDLE) {
+        log_msg("[libqemu_svga3d] built-in pixel shader variant %u/0x%x failed: %s\n", kind, remapMask, err.c_str());
+        module = base;
+    }
+    /* At most three built-ins times two output remaps per context. */
+    m_defaultFsVariants[variantKey] = module;
+    return module;
+}
+
 VkPipeline VlknContext::getOrCreatePipeline(SVGA3dPrimitiveType primitiveType,
                                             const SVGA3dVertexDecl *decls,
                                             uint32_t numDecls,
@@ -2354,6 +2395,7 @@ VkPipeline VlknContext::getOrCreatePipeline(SVGA3dPrimitiveType primitiveType,
             key.colorWriteMask[i] &= 15;
         }
         if (target && target->svgaFormat() == SVGA3D_ALPHA8) key.alphaTargetMask |= 1u << i;
+        if (target && target->svgaFormat() == SVGA3D_LUMINANCE8_ALPHA8) key.alphaTargetMask |= 1u << (4 + i);
         if (target && (target->svgaFormat() == SVGA3D_X8R8G8B8 || target->svgaFormat() == SVGA3D_X1R5G5B5))
             key.opaqueTargetMask |= 1u << i;
     }
@@ -2446,6 +2488,11 @@ VkPipeline VlknContext::getOrCreatePipeline(SVGA3dPrimitiveType primitiveType,
     } else {
         stages[1].module = m_defaultFS;
     }
+    /* Built-in shaders write only oC0; remap its storage for ALPHA8 and
+     * LUMINANCE8_ALPHA8 targets like a guest shader variant. A bound guest
+     * shader below replaces this module. */
+    if (const uint32_t remap = key.alphaTargetMask & 0x11u)
+        stages[1].module = defaultFragmentVariant(key.ffTextureStage0, remap);
     stages[1].pName = "main";
     if (m_boundPS != SVGA3D_INVALID_ID) {
         auto pit = m_pixelShaders.find(m_boundPS);
@@ -2723,6 +2770,13 @@ VkPipeline VlknContext::getOrCreatePipeline(SVGA3dPrimitiveType primitiveType,
             blendAttachments[i].dstColorBlendFactor = alphaFactor(cbAttach.dstAlphaBlendFactor);
             blendAttachments[i].colorBlendOp = cbAttach.alphaBlendOp;
             blendAttachments[i].colorWriteMask = (key.colorWriteMask[i] & 8) ? VK_COLOR_COMPONENT_R_BIT : 0;
+        } else if (target && target->svgaFormat() == SVGA3D_LUMINANCE8_ALPHA8) {
+            // Native G stores logical alpha; logical G and B do not exist.
+            // Blending cannot use separate factors for R and G, so the cap
+            // advertises NOALPHABLEND for this format.
+            blendAttachments[i].colorWriteMask =
+                ((key.colorWriteMask[i] & 1) ? VK_COLOR_COMPONENT_R_BIT : 0) |
+                ((key.colorWriteMask[i] & 8) ? VK_COLOR_COMPONENT_G_BIT : 0);
         } else if (key.opaqueTargetMask & (1u << i)) {
             // The unused alpha bits are logically one, including for blending.
             auto opaqueFactor = [](VkBlendFactor factor) {

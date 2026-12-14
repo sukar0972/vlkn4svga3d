@@ -2636,6 +2636,11 @@ Svga3VlknStatus svga3_translate_shader_d3d9(SVGA3dShaderType shaderType,
                 stored = b.allocId();
                 b.emitInst(b.functionDefinitions, SpvOpVectorShuffle,
                     {typeV4Float, stored, value, value, 3, 3, 3, 3});
+            } else if (alphaTargetMask & (1u << (4 + i))) {
+                // LUMINANCE8_ALPHA8 is backed by R8G8: L from red, A in green.
+                stored = b.allocId();
+                b.emitInst(b.functionDefinitions, SpvOpVectorShuffle,
+                    {typeV4Float, stored, value, value, 0, 3, 2, 3});
             }
             b.emitInst(b.functionDefinitions, SpvOpStore, {psOutColor[i], stored});
         }

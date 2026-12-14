@@ -603,6 +603,49 @@ int main() {
         svga3_vlkn_context_set_render_state(dev, CID, SVGA3D_RS_BLENDENABLE, 0);
         svga3_vlkn_context_set_render_target(dev, CID, SVGA3D_RT_COLOR0, SID_RT, 0, 0);
         svga3_vlkn_surface_destroy(dev, 103); svga3_vlkn_surface_destroy(dev, 104);
+        // Luminance-alpha attachments store L in native R and A in native G.
+        // Mesa renders into them (for example blitter mipmap generation), so
+        // logical alpha must not be replaced by the shader's green output.
+        uint32_t laCap = 0;
+        svga3_vlkn_query_cap(dev, SVGA3D_DEVCAP_SURFACEFMT_LUMINANCE8_ALPHA8, &laCap);
+        if (laCap & SVGA3DFORMAT_OP_OFFSCREEN_RENDERTARGET) {
+            TEST_CHECK(svga3_vlkn_surface_define(dev, 108, SVGA3D_SURFACE_HINT_RENDERTARGET,
+                SVGA3D_LUMINANCE8_ALPHA8, &smallSize, 1) == SVGA3_VLKN_SUCCESS, "Define luminance-alpha target");
+            svga3_vlkn_context_set_render_target(dev, CID, SVGA3D_RT_COLOR0, 108, 0, 0);
+            std::vector<uint8_t> laPixels(64 * 64 * 2);
+            svga3_vlkn_context_clear(dev, CID, SVGA3D_CLEAR_COLOR, 0x40C02010, 1, 0, nullptr, 0);
+            svga3_vlkn_surface_dma_download(dev, 108, 0, nullptr, laPixels.data(), 64 * 2);
+            TEST_CHECK(laPixels[0] == 0xC0 && laPixels[1] == 0x40,
+                "Luminance-alpha clear stores R as L and A as A");
+            TEST_CHECK(svga3_vlkn_context_draw(dev, CID, SVGA3D_PRIMITIVE_TRIANGLELIST, decls, 2, &range, 1)
+                == SVGA3_VLKN_SUCCESS, "Draw into luminance-alpha target");
+            svga3_vlkn_surface_dma_download(dev, 108, 0, nullptr, laPixels.data(), 64 * 2);
+            const size_t center = (24 * 64 + 24) * 2;
+            if (abs(int(laPixels[center]) - 204) > 1 || abs(int(laPixels[center + 1]) - 128) > 1)
+                std::cerr << "luminance-alpha draw stored L=" << int(laPixels[center])
+                          << " A=" << int(laPixels[center + 1]) << std::endl;
+            TEST_CHECK(abs(int(laPixels[center]) - 204) <= 1 && abs(int(laPixels[center + 1]) - 128) <= 1,
+                "Luminance-alpha draw stores shader red as L and shader alpha as A");
+            svga3_vlkn_context_clear(dev, CID, SVGA3D_CLEAR_COLOR, 0x40C02010, 1, 0, nullptr, 0);
+            svga3_vlkn_context_set_render_state(dev, CID, SVGA3D_RS_COLORWRITEENABLE, 8);
+            svga3_vlkn_context_draw(dev, CID, SVGA3D_PRIMITIVE_TRIANGLELIST, decls, 2, &range, 1);
+            svga3_vlkn_surface_dma_download(dev, 108, 0, nullptr, laPixels.data(), 64 * 2);
+            TEST_CHECK(laPixels[center] == 0xC0 && abs(int(laPixels[center + 1]) - 128) <= 1,
+                "Alpha-only mask writes luminance-alpha A and preserves L");
+            svga3_vlkn_context_clear(dev, CID, SVGA3D_CLEAR_COLOR, 0x40C02010, 1, 0, nullptr, 0);
+            svga3_vlkn_context_set_render_state(dev, CID, SVGA3D_RS_COLORWRITEENABLE, 2);
+            svga3_vlkn_context_draw(dev, CID, SVGA3D_PRIMITIVE_TRIANGLELIST, decls, 2, &range, 1);
+            svga3_vlkn_surface_dma_download(dev, 108, 0, nullptr, laPixels.data(), 64 * 2);
+            TEST_CHECK(laPixels[center] == 0xC0 && laPixels[center + 1] == 0x40,
+                "Green-only mask leaves both luminance-alpha channels unchanged");
+            svga3_vlkn_context_set_render_state(dev, CID, SVGA3D_RS_COLORWRITEENABLE, 15);
+            svga3_vlkn_context_set_render_target(dev, CID, SVGA3D_RT_COLOR0, SID_RT, 0, 0);
+            svga3_vlkn_surface_destroy(dev, 108);
+        }
+        // One Vulkan blend factor covers native R and G, which hold different
+        // logical channels here, so blending must be left to the guest fallback.
+        TEST_CHECK(!(laCap & SVGA3DFORMAT_OP_OFFSCREEN_RENDERTARGET) || (laCap & SVGA3DFORMAT_OP_NOALPHABLEND),
+            "Luminance-alpha render targets are not advertised as alpha-blendable");
         // SWTNL sends screen-space POSITIONT and remapped color as TEXCOORD1.
         const uint32_t windowPS[] = {0xFFFF0300,
             31 | (2<<24), 0x80010005, D3D9_DST(1,0,15),
@@ -1943,6 +1986,113 @@ int main() {
         svga3_vlkn_surface_destroy(dev, SID_RT);
         svga3_vlkn_surface_destroy(dev, SID_TEX);
         svga3_vlkn_surface_destroy(dev, SID_VB);
+    }
+
+    /* --------------------------------------------------------------------------
+     * SCENE 10: Built-in fixed-function pixel shaders on remapped targets.
+     * With no guest pixel shader bound, the renderer uses one of three built-in
+     * shaders (vertex color, texture * vertex color, texture only). Their
+     * output must follow the same LUMINANCE8_ALPHA8 / ALPHA8 storage remap as
+     * guest shaders, under full and partial write masks.
+     * -------------------------------------------------------------------------- */
+    std::cout << "\n--- Scene 10: Built-in pixel shaders on luminance-alpha targets ---" << std::endl;
+    {
+        const uint32_t CID = 11;
+        const uint32_t SID_LA = 700, SID_RGBA = 701, SID_A8 = 702, SID_TEX_WHITE = 703,
+                       SID_TEX_COLOR = 704, SID_VB = 705;
+        const SVGA3dSize size = {16, 16, 1}, texSize = {1, 1, 1};
+        struct FfVertex { float x, y, z; uint32_t color; float u, v; };
+        const uint32_t color = 0x80CC3366; // A=128 R=204 G=51 B=102
+        const FfVertex verts[6] = {
+            {-1, -1, 0.5f, color, 0, 0}, {1, -1, 0.5f, color, 1, 0}, {-1, 1, 0.5f, color, 0, 1},
+            {-1, 1, 0.5f, color, 0, 1}, {1, -1, 0.5f, color, 1, 0}, {1, 1, 0.5f, color, 1, 1}};
+        const SVGA3dSize vbSize = {sizeof(verts), 1, 1};
+        TEST_CHECK(svga3_vlkn_context_create(dev, CID) == SVGA3_VLKN_SUCCESS, "Create fixed-function context");
+        svga3_vlkn_surface_define(dev, SID_VB, SVGA3D_SURFACE_HINT_VERTEXBUFFER, SVGA3D_BUFFER, &vbSize, 1);
+        svga3_vlkn_surface_dma_upload(dev, SID_VB, 0, nullptr, verts, sizeof(verts));
+        const uint32_t white = 0xFFFFFFFF;
+        svga3_vlkn_surface_define(dev, SID_TEX_WHITE, SVGA3D_SURFACE_HINT_TEXTURE, SVGA3D_A8R8G8B8, &texSize, 1);
+        svga3_vlkn_surface_dma_upload(dev, SID_TEX_WHITE, 0, nullptr, &white, 4);
+        svga3_vlkn_surface_define(dev, SID_TEX_COLOR, SVGA3D_SURFACE_HINT_TEXTURE, SVGA3D_A8R8G8B8, &texSize, 1);
+        svga3_vlkn_surface_dma_upload(dev, SID_TEX_COLOR, 0, nullptr, &color, 4);
+        svga3_vlkn_surface_define(dev, SID_RGBA, SVGA3D_SURFACE_HINT_RENDERTARGET, SVGA3D_A8R8G8B8, &size, 1);
+        svga3_vlkn_surface_define(dev, SID_A8, SVGA3D_SURFACE_HINT_RENDERTARGET, SVGA3D_ALPHA8, &size, 1);
+        uint32_t laCap = 0;
+        svga3_vlkn_query_cap(dev, SVGA3D_DEVCAP_SURFACEFMT_LUMINANCE8_ALPHA8, &laCap);
+        const bool laTarget = (laCap & SVGA3DFORMAT_OP_OFFSCREEN_RENDERTARGET) != 0;
+        if (laTarget)
+            svga3_vlkn_surface_define(dev, SID_LA, SVGA3D_SURFACE_HINT_RENDERTARGET, SVGA3D_LUMINANCE8_ALPHA8, &size, 1);
+        SVGA3dRect vp = {0, 0, 16, 16};
+        svga3_vlkn_context_set_viewport(dev, CID, &vp);
+        svga3_vlkn_context_set_render_state(dev, CID, SVGA3D_RS_CULLMODE, SVGA3D_FACE_NONE);
+        svga3_vlkn_context_set_render_state(dev, CID, SVGA3D_RS_ZENABLE, 0);
+        svga3_vlkn_context_set_shader(dev, CID, SVGA3D_SHADERTYPE_VS, SVGA3D_INVALID_ID);
+        svga3_vlkn_context_set_shader(dev, CID, SVGA3D_SHADERTYPE_PS, SVGA3D_INVALID_ID);
+
+        auto decl = [&](SVGA3dDeclType type, SVGA3dDeclUsage usage, uint32_t offset) {
+            SVGA3dVertexDecl d{};
+            d.identity.type = type; d.identity.method = SVGA3D_DECLMETHOD_DEFAULT;
+            d.identity.usage = usage; d.array.surfaceId = SID_VB;
+            d.array.offset = offset; d.array.stride = sizeof(FfVertex);
+            return d;
+        };
+        const SVGA3dVertexDecl pos = decl(SVGA3D_DECLTYPE_FLOAT3, SVGA3D_DECLUSAGE_POSITION, 0);
+        const SVGA3dVertexDecl col = decl(SVGA3D_DECLTYPE_D3DCOLOR, SVGA3D_DECLUSAGE_COLOR, 12);
+        const SVGA3dVertexDecl tex = decl(SVGA3D_DECLTYPE_FLOAT2, SVGA3D_DECLUSAGE_TEXCOORD, 16);
+        struct Variant { const char *name; uint32_t textureSid; std::vector<SVGA3dVertexDecl> decls; };
+        // Each variant produces the logical RGBA of `color`.
+        const Variant variants[] = {
+            {"vertex-color built-in", SVGA3D_INVALID_ID, {pos, col}},
+            {"texture*color built-in", SID_TEX_WHITE, {pos, col, tex}},
+            {"texture-only built-in", SID_TEX_COLOR, {pos, tex}}};
+        SVGA3dPrimitiveRange range{};
+        range.primType = SVGA3D_PRIMITIVE_TRIANGLELIST;
+        range.primitiveCount = 2;
+        range.indexArray.surfaceId = SVGA3D_INVALID_ID;
+
+        for (const auto &variant : variants) {
+            const std::string name = variant.name;
+            svga3_vlkn_context_set_texture(dev, CID, 0, variant.textureSid);
+            auto drawInto = [&](uint32_t sid, uint32_t clearColor, uint32_t mask) {
+                svga3_vlkn_context_set_render_target(dev, CID, SVGA3D_RT_COLOR0, sid, 0, 0);
+                svga3_vlkn_context_set_render_state(dev, CID, SVGA3D_RS_COLORWRITEENABLE, 15);
+                svga3_vlkn_context_clear(dev, CID, SVGA3D_CLEAR_COLOR, clearColor, 1, 0, nullptr, 0);
+                svga3_vlkn_context_set_render_state(dev, CID, SVGA3D_RS_COLORWRITEENABLE, mask);
+                return svga3_vlkn_context_draw(dev, CID, SVGA3D_PRIMITIVE_TRIANGLELIST,
+                    variant.decls.data(), uint32_t(variant.decls.size()), &range, 1) == SVGA3_VLKN_SUCCESS;
+            };
+            // RGBA control: the built-in output itself is the logical color.
+            TEST_CHECK(drawInto(SID_RGBA, 0, 15), "Draw RGBA control with " + name);
+            std::vector<Pixel> rgba(16 * 16);
+            svga3_vlkn_surface_dma_download(dev, SID_RGBA, 0, nullptr, rgba.data(), 16 * 4);
+            TEST_CHECK(pixelMatches(rgba[8 * 16 + 8], 204, 51, 102, 128),
+                "RGBA control stores the logical color from the " + name);
+            // ALPHA8 shares the remap path: native R must hold logical alpha.
+            TEST_CHECK(drawInto(SID_A8, 0, 15), "Draw alpha target with " + name);
+            std::vector<uint8_t> a8(16 * 16);
+            svga3_vlkn_surface_dma_download(dev, SID_A8, 0, nullptr, a8.data(), 16);
+            TEST_CHECK(abs(int(a8[8 * 16 + 8]) - 128) <= 1, "Alpha target stores logical alpha from the " + name);
+            if (!laTarget) continue;
+            struct MaskCase { uint32_t mask; int l, a; const char *what; };
+            // Clear 0x40C02010: L=192 A=64 (green 0x20 must never appear).
+            const MaskCase cases[] = {
+                {15, 204, 128, "full mask"}, {8, 192, 128, "alpha-only mask"},
+                {1, 204, 64, "red-only mask"}, {2, 192, 64, "green-only mask"}};
+            for (const auto &c : cases) {
+                TEST_CHECK(drawInto(SID_LA, 0x40C02010, c.mask), "Draw luminance-alpha " + std::string(c.what) + " with " + name);
+                std::vector<uint8_t> la(16 * 16 * 2);
+                svga3_vlkn_surface_dma_download(dev, SID_LA, 0, nullptr, la.data(), 16 * 2);
+                const int l = la[(8 * 16 + 8) * 2], a = la[(8 * 16 + 8) * 2 + 1];
+                if (abs(l - c.l) > 1 || abs(a - c.a) > 1)
+                    std::cerr << name << " " << c.what << ": L=" << l << " A=" << a
+                              << " expected L=" << c.l << " A=" << c.a << std::endl;
+                TEST_CHECK(abs(l - c.l) <= 1 && abs(a - c.a) <= 1,
+                    "Luminance-alpha " + std::string(c.what) + " stores logical L/A from the " + name);
+            }
+        }
+        svga3_vlkn_context_set_render_state(dev, CID, SVGA3D_RS_COLORWRITEENABLE, 15);
+        svga3_vlkn_context_destroy(dev, CID);
+        for (uint32_t sid = SID_LA; sid <= SID_VB; ++sid) svga3_vlkn_surface_destroy(dev, sid);
     }
 
     /* Keep the backend alive long enough to check messages emitted while
