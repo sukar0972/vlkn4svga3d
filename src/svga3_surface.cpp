@@ -816,6 +816,7 @@ Svga3VlknStatus VlknSurface::ensureBufferSize(size_t requiredSize) {
     m_bufferMemory = newMemory;
     m_bufferMapped = newMapped;
     m_bufferSize = newSize;
+    invalidateIndexBounds();
     if (growthDelta > 0) {
         m_budgetedBytes = newSize;
     }
@@ -1334,7 +1335,7 @@ Svga3VlknStatus VlknSurface::dmaUpload(uint32_t mipLevel,
         size_t len = bw;
         if (!m_buffer || !m_bufferMemory) return SVGA3_VLKN_ERROR_INVALID_PARAM;
 
-        if (m_lastStreamOutputWrite > m_backend->completedSubmissionSerial()) {
+        if (m_lastGpuBufferWrite > m_backend->completedSubmissionSerial()) {
             const auto status = m_backend->flushCommandBuffer();
             if (status != SVGA3_VLKN_SUCCESS) return status;
         }
@@ -1375,6 +1376,7 @@ Svga3VlknStatus VlknSurface::dmaUpload(uint32_t mipLevel,
                 m_bufferMemory = newMemory;
                 m_bufferMapped = newMapped;
                 m_lastBoundDrawSerial = 0;
+                invalidateIndexBounds();
             } else {
                 if (newBuffer || newMemory) m_backend->destroyBuffer(newBuffer, newMemory);
                 if (reserved) m_backend->resourceBudgets().releaseSurfaceBytes(m_bufferSize);
@@ -1529,6 +1531,7 @@ Svga3VlknStatus VlknSurface::dmaUpload(uint32_t mipLevel,
                 }
             }
             if (bufMapped) {
+                invalidateIndexBounds();
                 uint8_t *dstBuf = static_cast<uint8_t*>(bufMapped);
                 const uint8_t *srcBuf = static_cast<const uint8_t*>(mapped);
                 for (uint32_t z = 0; z < bd; ++z) {
@@ -1858,7 +1861,7 @@ Svga3VlknStatus VlknSurface::indexBounds(uint32_t offset, uint32_t count, uint32
         return SVGA3_VLKN_SUCCESS;
     }
 
-    if (m_lastStreamOutputWrite > m_backend->completedSubmissionSerial()) {
+    if (m_lastGpuBufferWrite > m_backend->completedSubmissionSerial()) {
         const auto status = m_backend->flushCommandBuffer();
         if (status != SVGA3_VLKN_SUCCESS) return status;
     }
@@ -1869,10 +1872,11 @@ Svga3VlknStatus VlknSurface::indexBounds(uint32_t offset, uint32_t count, uint32
     const auto *base = static_cast<const uint8_t *>(m_bufferMapped);
     const uint32_t cut = elementBytes == 2 ? UINT16_MAX : UINT32_MAX;
     constexpr uint64_t blockElements = 256;
-    if (m_indexSummary.elementBytes != elementBytes) {
+    /* Legacy draws can grow the buffer, so the block count is checked too. */
+    const size_t blockCount = m_bufferSize / elementBytes / blockElements;
+    if (m_indexSummary.elementBytes != elementBytes || m_indexSummary.blocks.size() != blockCount) {
         m_indexSummary.elementBytes = elementBytes;
-        m_indexSummary.blocks.assign((m_bufferSize / elementBytes + blockElements - 1) / blockElements, {});
-        ++m_indexSummary.generation;
+        m_indexSummary.blocks.assign(blockCount, {});
     }
     IndexBlock total;
     auto merge = [&](const IndexBlock &b) {
@@ -1949,7 +1953,7 @@ Svga3VlknStatus VlknSurface::dmaDownload(uint32_t mipLevel,
 
     if (isLinear || usesLinearDma(mipLevel, bx, bw)) {
         if (!m_buffer || !m_bufferMemory) return SVGA3_VLKN_ERROR_INVALID_PARAM;
-        if (m_lastStreamOutputWrite > m_backend->completedSubmissionSerial()) {
+        if (m_lastGpuBufferWrite > m_backend->completedSubmissionSerial()) {
             const auto status = m_backend->flushCommandBuffer();
             if (status != SVGA3_VLKN_SUCCESS) return status;
         }
@@ -2432,7 +2436,7 @@ Svga3VlknStatus VlknSurfaceManager::copy(uint32_t srcSid,
                     bufCopy.dstOffset = b.x;
                     bufCopy.size = copyBytes;
                     m_backend->dispatch().vkCmdCopyBuffer(cb, src->buffer(), dst->buffer(), 1, &bufCopy);
-                    dst->invalidateIndexBounds();
+                    dst->markGpuBufferWrite(m_backend->recordingSerial());
                 }
             }
         }

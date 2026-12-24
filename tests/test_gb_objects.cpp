@@ -1201,8 +1201,16 @@ int main() {
             1158, 16, 0, 25, 16, 16, 1156, 4, 0,
             1158, 16, 0, 19, 16, 0,
         };
+        // Index bounds cached before a GPU write must not survive it.
+        const auto feedbackBounds = [&](uint32_t count) {
+            svga3_vlkn::VlknSurface::IndexBounds bounds{};
+            CHECK(d->surfaceMgr->getSurface(25)->indexBounds(0, count, 4, false, bounds) == SVGA3_VLKN_SUCCESS);
+            return bounds;
+        };
+        CHECK(feedbackBounds(32).maximum == 0);
         CHECK(svga3_vlkn_command_buffer_execute(d, 4, capture, sizeof(capture), &badOffset) ==
               SVGA3_VLKN_SUCCESS);
+        CHECK(feedbackBounds(32).maximum == 0xbf800000u); // -1.0f is the largest captured word
         uint32_t statistics[5]{}, overflow[2]{};
         memcpy(statistics, page(ppnOf(60)) + 2300, sizeof(statistics));
         memcpy(overflow, page(ppnOf(60)) + 2320, sizeof(overflow));
@@ -1223,12 +1231,14 @@ int main() {
         const uint32_t invalidDeclaration[] = {1275, 16, 2, 18, 4092, sizeof(declaration)};
         CHECK(svga3_vlkn_command_buffer_execute(d, 4, invalidDeclaration, sizeof(invalidDeclaration), &badOffset) ==
               SVGA3_VLKN_ERROR_INVALID_PARAM);
+        CHECK(feedbackBounds(12).maximum == 0xbf800000u);
         const uint32_t captureMobOutput[] = {
             1275, 16, 2, 18, 2600, sizeof(declaration), 1206, 4, 2,
             1173, 16, 0, 25, 0, 48, 1152, 8, 3, 0, 1173, 4, 0, 1205, 4, 2,
         };
         CHECK(svga3_vlkn_command_buffer_execute(d, 4, captureMobOutput, sizeof(captureMobOutput), &badOffset) ==
               SVGA3_VLKN_SUCCESS);
+        CHECK(feedbackBounds(12).maximum == 0x3f800000u);
         CHECK(svga3_vlkn_surface_dma_download(d, 25, 0, nullptr, captured.data(), 128) == SVGA3_VLKN_SUCCESS);
         for (size_t i = 0; i < 12; ++i) CHECK(captured[i] == (i % 4 == 1 ? 0.0f : 1.0f));
         CHECK(packet(d, 1098, Svga3GbSid{25}) == SVGA3_VLKN_SUCCESS);

@@ -110,10 +110,14 @@ public:
         uint32_t first = 0, end = 0, stride = 0;
     };
     const StreamOutputRange &streamOutputRange() const { return m_streamOutputRange; }
+    /* A recorded GPU command writes this buffer: CPU readers wait for it. */
+    void markGpuBufferWrite(uint64_t serial) {
+        m_lastGpuBufferWrite = serial;
+        invalidateIndexBounds();
+    }
     void markStreamOutputWrite(uint64_t serial, StreamOutputRange range) {
         markBoundForDraw(serial);
-        m_lastStreamOutputWrite = serial;
-        invalidateIndexBounds();
+        markGpuBufferWrite(serial);
         m_streamOutputRange = range;
     }
 
@@ -230,7 +234,7 @@ private:
     void *m_bufferMapped = nullptr;
     bool m_uploadDiscard = false, m_uploadUnsynchronized = false;
     size_t m_bufferSize;
-    uint64_t m_lastBoundDrawSerial = 0, m_lastStreamOutputWrite = 0;
+    uint64_t m_lastBoundDrawSerial = 0, m_lastGpuBufferWrite = 0;
     size_t m_boundRangeStart = 0, m_boundRangeEnd = 0;
     StreamOutputRange m_streamOutputRange;
 
