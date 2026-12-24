@@ -3142,6 +3142,7 @@ Svga3VlknStatus VlknSurfaceManager::blitSurfaceToScreen(const SVGA3dSurfaceImage
             auto st=surf->dmaDownloadToStaging(srcImage.mipmap,&box,&mapped,&pitch,lock,srcImage.face);
             if (st!=SVGA3_VLKN_SUCCESS) return st;
             if (counters) counters->readbackBytes += size_t(sw)*sh*bpp;
+            std::vector<size_t> columns; std::vector<uint8_t> row;
             auto copy=[&](int64_t l,int64_t t,int64_t r,int64_t b) {
                 l=std::max({l,dx,int64_t(0)}); t=std::max({t,dy,int64_t(0)});
                 r=std::min({r,dx+dw,int64_t(fb.width)}); b=std::min({b,dy+dh,int64_t(fb.height)});
@@ -3149,11 +3150,17 @@ Svga3VlknStatus VlknSurfaceManager::blitSurfaceToScreen(const SVGA3dSurfaceImage
                 uint64_t last=uint64_t(b-1)*dstPitch+uint64_t(r)*bpp;
                 if (last>fb.scanoutSize()) return false;
                 auto *src=static_cast<const uint8_t*>(mapped);
-                for (int64_t y=t;y<b;++y) for (int64_t x=l;x<r;++x) {
-                    size_t ix=size_t((x-dx)*sw/dw), iy=size_t((y-dy)*sh/dh);
-                    copyScanoutPixels(fb.scanoutHva()+size_t(y)*dstPitch+size_t(x)*bpp,src+iy*pitch+ix*bpp,1,bpp,conversion);
+                /* Gather each row, then convert it as a whole. */
+                const size_t count=size_t(r-l);
+                columns.resize(count); row.resize(count*bpp);
+                for (size_t x=0;x<count;++x) columns[x]=size_t((l+int64_t(x)-dx)*sw/dw)*bpp;
+                for (int64_t y=t;y<b;++y) {
+                    const uint8_t *line=src+size_t((y-dy)*sh/dh)*pitch;
+                    if (bpp==4) for (size_t x=0;x<count;++x) memcpy(&row[x*4],line+columns[x],4);
+                    else for (size_t x=0;x<count;++x) memcpy(&row[x*bpp],line+columns[x],bpp);
+                    copyScanoutPixels(fb.scanoutHva()+size_t(y)*dstPitch+size_t(l)*bpp,row.data(),count,bpp,conversion);
                 }
-                if (counters) { counters->framebufferCopyBytes+=size_t(r-l)*(b-t)*bpp; counters->framebufferCopyCalls+=size_t(r-l)*(b-t); }
+                if (counters) { counters->framebufferCopyBytes+=count*size_t(b-t)*bpp; counters->framebufferCopyCalls+=size_t(b-t); }
                 guestMem->notifyDisplayUpdate(int32_t(l),int32_t(t),int32_t(r-l),int32_t(b-t));
                 return true;
             };
