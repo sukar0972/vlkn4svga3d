@@ -297,6 +297,59 @@
     }
  
     if (dirty & (SVGA_NEW_RAST | SVGA_NEW_NEED_PIPELINE)) {
+--- a/src/gallium/drivers/svga/svga_state_vs.c
++++ b/src/gallium/drivers/svga/svga_state_vs.c
+@@ -35,6 +35,7 @@
+ #include "svga_state.h"
+ #include "svga_cmd.h"
+ #include "svga_shader.h"
++#include "svga_link.h"
+ #include "svga_tgsi.h"
+ 
+ #include "svga_hw_reg.h"
+@@ -215,6 +216,7 @@
+    struct ureg_dst dst[PIPE_MAX_SHADER_OUTPUTS];
+    struct ureg_program *ureg;
+    struct svga_compile_key key;
++   struct shader_linkage linkage;
+    enum pipe_error ret;
+ 
+    assert(svga_have_vgpu10(svga));
+@@ -226,8 +228,17 @@
+    if (!ureg)
+       return PIPE_ERROR_OUT_OF_MEMORY;
+ 
++   /* The fragment shader is linked against the outputs of the application's
++    * vertex shader, which may include some it does not read, such as the
++    * edge flag. Write each value to the register it expects.
++    */
++   memset(&linkage, 0, sizeof(linkage));
++   svga_link_shaders(&vs->base.tgsi_info, &fs->base.tgsi_info, &linkage);
++
+    /* draw will always add position */
+-   dst[0] = ureg_DECL_output(ureg, TGSI_SEMANTIC_POSITION, 0);
++   dst[0] = ureg_DECL_output_layout(ureg, TGSI_SEMANTIC_POSITION, 0, 0,
++                                    linkage.position_index,
++                                    TGSI_WRITEMASK_XYZW, 0, 1, FALSE);
+    src[0] = ureg_DECL_vs_input(ureg, 0);
+    num_elements = 1;
+ 
+@@ -243,10 +254,13 @@
+       switch (fs->base.tgsi_info.input_semantic_name[i]) {
+       case TGSI_SEMANTIC_COLOR:
+       case TGSI_SEMANTIC_GENERIC:
++      case TGSI_SEMANTIC_TEXCOORD:
+       case TGSI_SEMANTIC_FOG:
+-         dst[num_elements] = ureg_DECL_output(ureg,
++         dst[num_elements] = ureg_DECL_output_layout(ureg,
+                                 fs->base.tgsi_info.input_semantic_name[i],
+-                                fs->base.tgsi_info.input_semantic_index[i]);
++                                fs->base.tgsi_info.input_semantic_index[i], 0,
++                                linkage.input_map[i],
++                                TGSI_WRITEMASK_XYZW, 0, 1, FALSE);
+          src[num_elements] = ureg_DECL_vs_input(ureg, num_elements);
+          num_elements++;
+          break;
 --- a/src/gallium/drivers/svga/svga_tgsi_decl_sm30.c
 +++ b/src/gallium/drivers/svga/svga_tgsi_decl_sm30.c
 @@ -525,6 +525,10 @@
@@ -310,3 +363,16 @@
     case TGSI_TEXTURE_SHADOW2D:
        return SVGA3DSAMP_2D_SHADOW;
     case TGSI_TEXTURE_3D:
+--- a/src/gallium/drivers/svga/svga_tgsi_vgpu10.c
++++ b/src/gallium/drivers/svga/svga_tgsi_vgpu10.c
+@@ -4172,6 +4172,10 @@
+    assert(emit->unit != PIPE_SHADER_FRAGMENT &&
+           emit->unit != PIPE_SHADER_COMPUTE);
+ 
++   /* A register the shader does not declare */
++   if (!writemask)
++      return;
++
+    switch (semantic_name) {
+    case TGSI_SEMANTIC_POSITION:
+       if (emit->unit == PIPE_SHADER_TESS_CTRL) {

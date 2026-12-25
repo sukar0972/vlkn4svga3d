@@ -59,6 +59,38 @@ static void check_outline(void) {
     if (!low || high) {fprintf(stderr,"Outline edge: %d pixels at the bottom, %d at the top\n",low,high);++failures;}
     check_error("outline");
 }
+/* The same path with a program: hidden edges add an output to the vertex
+ * shader, which must not displace the values the fragment shader reads. */
+static void check_outline_program(const char *name, const char *vertex, const char *fragment) {
+    const char *sources[] = {vertex,fragment};
+    const GLenum types[] = {GL_VERTEX_SHADER,GL_FRAGMENT_SHADER};
+    unsigned char pixels[8*8*4]; int good=0, bad=0; GLint linked=0;
+    GLuint program=glCreateProgram();
+    for (int i=0;i<2;++i) {
+        GLuint shader=glCreateShader(types[i]);
+        glShaderSource(shader,1,&sources[i],NULL);glCompileShader(shader);
+        glAttachShader(program,shader);glDeleteShader(shader);
+    }
+    glLinkProgram(program);glGetProgramiv(program,GL_LINK_STATUS,&linked);
+    if (!linked) {fprintf(stderr,"Outline with %s: link failed\n",name);++failures;return;}
+    glUseProgram(program);
+    glClearColor(0,0,1,0);glClear(GL_COLOR_BUFFER_BIT);
+    glPolygonMode(GL_FRONT_AND_BACK,GL_LINE);glTexCoord4f(1,.2f,0,1);
+    glBegin(GL_TRIANGLES);
+    glEdgeFlag(GL_TRUE);glVertex2f(-.8f,-.6f);
+    glEdgeFlag(GL_FALSE);glVertex2f(.8f,-.6f);glVertex2f(0,.9f);
+    glEnd();
+    glEdgeFlag(GL_TRUE);glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);
+    glUseProgram(0);glDeleteProgram(program);
+    glReadPixels(0,0,8,8,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    for (int i=0;i<64;++i) {
+        const unsigned char *p=pixels+i*4;
+        if (p[0]==0 && p[1]==0 && p[2]==255) continue;
+        if (p[0]==255 && abs(p[1]-51)<=1 && p[2]==0) ++good; else ++bad;
+    }
+    if (!good || bad) {fprintf(stderr,"Outline with %s: %d correct pixels, %d wrong\n",name,good,bad);++failures;}
+    check_error("outline program");
+}
 int main(void) {
     Display *d = XOpenDisplay(NULL); if (!d) return 2;
     int attrs[] = {GLX_RGBA,GLX_DEPTH_SIZE,24,GLX_STENCIL_SIZE,8,None};
@@ -96,6 +128,12 @@ int main(void) {
     }
     glBindFramebuffer(GL_FRAMEBUFFER,fbo);
     check_outline();
+    check_outline_program("a varying",
+        "varying vec4 c; void main() { gl_Position=gl_Vertex; c=vec4(1.0,0.2,0.0,1.0); }",
+        "varying vec4 c; void main() { gl_FragColor=c; }");
+    check_outline_program("a texture coordinate",
+        "void main() { gl_Position=gl_Vertex; gl_TexCoord[0]=gl_MultiTexCoord0; }",
+        "void main() { gl_FragColor=gl_TexCoord[0]; }");
     glBlitFramebuffer(0,0,4,8,2,0,6,8,GL_DEPTH_BUFFER_BIT|GL_STENCIL_BUFFER_BIT,GL_NEAREST);
     for (int y=0;y<2;++y) for(int x=3;x<=5;x+=2) {
         GLfloat z; GLubyte stencil;
