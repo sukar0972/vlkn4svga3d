@@ -628,6 +628,85 @@ int main() {
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF00FFFFu);
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, draw, sizeof(draw), &badOffset) == SVGA3_VLKN_SUCCESS);
+    if (d->backend->shaderDrawParameters()) {
+        // Mesa 22.3.6 SVGA shader for pos[gl_VertexID], captured from the GLX probe.
+        const uint32_t vsVertexId[] = {
+            0x00010041, 0x0000006a, 0x0100086a, 0x04000061, 0x00101012, 0x00000001, 0x00000006, 0x04000067,
+            0x001020f2, 0x00000000, 0x00000001, 0x02000068, 0x0000000a, 0x04000059, 0x00208e46, 0x00000000,
+            0x00000006, 0x00001835, 0x00000016, 0x0fffffff, 0x00000000, 0x3f800000, 0x00000000, 0x00000000,
+            0x3f800000, 0x3f000000, 0xbf800000, 0x00000000, 0x00000001, 0x00000002, 0xffffffff, 0x00000003,
+            0x00000004, 0x00000005, 0x00000006, 0x00000000, 0x00000001, 0x00000002, 0x00000003, 0x0800001e,
+            0x001000f2, 0x00000005, 0x0010100a, 0x00000001, 0x00208e46, 0x00000000, 0x00000005, 0x06000036,
+            0x001000f2, 0x00000007, 0x00208e46, 0x00000000, 0x00000003, 0x06000036, 0x001000f2, 0x00000008,
+            0x00208e46, 0x00000000, 0x00000004, 0x07000001, 0x00100012, 0x00000000, 0x0010000a, 0x00000005,
+            0x0010900a, 0x00000000, 0x05000036, 0x00100012, 0x00000009, 0x0010000a, 0x00000000, 0x08000036,
+            0x00100032, 0x00000000, 0x06208546, 0x00000000, 0x00000000, 0x00100e4a, 0x00000009, 0x05000036,
+            0x00100032, 0x00000006, 0x00100546, 0x00000000, 0x05000036, 0x001000c2, 0x00000006, 0x00109996,
+            0x00000000, 0x07000038, 0x00100072, 0x00000006, 0x00100e46, 0x00000006, 0x00100e46, 0x00000007,
+            0x09000032, 0x001020f2, 0x00000000, 0x00100ffa, 0x00000006, 0x00100e46, 0x00000008, 0x00100e46,
+            0x00000006, 0x0100003e,
+        };
+        struct VertexConstants {
+            float positions[3][4];
+            float scale[4];
+            float offset[4];
+            uint32_t vertexIdBias[4];
+        } uniforms{{{-0.75f, -0.75f}, {0.75f, -0.75f}, {0, 0.75f}},
+                   {1, 1, 1, 1}, {}, {}};
+        const Svga3GbDefineSurface positions{49, 0, SVGA3D_BUFFER, 1, 0, 0, {sizeof(uniforms), 1, 1}};
+        CHECK(packet(d, 1097, positions) == SVGA3_VLKN_SUCCESS);
+        const uint32_t vertexIdSetup[] = {
+            1201, 12, 10, 1, sizeof(vsVertexId), 1203, 16, 4, 10, 18, 1728,
+            1150, 8, 10, 1, 1150, 8, 2, 2,
+            1157, 4, SVGA3D_INVALID_ID, 1158, 16, 0, SVGA3D_INVALID_ID, 0, 0,
+            1148, 20, 0, 1, 49, 0, sizeof(uniforms),
+        };
+        memcpy(page(ppnOf(60)) + 1728, vsVertexId, sizeof(vsVertexId));
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, vertexIdSetup, sizeof(vertexIdSetup), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        const auto &vertexIdShader = d->dxContexts.at(4).shaders.at(10).code;
+        CHECK(vertexIdShader.inputMask == 0);
+        auto badShader = std::vector<uint32_t>(std::begin(vsVertexId), std::end(vsVertexId));
+        badShader[78] = 10; // r10 is outside the declared temp bank r0..r9.
+        memcpy(page(ppnOf(60)) + 1728, badShader.data(), sizeof(vsVertexId));
+        const uint32_t bindVertexId[] = {1203, 16, 4, 10, 18, 1728};
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, bindVertexId, sizeof(bindVertexId), &badOffset) ==
+              SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER);
+        memcpy(page(ppnOf(60)) + 1728, vsVertexId, sizeof(vsVertexId));
+        const uint32_t clear[] = {1176, 20, 5, 0, 0, 0x3f800000, 0x3f800000};
+        const auto checkDraw = [&](const auto &commands, uint32_t center) {
+            CHECK(svga3_vlkn_command_buffer_execute(d, 4, clear, sizeof(clear), &badOffset) ==
+                  SVGA3_VLKN_SUCCESS);
+            CHECK(svga3_vlkn_command_buffer_execute(d, 4, commands, sizeof(commands), &badOffset) ==
+                  SVGA3_VLKN_SUCCESS);
+            CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) ==
+                  SVGA3_VLKN_SUCCESS);
+            CHECK(host1[8 * 16 + 8] == center);
+            CHECK(host1[0] == 0xFF0000FFu);
+        };
+        CHECK(svga3_vlkn_surface_dma_upload(d, 49, 0, nullptr, &uniforms, sizeof(uniforms)) ==
+              SVGA3_VLKN_SUCCESS);
+        checkDraw(draw, 0xFF00FF00u);
+        const uint32_t nonzeroFirst[] = {1152, 8, 3, 8};
+        checkDraw(nonzeroFirst, 0xFF00FF00u);
+        const uint32_t indexedWithBias[] = {1159, 12, 19, 89, sizeof(triangle), 1155, 20, 3, 2, 4, 8, 1};
+        checkDraw(indexedWithBias, 0xFF00FF00u);
+        uniforms.vertexIdBias[0] = 8;
+        CHECK(svga3_vlkn_surface_dma_upload(d, 49, 0, nullptr, &uniforms, sizeof(uniforms)) ==
+              SVGA3_VLKN_SUCCESS);
+        checkDraw(draw, 0xFF0000FFu); // Every position lookup is out of bounds.
+
+        const uint32_t restoreInput[] = {
+            1202, 4, 10, 1150, 8, 1, 1, 1157, 4, 1, 1158, 16, 0, 19, 16, 0,
+        };
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, restoreInput, sizeof(restoreInput), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        checkDraw(draw, 0xFF00FF00u);
+        CHECK(packet(d, 1098, Svga3GbSid{49}) == SVGA3_VLKN_SUCCESS);
+        const uint32_t restorePixelShader[] = {1150, 8, 3, 2, 1152, 8, 3, 0};
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, restorePixelShader, sizeof(restorePixelShader), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+    }
     const auto uniformBuffer = d->surfaceMgr->getSurface(23)->buffer();
     const SVGA3dBox secondConstant{256, 0, 0, sizeof(cyan), 1, 1};
     CHECK(svga3_vlkn_surface_dma_upload(d, 23, 0, &secondConstant, cyan, sizeof(cyan)) == SVGA3_VLKN_SUCCESS);
@@ -1124,8 +1203,16 @@ int main() {
             1158, 16, 0, 25, 16, 16, 1156, 4, 0,
             1158, 16, 0, 19, 16, 0,
         };
+        // Index bounds cached before a GPU write must not survive it.
+        const auto feedbackBounds = [&](uint32_t count) {
+            svga3_vlkn::VlknSurface::IndexBounds bounds{};
+            CHECK(d->surfaceMgr->getSurface(25)->indexBounds(0, count, 4, false, bounds) == SVGA3_VLKN_SUCCESS);
+            return bounds;
+        };
+        CHECK(feedbackBounds(32).maximum == 0);
         CHECK(svga3_vlkn_command_buffer_execute(d, 4, capture, sizeof(capture), &badOffset) ==
               SVGA3_VLKN_SUCCESS);
+        CHECK(feedbackBounds(32).maximum == 0xbf800000u); // -1.0f is the largest captured word
         uint32_t statistics[5]{}, overflow[2]{};
         memcpy(statistics, page(ppnOf(60)) + 2300, sizeof(statistics));
         memcpy(overflow, page(ppnOf(60)) + 2320, sizeof(overflow));
@@ -1146,12 +1233,14 @@ int main() {
         const uint32_t invalidDeclaration[] = {1275, 16, 2, 18, 4092, sizeof(declaration)};
         CHECK(svga3_vlkn_command_buffer_execute(d, 4, invalidDeclaration, sizeof(invalidDeclaration), &badOffset) ==
               SVGA3_VLKN_ERROR_INVALID_PARAM);
+        CHECK(feedbackBounds(12).maximum == 0xbf800000u);
         const uint32_t captureMobOutput[] = {
             1275, 16, 2, 18, 2600, sizeof(declaration), 1206, 4, 2,
             1173, 16, 0, 25, 0, 48, 1152, 8, 3, 0, 1173, 4, 0, 1205, 4, 2,
         };
         CHECK(svga3_vlkn_command_buffer_execute(d, 4, captureMobOutput, sizeof(captureMobOutput), &badOffset) ==
               SVGA3_VLKN_SUCCESS);
+        CHECK(feedbackBounds(12).maximum == 0x3f800000u);
         CHECK(svga3_vlkn_surface_dma_download(d, 25, 0, nullptr, captured.data(), 128) == SVGA3_VLKN_SUCCESS);
         for (size_t i = 0; i < 12; ++i) CHECK(captured[i] == (i % 4 == 1 ? 0.0f : 1.0f));
         CHECK(packet(d, 1098, Svga3GbSid{25}) == SVGA3_VLKN_SUCCESS);

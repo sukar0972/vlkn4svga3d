@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include <algorithm>
 #include <limits>
 
 #ifdef SVGA3_TEST_SUBMIT_DRAWS
@@ -575,7 +576,127 @@ static bool staging_wrap_regression() {
   printf("staging wrap and context initialization: %s\n", ok ? "PASS" : "FAIL");
   return ok;
 }
+// Block-summarized index bounds match a brute-force scan of the buffer's
+// current contents after every kind of write, resize and ID reuse.
+// Changing the index width resets the summaries, so each width runs alone;
+// otherwise stale blocks would be discarded before they could be used.
+static bool index_bounds_regression(uint32_t eb) {
+  using Bounds=svga3_vlkn::VlknSurface::IndexBounds;
+  Svga3VlknConfig cfg{};cfg.enableValidationLayers=true;
+  auto *d=svga3_vlkn_device_create(&cfg);if(!d)return false;
+  bool ok=true;
+  constexpr uint32_t bytes=64*1024,sid=7,other=8;
+  uint32_t seed=12345;
+  auto next=[&]{seed=seed*1103515245u+12345u;return seed>>8;};
+  std::vector<uint8_t> data(bytes),source(bytes);
+  auto randomize=[&](std::vector<uint8_t> &v){
+    for(auto &b:v)b=uint8_t(next());
+    // Sprinkle restart values of both widths, including runs of them.
+    for(int i=0;i<400;++i){uint32_t at=next()%(bytes-8)&~3u;memset(&v[at],0xff,(next()&1)?2:4);}
+    memset(&v[4096],0xff,2048);
+  };
+  auto define=[&](uint32_t id){SVGA3dSize size{bytes,1,1};
+    return svga3_vlkn_surface_define(d,id,SVGA3D_SURFACE_HINT_INDEXBUFFER,SVGA3D_BUFFER,&size,1)==SVGA3_VLKN_SUCCESS;};
+  auto upload=[&](uint32_t id,const std::vector<uint8_t> &v,uint32_t at,uint32_t size){
+    SVGA3dBox box{at,0,0,size,1,1};
+    return svga3_vlkn_surface_dma_upload(d,id,0,&box,&v[at],size)==SVGA3_VLKN_SUCCESS;};
+  auto check=[&](const char *what,uint32_t first,uint32_t count,bool restart){
+    Bounds want{},got{};
+    const uint32_t cut=eb==2?0xffffu:0xffffffffu;
+    for(uint32_t i=0;i<count;++i){uint32_t v=0;memcpy(&v,&data[(first+i)*eb],eb);
+      if(restart&&v==cut)continue;
+      want.minimum=std::min(want.minimum,v);want.maximum=std::max(want.maximum,v);want.hasIndices=true;}
+    const auto st=d->surfaceMgr->getSurface(sid)->indexBounds(first*eb,count,eb,restart,got);
+    if(st==SVGA3_VLKN_SUCCESS&&got.hasIndices==want.hasIndices&&got.minimum==want.minimum&&got.maximum==want.maximum)return true;
+    printf("index bounds mismatch after %s: eb=%u first=%u count=%u restart=%d got=%u..%u/%d want=%u..%u/%d\n",
+           what,eb,first,count,restart,got.minimum,got.maximum,got.hasIndices,want.minimum,want.maximum,want.hasIndices);
+    return false;
+  };
+  // Every block, the whole buffer and random ranges. Running it before and
+  // after a change also leaves every block cached for the next one.
+  const uint32_t elements=bytes/eb;
+  auto verify=[&](const char *what,int ranges){
+    for(const bool restart:{false,true}){
+      if(!check(what,0,elements,restart))return false;
+      for(uint32_t block=0;block<elements;block+=256)if(!check(what,block,256,restart))return false;
+    }
+    for(int i=0;i<ranges;++i){
+      uint32_t first=next()%elements;
+      if(i%5==0)first=0;        // shared buffer drawn from its start
+      if(i%11==0)first=4096/eb; // inside the all-restart run
+      const uint32_t count=std::min(1+next()%((i&7)==0?elements:2048),elements-first);
+      if(!check(what,first,count,next()&1))return false;
+    }
+    return true;
+  };
+  randomize(data);randomize(source);
+  ok &= define(sid)&&define(other)&&upload(sid,data,0,bytes)&&upload(other,source,0,bytes)&&verify("full upload",3000);
+
+  // Partial writes, including one byte at block edges and hinted uploads
+  // while a recorded draw still owns the old allocation.
+  for(int i=0;ok&&i<64;++i){
+    const uint32_t size=i%4?1+next()%700:1,at=i%4?next()%(bytes-size):(next()%128)*512+(i%8?511:0);
+    for(uint32_t b=0;b<size;++b)data[at+b]=uint8_t(next());
+    auto *surface=d->surfaceMgr->getSurface(sid);
+    if(i%3==0){d->backend->getActiveCommandBuffer();surface->markBoundForDraw(d->backend->recordingSerial());}
+    surface->setUploadHints(false,i%6==0);
+    ok &= upload(sid,data,at,size);surface->setUploadHints(false,false);
+    ok = ok&&verify("partial upload",20);
+  }
+  if(ok){ // Discard while a draw is pending replaces the allocation.
+    randomize(data);
+    d->backend->getActiveCommandBuffer();
+    auto *surface=d->surfaceMgr->getSurface(sid);
+    surface->markBoundForDraw(d->backend->recordingSerial());
+    surface->setUploadHints(true,false);
+    ok &= upload(sid,data,0,bytes);surface->setUploadHints(false,false);
+    ok = ok&&verify("discarding upload",100);
+  }
+  auto copy=[&](uint32_t from,const std::vector<uint8_t> &v,uint32_t src,uint32_t dst,uint32_t size){
+    const std::vector<uint8_t> moved(v.begin()+src,v.begin()+src+size);
+    std::copy(moved.begin(),moved.end(),data.begin()+dst);
+    const SVGA3dCopyBox box{dst,0,0,size,1,1,src,0,0};
+    return d->surfaceMgr->copy(from,sid,&box,1)==SVGA3_VLKN_SUCCESS;
+  };
+  ok = ok&&copy(other,source,1000,30000,5000)&&verify("GPU copy from another buffer",100);
+  ok = ok&&copy(sid,data,0,40000,3000)&&verify("GPU copy within the buffer",100);
+  ok = ok&&copy(sid,data,2000,2300,9000)&&verify("overlapping copy within the buffer",100);
+
+  // Growing the allocation (legacy draws do this) must resize the summaries.
+  if(ok){
+    auto *surface=d->surfaceMgr->getSurface(sid);
+    const size_t before=surface->bufferSize();
+    ok &= surface->ensureBufferSize(before*4)==SVGA3_VLKN_SUCCESS&&surface->bufferSize()>=before*4;
+    ok = ok&&verify("buffer growth",100);
+    Bounds all{},tail{},past{};
+    const uint32_t grown=uint32_t(surface->bufferSize()/eb);
+    ok = ok&&surface->indexBounds(0,grown,eb,false,all)==SVGA3_VLKN_SUCCESS&&all.hasIndices&&all.minimum==0;
+    ok = ok&&surface->indexBounds((grown-512)*eb,512,eb,false,tail)==SVGA3_VLKN_SUCCESS&&
+         tail.hasIndices&&tail.minimum==0&&tail.maximum==0;
+    ok = ok&&surface->indexBounds((grown-1)*eb,2,eb,false,past)!=SVGA3_VLKN_SUCCESS;
+  }
+  // The same bytes read at the other width, then back again.
+  for(int i=0;ok&&i<2;++i){
+    Bounds otherWidth{};const uint32_t w=6-eb;
+    uint32_t low=UINT32_MAX,high=0;
+    for(uint32_t at=0;at<bytes;at+=w){uint32_t v=0;memcpy(&v,&data[at],w);low=std::min(low,v);high=std::max(high,v);}
+    ok &= d->surfaceMgr->getSurface(sid)->indexBounds(0,bytes/w,w,false,otherWidth)==SVGA3_VLKN_SUCCESS&&
+          otherWidth.minimum==low&&otherWidth.maximum==high;
+    ok = ok&&verify("index width change",20);
+  }
+  // A reused ID starts with no summaries, by redefinition or destruction.
+  randomize(data);
+  ok = ok&&define(sid)&&upload(sid,data,0,bytes)&&verify("redefinition",100);
+  randomize(data);
+  ok = ok&&svga3_vlkn_surface_destroy(d,sid)==SVGA3_VLKN_SUCCESS&&define(sid)&&upload(sid,data,0,bytes)&&verify("ID reuse",100);
+  d->contextMgr->clear();d->surfaceMgr->clear();d->backend->shutdown();
+  ok &= !d->backend->validationErrors();
+  svga3_vlkn_device_destroy(d);
+  printf("%u-byte index bounds follow uploads, copies, growth and ID reuse: %s\n",eb,ok?"PASS":"FAIL");
+  return ok;
+}
 int main() {
+  if (!index_bounds_regression(2) || !index_bounds_regression(4)) return 1;
   if (!gamma_and_relative_regression()) return 1;
   if (!constant_epoch_regression()) return 1;
   Svga3VlknConfig cfg{};
