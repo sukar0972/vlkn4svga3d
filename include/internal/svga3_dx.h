@@ -214,8 +214,14 @@ struct DxCachedPipeline {
     uint64_t serial = 0;
 };
 
+/* Object tables have 16-bit ids. Objects that own more memory are also counted. */
+constexpr uint32_t maxDxTableIds = UINT16_MAX - 2;
+constexpr size_t maxDxObjects = 4096;
+
 struct DxContext {
     std::array<uint32_t, 11> cotableMobs{};
+    // Table entries of blend, depth/stencil, rasterizer and stream-output objects.
+    std::array<std::unordered_map<uint32_t, std::vector<uint8_t>>, 11> definitions;
     std::vector<DxCachedPipeline> drawPipelines;
     uint64_t shaderGeneration = 0;
 
@@ -287,6 +293,8 @@ Svga3VlknStatus svga3_dx_sampler_cotable_transfer(::Svga3VlknDevice *dev, DxCont
                                                    uint32_t mob, uint32_t bytes, bool readback);
 Svga3VlknStatus svga3_dx_render_state(::Svga3VlknDevice *dev, DxContext &context, uint32_t cmd,
                                      const uint8_t *payload, size_t size);
+Svga3VlknStatus svga3_dx_query_cotable_transfer(::Svga3VlknDevice *dev, DxContext &context,
+                                               uint32_t mob, uint32_t bytes, bool readback);
 Svga3VlknStatus svga3_dx_query_command(::Svga3VlknDevice *dev, DxContext &context,
                                       uint32_t cmd, const uint8_t *payload, size_t size);
 void svga3_dx_accumulate_stream_output(DxContext &context, uint64_t written, uint64_t needed);
