@@ -915,11 +915,13 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
                 if (fragmentDepth) return false;
                 earlyDepth = true;
             }
-        } else if (op == 77 || op == 38 || op == 78 || op == 81) { // sincos, imul, udiv, umul
+        } else if (op == 77 || op == 38 || op == 78 || op == 81 || op == 107) {
+            // sincos, imul, udiv, umul, VMware idiv (sub-opcode 0 of 107, quotient only)
             size_t offset = 1;
             uint32_t mask = 0;
             for (size_t result = 0; result < 2; ++result) {
                 if (offset >= length) return false;
+                if (op == 107 && (ins[offset] == 0x0000d000) != (result == 1)) return false;
                 if (ins[offset] == 0x0000d000) {
                     ++offset;
                     continue;

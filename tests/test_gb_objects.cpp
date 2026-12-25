@@ -1172,6 +1172,41 @@ int main() {
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, releaseFaceShader, sizeof(releaseFaceShader), &badOffset) ==
           SVGA3_VLKN_SUCCESS);
 
+    // Mesa's signed division: VMware opcode 107, sub-opcode 0, null second result.
+    // -7 / 2, 7 / -2, INT_MIN / -1 and 5 / 0 give -3, -3, INT_MIN and -1.
+    std::array<uint32_t, 47> psSignedDivide = {
+        0x40, 47, 0x03000065, 0x001020f2, 0, 0x02000068, 1,
+        0x0e00006b, 0x001000f2, 0, 0x0000d000,
+        0x00004002, 0xfffffff9, 7, 0x80000000, 5, 0x00004002, 2, 0xfffffffe, 0xffffffff, 0,
+        0x0a000020, 0x001000f2, 0, 0x00100e46, 0, // ieq
+        0x00004002, 0xfffffffd, 0xfffffffd, 0x80000000, 0xffffffff,
+        0x0a000001, 0x001000f2, 0, 0x00100e46, 0, // and: 1.0 where equal
+        0x00004002, 0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000,
+        0x05000036, 0x001020f2, 0, 0x00100e46, 0, 0x0100003e,
+    };
+    const auto drawSignedDivide = [&] {
+        memcpy(page(ppnOf(60)) + 2800, psSignedDivide.data(), sizeof(psSignedDivide));
+        const uint32_t draw[] = {
+            1201, 12, 12, 2, sizeof(psSignedDivide), 1203, 16, 4, 12, 18, 2800, 1150, 8, 12, 2,
+            1152, 8, 3, 0,
+        };
+        const int result = svga3_vlkn_command_buffer_execute(d, 4, draw, sizeof(draw), &badOffset);
+        const uint32_t release[] = {1150, 8, 6, 2, 1202, 4, 12};
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, release, sizeof(release), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        return result;
+    };
+    CHECK(drawSignedDivide() == SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0xFFFFFFFFu);
+    psSignedDivide[7] |= 1u << 11; // DFRC shares the opcode but is not a division
+    CHECK(drawSignedDivide() != SVGA3_VLKN_SUCCESS);
+    psSignedDivide[7] &= ~(1u << 11);
+    psSignedDivide[8] = 0x0000d000; // null quotient, remainder in r0
+    psSignedDivide[9] = 0x001000f2;
+    psSignedDivide[10] = 0;
+    CHECK(drawSignedDivide() != SVGA3_VLKN_SUCCESS);
+
     if (d->backend->hasTransformFeedback()) {
         const Svga3GbDefineSurface feedback{25, svga3_vlkn::VlknSurface::streamOutputFlag, SVGA3D_BUFFER,
                                             1, 0, 0, {128, 1, 1}};

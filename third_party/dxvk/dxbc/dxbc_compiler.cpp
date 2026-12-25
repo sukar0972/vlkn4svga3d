@@ -2097,7 +2097,7 @@ namespace dxvk {
   
   
   void DxbcCompiler::emitVectorIdiv(const DxbcShaderInstruction& ins) {
-    // udiv has four operands:
+    // udiv and VMware's idiv have four operands:
     //    (dst0) Quotient destination register
     //    (dst1) Remainder destination register
     //    (src0) The first vector to compare
@@ -2128,6 +2128,28 @@ namespace dxvk {
     
     // Division by zero will return 0xffffffff for both results
     auto bvecId = getVectorTypeId({ DxbcScalarType::Bool, srcMask.popCount() });
+
+    if (ins.op == DxbcOpcode::VmwareIdiv) {
+      // VMware's signed division only defines the quotient. SPIR-V leaves both
+      // x / 0 and INT_MIN / -1 undefined, so divide by one in those cases:
+      // INT_MIN / 1 is the wrapped result, and x / 0 is replaced below.
+      const auto type = getVectorTypeId({ DxbcScalarType::Sint32, srcMask.popCount() });
+      const auto splat = [&] (int32_t v) { return emitBuildConstVeci32(v, v, v, v, srcMask).id; };
+      const uint32_t isZero = m_module.opIEqual(bvecId, src.at(1).id, splat(0));
+      const uint32_t overflows = m_module.opLogicalAnd(bvecId,
+        m_module.opIEqual(bvecId, src.at(0).id, splat(INT32_MIN)),
+        m_module.opIEqual(bvecId, src.at(1).id, splat(-1)));
+
+      DxbcRegisterValue quotient;
+      quotient.type = { DxbcScalarType::Sint32, srcMask.popCount() };
+      quotient.id = m_module.opSDiv(type, src.at(0).id,
+        m_module.opSelect(type, m_module.opLogicalOr(bvecId, isZero, overflows),
+          splat(1), src.at(1).id));
+      quotient.id = m_module.opSelect(type, isZero, splat(-1), quotient.id);
+
+      emitRegisterStore(ins.dst[0], quotient);
+      return;
+    }
 
     DxbcRegisterValue const0  = emitBuildConstVecu32( 0u,  0u,  0u,  0u, srcMask);
     DxbcRegisterValue constff = emitBuildConstVecu32(~0u, ~0u, ~0u, ~0u, srcMask);

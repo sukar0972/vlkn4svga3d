@@ -111,7 +111,7 @@ namespace dxvk {
       ENUM_NAME(DxbcOpcode::DclTemps);
       ENUM_NAME(DxbcOpcode::DclIndexableTemp);
       ENUM_NAME(DxbcOpcode::DclGlobalFlags);
-      ENUM_NAME(DxbcOpcode::Reserved0);
+      ENUM_NAME(DxbcOpcode::VmwareIdiv);
       ENUM_NAME(DxbcOpcode::Lod);
       ENUM_NAME(DxbcOpcode::Gather4);
       ENUM_NAME(DxbcOpcode::SamplePos);
