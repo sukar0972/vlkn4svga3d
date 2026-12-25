@@ -6,16 +6,16 @@
 
 An experimental Vulkan renderer for VMware SVGA3D, with a standalone C API and QEMU integration.
 
-The project translates legacy Direct3D 9-style graphics commands and shaders into Vulkan, allowing virtual machines using the VMware SVGA device to render through a host Vulkan driver.
+The project translates the VMware SVGA device's graphics commands and shaders into Vulkan: the newer DirectX 10-style protocol (VGPU10, `vlkn-dx`) by default, and the older Direct3D 9-style one (VGPU9). Virtual machines render through the host's Vulkan driver.
 
-Support is incomplete. DirectX 10/11 rendering is unsupported, and guest compatibility varies.
+Support is incomplete and guest compatibility varies. Linux guests get OpenGL 3.3 with `vlkn-dx=on` and OpenGL 2.1 with `vlkn-dx=off`.
 
 ## Performance
 
 | Renderer | glmark2 score¹ | Relative score |
 | --- | ---: | --- |
-| **vlkn4svga3d**, `vlkn-dx=on` | **745** | ████████████████████ |
-| **vlkn4svga3d**, `vlkn-dx=off` (default) | **368** | ██████████ |
+| **vlkn4svga3d**, `vlkn-dx=on` (default) | **745** | ████████████████████ |
+| **vlkn4svga3d**, `vlkn-dx=off` | **368** | ██████████ |
 | Mesa llvmpipe | 276 | ███████ |
 
 **Specs:** Intel Core i5-7500T · Intel HD Graphics 630 at default clocks · Proxmox VE 9.1 (Mesa 25.0.7) · Debian 12 guest · 2 vCPUs · 800×600.
@@ -73,6 +73,8 @@ The [QEMU integration guide](integrations/qemu/README.md) explains how to build 
 ```sh
 -device vmware-svga,vlkn=on
 ```
+
+Add `vlkn-dx=off` to use the older VGPU9 protocol if a guest has problems.
 
 This requires the project's QEMU patch. Migration and snapshots are unsupported.
 

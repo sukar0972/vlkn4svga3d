@@ -26,7 +26,7 @@ QEMU retains its existing legacy 2D and cursor handlers. Guest-memory transfers
 preflight RAM ranges and reject MMIO before copying; writes mark RAM dirty.
 Framebuffer presentation uses QEMU display callbacks. An end-of-batch submit
 allows work to overlap. Fence completion still waits for all earlier work.
-The default renderer uses the VGPU9 protocol.
+`vlkn=on` uses the VGPU10 protocol by default; see `vlkn-dx` below.
 
 `test_native.py` drives the real PCI device through qtest and QMP. It checks
 Vulkan framebuffer pixels, guest-RAM DMA in both directions, wrapped and
@@ -36,10 +36,11 @@ repeats after a full machine reset. It is a bare-metal protocol test, not a
 Linux desktop boot. Both paths use lavapipe with Vulkan synchronization
 validation; logs and results are retained in the output directory.
 
-`vlkn-dx=on` is experimental and defaults to off. It enables guest-backed
-objects and screen-target display. On Vulkan devices with the required features,
-it also advertises physical command buffers and SM4.1, which Linux vmwgfx and
-Mesa use to select VGPU10. The command and shader coverage is incomplete.
+`vlkn-dx` defaults to on. It enables guest-backed objects, screen-target
+display, physical command buffers and SM4.1, which Linux vmwgfx and Mesa use to
+select VGPU10. Command and shader coverage is incomplete. If the Vulkan device
+lacks a required feature, QEMU prints a warning and the device falls back to
+VGPU9. `vlkn-dx=off` selects VGPU9 directly.
 Matching screen targets can use QEMU's scanout directly as a linear Vulkan
 image. Other targets present via a GPU copy into the host scanout buffer.
 
