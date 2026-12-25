@@ -23,6 +23,7 @@
 #include <iostream>
 #include <vector>
 #include <set>
+#include <string>
 #include <cstring>
 #include <cmath>
 #include <cassert>
@@ -993,6 +994,126 @@ int main() {
                    "Unaligned framebuffer retains staging fallback");
         TEST_CHECK(backend->enableFramebufferImport(false) == SVGA3_VLKN_SUCCESS,
                    "Detach coherent import before freeing its owner");
+    }
+
+    // Issue #202: equal pixel size is not equal layout. Every displayable
+    // 32-bit format must reach an XRGB8888 scanout with its logical colors, on
+    // both a plain and an imported (direct GPU copy) framebuffer.
+    {
+        const size_t bytes = 65536;
+        std::unique_ptr<uint8_t, decltype(&std::free)> memory(
+            static_cast<uint8_t*>(std::aligned_alloc(bytes, bytes)), &std::free);
+        TEST_CHECK(memory != nullptr, "Allocate channel-order scanout");
+        constexpr uint32_t W = 60, H = 50, PITCH = 256, OFFSET = 4096, SID = 9930, GUARD = 0x5a5a5a5a;
+        const uint32_t xrgb[4] = {0x00ff0000, 0x0000ff00, 0x000000ff, 0x00ffffff};
+        const uint32_t bgra[4] = {0xffff0000, 0xff00ff00, 0xff0000ff, 0xffffffff};
+        const uint32_t rgba[4] = {0xff0000ff, 0xff00ff00, 0xffff0000, 0xffffffff};
+        const uint32_t rgb10[4] = {0xfff00000, 0xc00ffc00, 0xc00003ff, 0xffffffff};
+        const uint32_t bgr10[4] = {0xc00003ff, 0xc00ffc00, 0xfff00000, 0xffffffff};
+        const struct { SVGA3dSurfaceFormat format; const uint32_t *texels; const char *name; } formats[] = {
+            {SVGA3D_X8R8G8B8, bgra, "X8R8G8B8"},
+            {SVGA3D_A8R8G8B8, bgra, "A8R8G8B8"},
+            {SVGA3D_B8G8R8A8_UNORM, bgra, "B8G8R8A8_UNORM"},
+            {SVGA3D_B8G8R8X8_UNORM, bgra, "B8G8R8X8_UNORM"},
+            {SVGA3D_B8G8R8A8_UNORM_SRGB, bgra, "B8G8R8A8_UNORM_SRGB"},
+            {SVGA3D_R8G8B8A8_UNORM, rgba, "R8G8B8A8_UNORM"},
+            {SVGA3D_R8G8B8A8_TYPELESS, rgba, "R8G8B8A8_TYPELESS"},
+            {SVGA3D_R8G8B8A8_UNORM_SRGB, rgba, "R8G8B8A8_UNORM_SRGB"},
+            {SVGA3D_A2R10G10B10, rgb10, "A2R10G10B10"},
+            {SVGA3D_R10G10B10A2_UNORM, bgr10, "R10G10B10A2_UNORM"},
+        };
+        const SVGA3dSize size{2, 2, 1};
+        const SVGA3dSurfaceImageId source{SID, 0, 0};
+        const SVGASignedRect whole{0, 0, 2, 2};
+        for (const bool import : {false, true}) {
+            TEST_CHECK(backend->enableFramebufferImport(import) == SVGA3_VLKN_SUCCESS &&
+                       svga3_vlkn_device_set_framebuffer(dev, memory.get(), 0, bytes, W, H, PITCH, 32) == SVGA3_VLKN_SUCCESS &&
+                       svga3_vlkn_device_set_scanout_offset(dev, OFFSET) == SVGA3_VLKN_SUCCESS,
+                       (import ? "Select imported XRGB8888 scanout" : "Select plain XRGB8888 scanout"));
+            /* Each destination pixel (x, y) in [x0,x0+w) x [y0,y0+h) shows texel
+             * ((x-x0)*2/w, (y-y0)*2/h); everything else must stay untouched. */
+            auto shows = [&](uint32_t x0, uint32_t y0, uint32_t w, uint32_t h) {
+                if (svga3_vlkn_device_finish_presents(dev) != SVGA3_VLKN_SUCCESS) return false;
+                for (size_t word = 0; word < bytes / 4; ++word) {
+                    uint32_t actual; memcpy(&actual, memory.get() + word * 4, 4);
+                    const int64_t at = int64_t(word) - OFFSET / 4;
+                    const int64_t x = at % (PITCH / 4) - x0, y = at / (PITCH / 4) - y0;
+                    if (at >= 0 && x >= 0 && x < w && y >= 0 && y < h) {
+                        if ((actual & 0xffffff) != xrgb[(y * 2 / h) * 2 + x * 2 / w]) return false;
+                    } else if (actual != GUARD) return false;
+                }
+                return true;
+            };
+            auto clear = [&] { memset(memory.get(), 0x5a, bytes); };
+            for (const auto &f : formats) {
+                const std::string label = std::string(f.name) + (import ? " (imported): " : ": ");
+                TEST_CHECK(dev->surfaceMgr->defineSurface(SID, 0, f.format, &size, 1) == SVGA3_VLKN_SUCCESS &&
+                           dev->surfaceMgr->getSurface(SID)->dmaUpload(0, nullptr, f.texels, 8, false) == SVGA3_VLKN_SUCCESS,
+                           label + "define and upload red, green, blue, white");
+                clear();
+                TEST_CHECK(dev->surfaceMgr->present(SID, nullptr, 0, dev->guestMem.get()) == SVGA3_VLKN_SUCCESS &&
+                           shows(0, 0, 2, 2), label + "full PRESENT shows logical colors");
+                clear();
+                const SVGA3dCopyRect rows[]{{7, 9, 2, 1, 0, 0}, {7, 10, 2, 1, 0, 1}};
+                TEST_CHECK(dev->surfaceMgr->present(SID, rows, 2, dev->guestMem.get()) == SVGA3_VLKN_SUCCESS &&
+                           shows(7, 9, 2, 2), label + "merged PRESENT rectangles show logical colors");
+                clear();
+                const SVGASignedRect same{20, 30, 22, 32}, scaled{20, 30, 24, 34};
+                TEST_CHECK(dev->surfaceMgr->blitSurfaceToScreen(source, whole, 0, same, nullptr, 0, dev->guestMem.get()) ==
+                           SVGA3_VLKN_SUCCESS && shows(20, 30, 2, 2), label + "unscaled blit shows logical colors");
+                clear();
+                TEST_CHECK(dev->surfaceMgr->blitSurfaceToScreen(source, whole, 0, scaled, nullptr, 0, dev->guestMem.get()) ==
+                           SVGA3_VLKN_SUCCESS && shows(20, 30, 4, 4), label + "scaled blit shows logical colors");
+            }
+            /* The converted copy runs on the CPU. It must land after an earlier
+             * queued GPU copy to the same pixels and before a later one. */
+            const uint32_t black[4] = {0xff000000, 0xff000000, 0xff000000, 0xff000000};
+            TEST_CHECK(dev->surfaceMgr->defineSurface(SID, 0, SVGA3D_R8G8B8A8_UNORM, &size, 1) == SVGA3_VLKN_SUCCESS &&
+                       dev->surfaceMgr->defineSurface(SID + 1, 0, SVGA3D_A8R8G8B8, &size, 1) == SVGA3_VLKN_SUCCESS &&
+                       dev->surfaceMgr->getSurface(SID)->dmaUpload(0, nullptr, rgba, 8, false) == SVGA3_VLKN_SUCCESS &&
+                       dev->surfaceMgr->getSurface(SID + 1)->dmaUpload(0, nullptr, black, 8, false) == SVGA3_VLKN_SUCCESS,
+                       "Define converted and directly copied sources");
+            clear();
+            TEST_CHECK(dev->surfaceMgr->present(SID + 1, nullptr, 0, dev->guestMem.get()) == SVGA3_VLKN_SUCCESS &&
+                       dev->surfaceMgr->present(SID, nullptr, 0, dev->guestMem.get()) == SVGA3_VLKN_SUCCESS &&
+                       shows(0, 0, 2, 2), "Converted PRESENT lands after an earlier direct PRESENT");
+            TEST_CHECK(dev->surfaceMgr->getSurface(SID + 1)->dmaUpload(0, nullptr, bgra, 8, false) == SVGA3_VLKN_SUCCESS &&
+                       dev->surfaceMgr->getSurface(SID)->dmaUpload(0, nullptr, black, 8, false) == SVGA3_VLKN_SUCCESS &&
+                       dev->surfaceMgr->present(SID, nullptr, 0, dev->guestMem.get()) == SVGA3_VLKN_SUCCESS &&
+                       dev->surfaceMgr->present(SID + 1, nullptr, 0, dev->guestMem.get()) == SVGA3_VLKN_SUCCESS &&
+                       shows(0, 0, 2, 2), "Later direct PRESENT replaces a converted one");
+            /* No defined XRGB8888 meaning: report it instead of showing raw bits. */
+            for (const auto format : {SVGA3D_R16G16_UNORM, SVGA3D_R32_FLOAT, SVGA3D_R8G8B8A8_SNORM, SVGA3D_R11G11B10_FLOAT}) {
+                clear();
+                const SVGASignedRect scaled{0, 0, 4, 4};
+                TEST_CHECK(dev->surfaceMgr->defineSurface(SID, 0, format, &size, 1) == SVGA3_VLKN_SUCCESS &&
+                           dev->surfaceMgr->present(SID, nullptr, 0, dev->guestMem.get()) == SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT &&
+                           dev->surfaceMgr->blitSurfaceToScreen(source, whole, 0, scaled, nullptr, 0, dev->guestMem.get()) ==
+                               SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT && shows(0, 0, 0, 0),
+                           "Four-byte format without a scanout conversion is rejected and writes nothing");
+            }
+        }
+        TEST_CHECK(svga3_vlkn_device_set_framebuffer(dev, qemuFb.data(), 0, qemuFb.size()*4, FB_W, FB_H, FB_W*4, 4) == SVGA3_VLKN_SUCCESS &&
+                   backend->enableFramebufferImport(false) == SVGA3_VLKN_SUCCESS, "Release channel-order scanout");
+    }
+
+    // Issue #203: the cap limits new views, not the use of cached ones.
+    {
+        constexpr uint32_t SID = 9940, layers = svga3_vlkn::SVGA3_MAX_RT_VIEWS;
+        const SVGA3dSize size{4, 4, 1};
+        TEST_CHECK(dev->surfaceMgr->defineSurfaceV2(SID, SVGA3D_SURFACE_HINT_RENDERTARGET, SVGA3D_A8R8G8B8, 1,
+                       SVGA3D_TEX_FILTER_NONE, &size, 1, layers) == SVGA3_VLKN_SUCCESS, "Define 256-layer render target");
+        auto *target = dev->surfaceMgr->getSurface(SID);
+        std::vector<VkImageView> views;
+        for (uint32_t layer = 0; layer < layers; ++layer) views.push_back(target->getRenderTargetView(0, layer));
+        TEST_CHECK(std::set<VkImageView>(views.begin(), views.end()).size() == layers && !std::count(views.begin(), views.end(), VK_NULL_HANDLE),
+                   "Fill the render target view cache with distinct views");
+        bool hits = true;
+        for (uint32_t layer = 0; layer < layers; ++layer) hits &= target->getRenderTargetView(0, layer) == views[layer];
+        TEST_CHECK(hits, "A full view cache still returns every cached view");
+        TEST_CHECK(target->getRenderTargetView(0, 0, true) == VK_NULL_HANDLE, "A miss in a full view cache obeys the cap");
+        TEST_CHECK(target->getRenderTargetView(1, 0) == VK_NULL_HANDLE && target->getRenderTargetView(0, layers) == VK_NULL_HANDLE,
+                   "Out-of-range mip and layer stay rejected");
     }
 
     // A failed completion wait must retain the pending command buffer and

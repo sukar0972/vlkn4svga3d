@@ -1131,14 +1131,15 @@ VkImageView VlknSurface::getRenderTargetView(uint32_t mip, uint32_t face, bool s
     if (mip >= m_mipLevels || face >= (isVolumeImage() ? m_mips[mip].depth : m_arrayLayers)) {
         return VK_NULL_HANDLE;
     }
-    /* Bound the view cache: each entry holds a driver-side VkImageView. */
-    if (m_rtViews.size() >= SVGA3_MAX_RT_VIEWS) {
-        return VK_NULL_HANDLE;
-    }
     uint64_t key = ((uint64_t)mip << 32) | (uint64_t)face | (uint64_t(srgb) << 62);
     auto it = m_rtViews.find(key);
     if (it != m_rtViews.end()) {
         return it->second;
+    }
+    /* Bound the view cache: each entry holds a driver-side VkImageView. Only
+     * a new view counts against the cap; cached ones stay usable at it. */
+    if (m_rtViews.size() >= SVGA3_MAX_RT_VIEWS) {
+        return VK_NULL_HANDLE;
     }
 
     VkImageViewCreateInfo viewInfo = {};
@@ -2941,6 +2942,60 @@ Svga3VlknStatus VlknSurfaceManager::generateMipmaps(uint32_t sid, SVGA3dTextureF
 }
 
 namespace {
+/* How a surface's stored pixels become scanout pixels. A 32-bit scanout is
+ * XRGB8888, i.e. B,G,R,X bytes; equal pixel size alone does not make a
+ * format displayable. */
+enum class ScanoutConversion { Unsupported, Copy, SwapRedBlue, Rgb10, Bgr10 };
+
+ScanoutConversion scanoutConversion(const VlknSurface &surface, size_t scanoutBpp) {
+    const size_t bpp = svga3_format_bytes_per_pixel(surface.svgaFormat());
+    if (!bpp || bpp != scanoutBpp || surface.isDepthStencil() ||
+        svga3_format_is_compressed(surface.svgaFormat())) return ScanoutConversion::Unsupported;
+    if (scanoutBpp != 4) return ScanoutConversion::Copy;
+    switch (surface.vkFormat()) {
+        case VK_FORMAT_B8G8R8A8_UNORM:
+        case VK_FORMAT_B8G8R8A8_SRGB: return ScanoutConversion::Copy;
+        case VK_FORMAT_R8G8B8A8_UNORM:
+        case VK_FORMAT_R8G8B8A8_SRGB: return ScanoutConversion::SwapRedBlue;
+        case VK_FORMAT_A2R10G10B10_UNORM_PACK32: return ScanoutConversion::Rgb10;
+        case VK_FORMAT_A2B10G10R10_UNORM_PACK32: return ScanoutConversion::Bgr10;
+        default: return ScanoutConversion::Unsupported;
+    }
+}
+
+template <typename Convert>
+void convertPixels(uint8_t *dst, const uint8_t *src, size_t count, Convert convert) {
+    for (size_t i = 0; i < count; ++i) {
+        uint32_t value;
+        memcpy(&value, src + i * 4, 4);
+        value = convert(value);
+        memcpy(dst + i * 4, &value, 4);
+    }
+}
+
+void copyScanoutPixels(uint8_t *dst, const uint8_t *src, size_t count, size_t bpp, ScanoutConversion conversion) {
+    const auto narrow = [](uint32_t v) { return ((v & 0x3ff) * 255 + 511) / 1023; };
+    switch (conversion) {
+        case ScanoutConversion::SwapRedBlue:
+            convertPixels(dst, src, count, [](uint32_t v) {
+                return (v & 0xff00ff00u) | ((v >> 16) & 0xff) | ((v & 0xff) << 16);
+            });
+            break;
+        case ScanoutConversion::Rgb10:
+            convertPixels(dst, src, count, [&](uint32_t v) {
+                return (v >> 30) * 0x55000000u | narrow(v >> 20) << 16 | narrow(v >> 10) << 8 | narrow(v);
+            });
+            break;
+        case ScanoutConversion::Bgr10:
+            convertPixels(dst, src, count, [&](uint32_t v) {
+                return (v >> 30) * 0x55000000u | narrow(v) << 16 | narrow(v >> 10) << 8 | narrow(v >> 20);
+            });
+            break;
+        default:
+            memcpy(dst, src, count * bpp);
+    }
+}
+
 /* The whole framebuffer imported as one buffer, shared by presents and DMAs
  * so they never re-import each other's range. */
 VkBuffer importedFramebuffer(VlknBackend *backend, const FramebufferInfo &fb, size_t &usable) {
@@ -2952,16 +3007,13 @@ VkBuffer importedFramebuffer(VlknBackend *backend, const FramebufferInfo &fb, si
 
 // A coherent imported framebuffer is the transfer destination itself. Only
 // single rectangles use this path: no scaling, conversion or overlapping GPU
-// writes, and no dependency on staging memory or its allocation epoch.
+// writes, and no dependency on staging memory or its allocation epoch. The copy
+// moves raw texels, so only formats already laid out as XRGB8888 qualify.
 bool directPresentation(VlknBackend *backend, VlknSurface *surface,
                         uint32_t mip, uint32_t face, const FramebufferInfo &fb,
                         const SVGA3dCopyRect &rect, Svga3VlknStatus &status) {
     if (!surface->image() || backend->isRenderPassActive() || fb.bpp != 4 || fb.pitch % 4 || fb.scanoutOffset % 4 ||
-        surface->isDepthStencil() || surface->isVolumeImage() ||
-        (surface->vkFormat() != VK_FORMAT_B8G8R8A8_UNORM &&
-         surface->vkFormat() != VK_FORMAT_R8G8B8A8_UNORM &&
-         surface->vkFormat() != VK_FORMAT_B8G8R8A8_SRGB &&
-         surface->vkFormat() != VK_FORMAT_R8G8B8A8_SRGB)) return false;
+        surface->isVolumeImage() || scanoutConversion(*surface, 4) != ScanoutConversion::Copy) return false;
     if (uint64_t(rect.y + rect.h - 1) * fb.pitch + uint64_t(rect.x + rect.w) * 4 > fb.scanoutSize())
         return false;
     size_t usable = 0;
@@ -3023,35 +3075,21 @@ bool mergePresentationRect(SVGA3dCopyRect &a, const SVGA3dCopyRect &b) {
     return true;
 }
 
-// Collapse tightly packed rows into one memcpy, retaining a pitched fallback.
-bool copyPresentationRect(uint8_t *dst, size_t dstSize, size_t dstPitch, size_t dstBpp,
-                          const uint8_t *src, size_t srcPitch, size_t srcBpp,
+// Collapse tightly packed rows into one copy, retaining a pitched fallback.
+bool copyPresentationRect(uint8_t *dst, size_t dstSize, size_t dstPitch,
+                          const uint8_t *src, size_t srcPitch, size_t bpp, ScanoutConversion conversion,
                           const SVGA3dCopyRect &r, PerformanceCounters *counters) {
-    if (srcBpp != dstBpp) return false;
-    const size_t pixelBytes = srcBpp;
-    const uint64_t first = uint64_t(r.y) * dstPitch + uint64_t(r.x) * dstBpp;
-    const uint64_t last = uint64_t(r.y + r.h - 1) * dstPitch + uint64_t(r.x + r.w - 1) * dstBpp;
-    if (last > dstSize || pixelBytes > dstSize - last) return false;
+    const uint64_t first = uint64_t(r.y) * dstPitch + uint64_t(r.x) * bpp;
+    const uint64_t last = uint64_t(r.y + r.h - 1) * dstPitch + uint64_t(r.x + r.w - 1) * bpp;
+    if (last > dstSize || bpp > dstSize - last) return false;
     dst += size_t(first);
-    src += size_t(r.srcy) * srcPitch + size_t(r.srcx) * srcBpp;
-    const size_t rowBytes = size_t(r.w) * pixelBytes;
-    if (srcBpp == dstBpp && srcPitch == rowBytes && dstPitch == rowBytes) {
-        memcpy(dst, src, rowBytes * r.h);
-        if (counters) { counters->framebufferCopyBytes += rowBytes * r.h; ++counters->framebufferCopyCalls; }
-    } else {
-        for (uint32_t y = 0; y < r.h; ++y) {
-            if (srcBpp == dstBpp) {
-                memcpy(dst, src, rowBytes);
-                if (counters) ++counters->framebufferCopyCalls;
-            } else {
-                for (uint32_t x = 0; x < r.w; ++x)
-                    memcpy(dst + size_t(x) * dstBpp, src + size_t(x) * srcBpp, pixelBytes);
-                if (counters) counters->framebufferCopyCalls += r.w;
-            }
-            if (counters) counters->framebufferCopyBytes += rowBytes;
-            if (y + 1 < r.h) { dst += dstPitch; src += srcPitch; }
-        }
-    }
+    src += size_t(r.srcy) * srcPitch + size_t(r.srcx) * bpp;
+    const size_t rowBytes = size_t(r.w) * bpp;
+    const bool packed = srcPitch == rowBytes && dstPitch == rowBytes;
+    const size_t runs = packed ? 1 : r.h, pixels = packed ? size_t(r.w) * r.h : r.w;
+    for (size_t y = 0; y < runs; ++y)
+        copyScanoutPixels(dst + y * dstPitch, src + y * srcPitch, pixels, bpp, conversion);
+    if (counters) { counters->framebufferCopyBytes += rowBytes * r.h; counters->framebufferCopyCalls += runs; }
     return true;
 }
 }
@@ -3079,10 +3117,10 @@ Svga3VlknStatus VlknSurfaceManager::blitSurfaceToScreen(const SVGA3dSurfaceImage
 
     if (guestMem && guestMem->getFramebuffer().hva) {
         const auto &fb = guestMem->getFramebuffer();
-        const size_t bpp = svga3_format_bytes_per_pixel(surf->svgaFormat());
-        const size_t dstBpp = fb.bpp;
-        if (!bpp || bpp != dstBpp) return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
-        const size_t dstPitch = fb.pitch ? fb.pitch : static_cast<size_t>(fb.width) * dstBpp;
+        const size_t bpp = fb.bpp;
+        const auto conversion = scanoutConversion(*surf, bpp);
+        if (conversion == ScanoutConversion::Unsupported) return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
+        const size_t dstPitch = fb.pitch ? fb.pitch : static_cast<size_t>(fb.width) * bpp;
 
         /* Clip in screen coordinates before readback. Use wide signed values
          * so negative origins and extreme guest rectangle endpoints are safe. */
@@ -3104,18 +3142,25 @@ Svga3VlknStatus VlknSurfaceManager::blitSurfaceToScreen(const SVGA3dSurfaceImage
             auto st=surf->dmaDownloadToStaging(srcImage.mipmap,&box,&mapped,&pitch,lock,srcImage.face);
             if (st!=SVGA3_VLKN_SUCCESS) return st;
             if (counters) counters->readbackBytes += size_t(sw)*sh*bpp;
+            std::vector<size_t> columns; std::vector<uint8_t> row;
             auto copy=[&](int64_t l,int64_t t,int64_t r,int64_t b) {
                 l=std::max({l,dx,int64_t(0)}); t=std::max({t,dy,int64_t(0)});
                 r=std::min({r,dx+dw,int64_t(fb.width)}); b=std::min({b,dy+dh,int64_t(fb.height)});
                 if (r<=l || b<=t) return true;
-                uint64_t last=uint64_t(b-1)*dstPitch+uint64_t(r)*dstBpp;
+                uint64_t last=uint64_t(b-1)*dstPitch+uint64_t(r)*bpp;
                 if (last>fb.scanoutSize()) return false;
                 auto *src=static_cast<const uint8_t*>(mapped);
-                for (int64_t y=t;y<b;++y) for (int64_t x=l;x<r;++x) {
-                    size_t ix=size_t((x-dx)*sw/dw), iy=size_t((y-dy)*sh/dh);
-                    memcpy(fb.scanoutHva()+size_t(y)*dstPitch+size_t(x)*bpp,src+iy*pitch+ix*bpp,bpp);
+                /* Gather each row, then convert it as a whole. */
+                const size_t count=size_t(r-l);
+                columns.resize(count); row.resize(count*bpp);
+                for (size_t x=0;x<count;++x) columns[x]=size_t((l+int64_t(x)-dx)*sw/dw)*bpp;
+                for (int64_t y=t;y<b;++y) {
+                    const uint8_t *line=src+size_t((y-dy)*sh/dh)*pitch;
+                    if (bpp==4) for (size_t x=0;x<count;++x) memcpy(&row[x*4],line+columns[x],4);
+                    else for (size_t x=0;x<count;++x) memcpy(&row[x*bpp],line+columns[x],bpp);
+                    copyScanoutPixels(fb.scanoutHva()+size_t(y)*dstPitch+size_t(l)*bpp,row.data(),count,bpp,conversion);
                 }
-                if (counters) { counters->framebufferCopyBytes+=size_t(r-l)*(b-t)*bpp; counters->framebufferCopyCalls+=size_t(r-l)*(b-t); }
+                if (counters) { counters->framebufferCopyBytes+=count*size_t(b-t)*bpp; counters->framebufferCopyCalls+=size_t(b-t); }
                 guestMem->notifyDisplayUpdate(int32_t(l),int32_t(t),int32_t(r-l),int32_t(b-t));
                 return true;
             };
@@ -3199,8 +3244,8 @@ Svga3VlknStatus VlknSurfaceManager::blitSurfaceToScreen(const SVGA3dSurfaceImage
         forEachRect([&](int64_t l, int64_t t, int64_t r, int64_t b) {
             const SVGA3dCopyRect rect{uint32_t(l), uint32_t(t), uint32_t(r-l), uint32_t(b-t),
                                      uint32_t(l-left), uint32_t(t-top)};
-            if (!copyPresentationRect(scanoutBase, scanoutSz, dstPitch, dstBpp,
-                                      static_cast<const uint8_t *>(mappedData), rowPitch, bpp, rect, counters)) {
+            if (!copyPresentationRect(scanoutBase, scanoutSz, dstPitch, static_cast<const uint8_t *>(mappedData),
+                                      rowPitch, bpp, conversion, rect, counters)) {
                 boundsValid = false; return;
             }
             guestMem->notifyDisplayUpdate(int32_t(l), int32_t(t), int32_t(r-l), int32_t(b-t));
@@ -3259,11 +3304,10 @@ Svga3VlknStatus VlknSurfaceManager::present(uint32_t sid,
     const auto &fb = guestMem->getFramebuffer();
     const uint32_t surfW = surf->width(), surfH = surf->height();
     const uint32_t dstW = fb.width ? fb.width : surfW, dstH = fb.height ? fb.height : surfH;
-    const size_t bpp = svga3_format_bytes_per_pixel(surf->svgaFormat());
-    const size_t dstBpp = fb.bpp ? fb.bpp : 4;
-    if (!bpp || bpp != dstBpp || surf->isDepthStencil() || svga3_format_is_compressed(surf->svgaFormat()))
-        return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
-    const size_t dstPitch = fb.pitch ? fb.pitch : size_t(dstW) * dstBpp;
+    const size_t bpp = fb.bpp ? fb.bpp : 4;
+    const auto conversion = scanoutConversion(*surf, bpp);
+    if (conversion == ScanoutConversion::Unsupported) return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
+    const size_t dstPitch = fb.pitch ? fb.pitch : size_t(dstW) * bpp;
 
     // Stream clipped rectangles without allocations. Only neighboring writes
     // with identical mappings may merge; different source mappings retain order.
@@ -3310,8 +3354,8 @@ Svga3VlknStatus VlknSurfaceManager::present(uint32_t sid,
     forEachRect([&](SVGA3dCopyRect r) {
         const uint32_t x = r.x, y = r.y;
         r.srcx -= left; r.srcy -= top;
-        if (!copyPresentationRect(fb.scanoutHva(), fb.scanoutSize(), dstPitch, dstBpp,
-                                  static_cast<const uint8_t *>(mappedData), rowPitch, bpp, r, counters)) {
+        if (!copyPresentationRect(fb.scanoutHva(), fb.scanoutSize(), dstPitch, static_cast<const uint8_t *>(mappedData),
+                                  rowPitch, bpp, conversion, r, counters)) {
             boundsValid = false; return;
         }
         guestMem->notifyDisplayUpdate(x, y, r.w, r.h);

@@ -73,6 +73,16 @@ int main() {
     CHECK(created>256 && peak<=256);
     dev->contextMgr->clear(); CHECK(live==0);
     dispatch.vkCreateGraphicsPipelines=savedCreate; dispatch.vkDestroyPipeline=savedDestroy; dispatch.vkCmdSetStencilReference=savedReference;
+    // A full render-target view cache serves cached keys and refuses only new ones.
+    dev->surfaceMgr->clear();
+    const uint32_t layers=svga3_vlkn::SVGA3_MAX_RT_VIEWS;
+    CHECK(dev->surfaceMgr->defineSurfaceV2(1,SVGA3D_SURFACE_HINT_RENDERTARGET,SVGA3D_A8R8G8B8,1,SVGA3D_TEX_FILTER_NONE,&size,1,layers)==SVGA3_VLKN_SUCCESS);
+    auto *target=dev->surfaceMgr->getSurface(1);
+    const auto first=target->getRenderTargetView(0,0);
+    for (uint32_t layer=0;layer<layers;++layer) CHECK(target->getRenderTargetView(0,layer));
+    CHECK(first && target->getRenderTargetView(0,0)==first);
+    CHECK(!target->getRenderTargetView(0,0,true));
+    CHECK(!target->getRenderTargetView(1,0) && !target->getRenderTargetView(0,layers));
     svga3_vlkn_device_destroy(dev);
-    std::puts("Configured context/surface capacity, dynamic stencil state and bounded pipelines: PASS");
+    std::puts("Configured context/surface capacity, dynamic stencil state, bounded pipelines and view cache: PASS");
 }

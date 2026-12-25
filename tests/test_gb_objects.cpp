@@ -7,7 +7,9 @@
 #include "validation_check.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <vector>
 
 static unsigned failures;
@@ -1752,6 +1754,46 @@ int main() {
     CHECK(packet(d, 1127, Svga3GbUpdateScreenTarget{0, 0, 0, 32, 32}) == SVGA3_VLKN_SUCCESS);
     CHECK(fb[9 * 32 + 9] == 0 && fb[31 * 32 + 31] == 0);
     CHECK(packet(d, 1126, Svga3GbBindScreenTarget{0, {10, 0, 0}}) == SVGA3_VLKN_SUCCESS);
+
+    /* Issue #202: an RGBA screen target cannot alias or be copied raw into
+     * the XRGB8888 scanout, even when a BGRA one could be. */
+    {
+        constexpr size_t bytes = 65536;
+        std::unique_ptr<uint32_t, decltype(&std::free)> scanout(
+            static_cast<uint32_t *>(std::aligned_alloc(bytes, bytes)), &std::free);
+        CHECK(d->backend->enableFramebufferImport(true) == SVGA3_VLKN_SUCCESS);
+        CHECK(svga3_vlkn_device_set_framebuffer(d, scanout.get(), 0, bytes, 32, 32, 32 * 4, 32) == SVGA3_VLKN_SUCCESS);
+        const uint32_t expected[4] = {0x00ff0000, 0x0000ff00, 0x000000ff, 0x00ffffff};
+        const struct { uint32_t format; uint32_t texels[4]; } targets[] = {
+            {SVGA3D_B8G8R8A8_UNORM, {0xffff0000, 0xff00ff00, 0xff0000ff, 0xffffffff}},
+            {SVGA3D_R8G8B8A8_UNORM, {0xff0000ff, 0xff00ff00, 0xffff0000, 0xffffffff}},
+            {SVGA3D_R8G8B8A8_UNORM_SRGB, {0xff0000ff, 0xff00ff00, 0xffff0000, 0xffffffff}},
+        };
+        for (const auto &target : targets) {
+            const bool bgra = target.format == SVGA3D_B8G8R8A8_UNORM;
+            const Svga3GbDefineSurface define{28, uint32_t(SVGA3D_SURFACE_SCREENTARGET), target.format, 1, 0, 0, {32, 32, 1}};
+            CHECK(packet(d, 1097, define) == SVGA3_VLKN_SUCCESS);
+            std::vector<uint32_t> pixels(32 * 32);
+            for (size_t i = 0; i < pixels.size(); ++i) pixels[i] = target.texels[(i / 32 / 16) * 2 + i % 32 / 16];
+            CHECK(svga3_vlkn_surface_dma_upload(d, 28, 0, nullptr, pixels.data(), 32 * 4) == SVGA3_VLKN_SUCCESS);
+            memset(scanout.get(), 0, bytes);
+            CHECK(packet(d, 1126, Svga3GbBindScreenTarget{0, {28, 0, 0}}) == SVGA3_VLKN_SUCCESS);
+            const bool aliased = d->surfaceMgr->getSurface(28)->isScanoutImage();
+            printf("screen target format %u: %s\n", target.format, aliased ? "direct scanout image" : "presented by copy");
+            CHECK(bgra || !aliased);
+            CHECK(packet(d, 1127, Svga3GbUpdateScreenTarget{0, 0, 0, 32, 32}) == SVGA3_VLKN_SUCCESS);
+            CHECK(svga3_vlkn_device_finish_presents(d) == SVGA3_VLKN_SUCCESS);
+            bool matches = true;
+            for (size_t i = 0; i < pixels.size(); ++i)
+                matches &= (scanout.get()[i] & 0xffffff) == expected[(i / 32 / 16) * 2 + i % 32 / 16];
+            CHECK(matches);
+            CHECK(packet(d, 1126, Svga3GbBindScreenTarget{0, {SVGA3D_INVALID_ID, 0, 0}}) == SVGA3_VLKN_SUCCESS);
+            CHECK(packet(d, 1098, Svga3GbSid{28}) == SVGA3_VLKN_SUCCESS);
+        }
+        CHECK(svga3_vlkn_device_set_framebuffer(d, fb.data(), 0xE0000000ull, fb.size() * 4, 32, 32, 32 * 4, 32) == SVGA3_VLKN_SUCCESS);
+        CHECK(d->backend->enableFramebufferImport(false) == SVGA3_VLKN_SUCCESS);
+        CHECK(packet(d, 1126, Svga3GbBindScreenTarget{0, {10, 0, 0}}) == SVGA3_VLKN_SUCCESS);
+    }
 
     /* MOB accesses stop at the declared size, not the end of the last page. */
     Svga3GbDefineMob64 odd{5, SVGA3D_MOBFMT_PT64_0, ppnOf(60), 100};
