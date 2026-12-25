@@ -41,6 +41,8 @@ size_t svga3_format_bytes_per_pixel(SVGA3dSurfaceFormat format) {
         case SVGA3D_ALPHA8:
         case SVGA3D_R8_UNORM:
         case SVGA3D_R8_SNORM:
+        case SVGA3D_R8_UINT:
+        case SVGA3D_R8_SINT:
             return 1;
 
         case SVGA3D_R5G6B5:
@@ -62,6 +64,10 @@ size_t svga3_format_bytes_per_pixel(SVGA3dSurfaceFormat format) {
         case SVGA3D_R16_UNORM:
         case SVGA3D_R16_SNORM:
         case SVGA3D_R8G8_SNORM:
+        case SVGA3D_R8G8_UINT:
+        case SVGA3D_R8G8_SINT:
+        case SVGA3D_R16_UINT:
+        case SVGA3D_R16_SINT:
         case SVGA3D_R16_FLOAT:
         case SVGA3D_D16_UNORM:
             return 2;
@@ -101,6 +107,12 @@ size_t svga3_format_bytes_per_pixel(SVGA3dSurfaceFormat format) {
         case SVGA3D_R10G10B10A2_UNORM:
         case SVGA3D_R16G16_FLOAT:
         case SVGA3D_R16G16_SNORM:
+        case SVGA3D_R8G8B8A8_UINT:
+        case SVGA3D_R8G8B8A8_SINT:
+        case SVGA3D_R16G16_UINT:
+        case SVGA3D_R16G16_SINT:
+        case SVGA3D_R32_UINT:
+        case SVGA3D_R32_SINT:
         case SVGA3D_R16G16_UNORM:
         case SVGA3D_R8G8B8A8_SNORM:
             return 4;
@@ -111,15 +123,23 @@ size_t svga3_format_bytes_per_pixel(SVGA3dSurfaceFormat format) {
         case SVGA3D_R16G16B16A16_FLOAT:
         case SVGA3D_D32_FLOAT_S8X24_UINT:
         case SVGA3D_R16G16B16A16_SNORM:
+        case SVGA3D_R16G16B16A16_UINT:
+        case SVGA3D_R16G16B16A16_SINT:
+        case SVGA3D_R32G32_UINT:
+        case SVGA3D_R32G32_SINT:
         case SVGA3D_R16G16B16A16_UNORM:
         case SVGA3D_R32G32_FLOAT:
             return 8;
 
         case SVGA3D_R32G32B32_FLOAT:
+        case SVGA3D_R32G32B32_UINT:
+        case SVGA3D_R32G32B32_SINT:
             return 12;
 
         case SVGA3D_ARGB_S23E8:
         case SVGA3D_R32G32B32A32_FLOAT:
+        case SVGA3D_R32G32B32A32_UINT:
+        case SVGA3D_R32G32B32A32_SINT:
             return 16;
 
         case SVGA3D_DXT1:

@@ -213,6 +213,12 @@ public:
     bool bresenhamLines() const { return m_bresenhamLines; }
     bool customBorderColors() const { return m_customBorderColors; }
     bool imageFormatList() const { return m_imageFormatList; }
+    // Largest per-instance vertex step; 1 without the divisor extension.
+    uint32_t maxInstanceDivisor() const { return m_maxInstanceDivisor; }
+    // Mirror-once addressing; devices without it clamp to the edge.
+    VkSamplerAddressMode mirrorOnceAddressMode() const {
+        return m_mirrorClampToEdge ? VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    }
     const VkPhysicalDeviceMemoryProperties& memoryProperties() const { return m_memProps; }
     VkDescriptorPool descriptorPool() const { return m_descriptorPool; }
 
@@ -295,6 +301,8 @@ private:
     bool m_bresenhamLines = false;
     bool m_customBorderColors = false;
     bool m_imageFormatList = false;
+    bool m_mirrorClampToEdge = false;
+    uint32_t m_maxInstanceDivisor = 1;
     VkDeviceSize m_hostImportAlignment = 0;
     bool m_allowFramebufferImport = false;
     const void *m_scanoutImagePointer = nullptr;

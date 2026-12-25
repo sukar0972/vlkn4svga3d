@@ -106,8 +106,9 @@ Svga3VlknStatus defineSampler(const VlknBackend &backend, DxContext &context, co
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
     if ((wire.filter & compare) && (wire.comparison < 1 || wire.comparison > 8))
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
-    constexpr std::array address = {VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT,
-        VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER};
+    const std::array address = {VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT,
+        VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
+        backend.mirrorOnceAddressMode()};
     const auto valid = [&](uint8_t mode) { return mode >= 1 && mode <= address.size(); };
     if (!valid(wire.u) || !valid(wire.v) || !valid(wire.w))
         return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
@@ -135,9 +136,7 @@ Svga3VlknStatus defineSampler(const VlknBackend &backend, DxContext &context, co
         else if (wire.border == std::array<float, 4>{1, 1, 1, 1})
             sampler.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
         else if (backend.customBorderColors()) {
-            for (float value : wire.border) {
-                if (!std::isfinite(value)) return SVGA3_VLKN_ERROR_INVALID_PARAM;
-            }
+            // Integer textures pass raw integers here, which need not be finite floats.
             sampler.borderColor = VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
         } else {
             return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;

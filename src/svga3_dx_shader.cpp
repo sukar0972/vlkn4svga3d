@@ -106,6 +106,10 @@ Svga3VlknStatus compileDxShader(const uint32_t *words, size_t count, uint32_t ty
             for (size_t i = 0; i < variant.vertexTypes->size(); ++i)
                 info.options.vertexInputComponents[i] = uint8_t((*variant.vertexTypes)[i]);
         }
+        if (variant.pixelTypes) {
+            for (size_t i = 0; i < variant.pixelTypes->size(); ++i)
+                info.options.pixelOutputComponents[i] = uint8_t((*variant.pixelTypes)[i]);
+        }
         const auto *streamOutput = variant.streamOutput;
         dxvk::DxbcXfbInfo feedback{};
         if (streamOutput) {
@@ -150,7 +154,10 @@ Svga3VlknStatus compileDxShader(const uint32_t *words, size_t count, uint32_t ty
             const auto &instruction = decoder.getInstruction();
             using Opcode = dxvk::DxbcOpcode;
             if (instruction.op == Opcode::DclResource) {
-                result.unsignedResources.at(instruction.dst[0].idx[0].offset) = instruction.imm[0].u32 == 0x4444;
+                const auto components = instruction.imm[0].u32;
+                result.resourceTypes.at(instruction.dst[0].idx[0].offset) =
+                    components == 0x4444 ? DxComponentType::Uint :
+                    components == 0x3333 ? DxComponentType::Sint : DxComponentType::Float;
             } else if (instruction.op >= Opcode::Sample && instruction.op <= Opcode::SampleB) {
                 const auto resource = instruction.src[1].idx[0].offset;
                 const auto sampler = instruction.src[2].idx[0].offset;
@@ -164,11 +171,15 @@ Svga3VlknStatus compileDxShader(const uint32_t *words, size_t count, uint32_t ty
                 }
             }
         }
+        result.outputTypes.fill(DxComponentType::Float);
         if (type == 2) {
             const auto signature = module.osgn();
             for (const auto &entry : *signature) {
+                if (entry.registerId >= result.outputTypes.size()) continue;
                 if (entry.componentType == dxvk::DxbcScalarType::Uint32)
-                    result.unsignedOutputMask |= 1u << entry.registerId;
+                    result.outputTypes[entry.registerId] = DxComponentType::Uint;
+                else if (entry.componentType == dxvk::DxbcScalarType::Sint32)
+                    result.outputTypes[entry.registerId] = DxComponentType::Sint;
             }
         }
         result.pushConstantBytes = compiled->info.pushConstSize;

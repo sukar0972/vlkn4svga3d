@@ -8010,6 +8010,14 @@ namespace dxvk {
           result.ccount = entry->componentMask.popCount();
         }
 
+        // SVGA can omit output types; the bound target supplies them.
+        // Values stay raw register bits, as in the shader's own moves.
+        const auto& types = m_moduleInfo.options.pixelOutputComponents;
+        switch (regIdx < types.size() ? types[regIdx] : 0) {
+          case 1: result.ctype = DxbcScalarType::Uint32; break;
+          case 2: result.ctype = DxbcScalarType::Sint32; break;
+          case 3: result.ctype = DxbcScalarType::Float32; break;
+        }
         return result;
       }
 

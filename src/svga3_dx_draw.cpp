@@ -93,27 +93,27 @@ VertexFormat vertexFormat(uint32_t format)
     case SVGA3D_R8G8_SNORM: return {VK_FORMAT_R8G8_SNORM, 2};
     case SVGA3D_R8_UNORM: return {VK_FORMAT_R8_UNORM, 1};
     case SVGA3D_R8_SNORM: return {VK_FORMAT_R8_SNORM, 1};
-    case 47: return {VK_FORMAT_R32G32B32A32_UINT, 16, DxComponentType::Uint};
-    case 51: return {VK_FORMAT_R32G32B32_UINT, 12, DxComponentType::Uint};
-    case 54: return {VK_FORMAT_R16G16B16A16_UINT, 8, DxComponentType::Uint};
-    case 58: return {VK_FORMAT_R32G32_UINT, 8, DxComponentType::Uint};
+    case SVGA3D_R32G32B32A32_UINT: return {VK_FORMAT_R32G32B32A32_UINT, 16, DxComponentType::Uint};
+    case SVGA3D_R32G32B32_UINT: return {VK_FORMAT_R32G32B32_UINT, 12, DxComponentType::Uint};
+    case SVGA3D_R16G16B16A16_UINT: return {VK_FORMAT_R16G16B16A16_UINT, 8, DxComponentType::Uint};
+    case SVGA3D_R32G32_UINT: return {VK_FORMAT_R32G32_UINT, 8, DxComponentType::Uint};
     case SVGA3D_R10G10B10A2_UINT: return {VK_FORMAT_A2B10G10R10_UINT_PACK32, 4, DxComponentType::Uint};
-    case 70: return {VK_FORMAT_R8G8B8A8_UINT, 4, DxComponentType::Uint};
-    case 73: return {VK_FORMAT_R16G16_UINT, 4, DxComponentType::Uint};
-    case 77: return {VK_FORMAT_R32_UINT, 4, DxComponentType::Uint};
-    case 85: return {VK_FORMAT_R8G8_UINT, 2, DxComponentType::Uint};
-    case 89: return {VK_FORMAT_R16_UINT, 2, DxComponentType::Uint};
-    case 94: return {VK_FORMAT_R8_UINT, 1, DxComponentType::Uint};
-    case 48: return {VK_FORMAT_R32G32B32A32_SINT, 16, DxComponentType::Sint};
-    case 52: return {VK_FORMAT_R32G32B32_SINT, 12, DxComponentType::Sint};
-    case 56: return {VK_FORMAT_R16G16B16A16_SINT, 8, DxComponentType::Sint};
-    case 59: return {VK_FORMAT_R32G32_SINT, 8, DxComponentType::Sint};
-    case 71: return {VK_FORMAT_R8G8B8A8_SINT, 4, DxComponentType::Sint};
-    case 74: return {VK_FORMAT_R16G16_SINT, 4, DxComponentType::Sint};
-    case 78: return {VK_FORMAT_R32_SINT, 4, DxComponentType::Sint};
-    case 86: return {VK_FORMAT_R8G8_SINT, 2, DxComponentType::Sint};
-    case 91: return {VK_FORMAT_R16_SINT, 2, DxComponentType::Sint};
-    case 96: return {VK_FORMAT_R8_SINT, 1, DxComponentType::Sint};
+    case SVGA3D_R8G8B8A8_UINT: return {VK_FORMAT_R8G8B8A8_UINT, 4, DxComponentType::Uint};
+    case SVGA3D_R16G16_UINT: return {VK_FORMAT_R16G16_UINT, 4, DxComponentType::Uint};
+    case SVGA3D_R32_UINT: return {VK_FORMAT_R32_UINT, 4, DxComponentType::Uint};
+    case SVGA3D_R8G8_UINT: return {VK_FORMAT_R8G8_UINT, 2, DxComponentType::Uint};
+    case SVGA3D_R16_UINT: return {VK_FORMAT_R16_UINT, 2, DxComponentType::Uint};
+    case SVGA3D_R8_UINT: return {VK_FORMAT_R8_UINT, 1, DxComponentType::Uint};
+    case SVGA3D_R32G32B32A32_SINT: return {VK_FORMAT_R32G32B32A32_SINT, 16, DxComponentType::Sint};
+    case SVGA3D_R32G32B32_SINT: return {VK_FORMAT_R32G32B32_SINT, 12, DxComponentType::Sint};
+    case SVGA3D_R16G16B16A16_SINT: return {VK_FORMAT_R16G16B16A16_SINT, 8, DxComponentType::Sint};
+    case SVGA3D_R32G32_SINT: return {VK_FORMAT_R32G32_SINT, 8, DxComponentType::Sint};
+    case SVGA3D_R8G8B8A8_SINT: return {VK_FORMAT_R8G8B8A8_SINT, 4, DxComponentType::Sint};
+    case SVGA3D_R16G16_SINT: return {VK_FORMAT_R16G16_SINT, 4, DxComponentType::Sint};
+    case SVGA3D_R32_SINT: return {VK_FORMAT_R32_SINT, 4, DxComponentType::Sint};
+    case SVGA3D_R8G8_SINT: return {VK_FORMAT_R8G8_SINT, 2, DxComponentType::Sint};
+    case SVGA3D_R16_SINT: return {VK_FORMAT_R16_SINT, 2, DxComponentType::Sint};
+    case SVGA3D_R8_SINT: return {VK_FORMAT_R8_SINT, 1, DxComponentType::Sint};
     default: return {};
     }
 }
@@ -121,6 +121,7 @@ VertexFormat vertexFormat(uint32_t format)
 struct InputState {
     std::vector<VkVertexInputBindingDescription> bindings;
     std::vector<VkVertexInputAttributeDescription> attributes;
+    std::vector<VkVertexInputBindingDivisorDescriptionEXT> divisors;
     std::array<VlknSurface *, 32> surfaces{};
     std::array<size_t, 32> bytesRead{};
     std::array<DxComponentType, 32> types{};
@@ -128,7 +129,7 @@ struct InputState {
 };
 
 Svga3VlknStatus vertexInput(::Svga3VlknDevice *dev, const DxContext &context, const DxShaderCode &shader,
-                            uint32_t lastVertex, uint32_t lastInstance, InputState &input)
+                            uint32_t lastVertex, const DxDraw &draw, InputState &input)
 {
     const auto inputMask = shader.inputMask;
     if (!inputMask) return SVGA3_VLKN_SUCCESS;
@@ -163,7 +164,11 @@ Svga3VlknStatus vertexInput(::Svga3VlknDevice *dev, const DxContext &context, co
             return SVGA3_VLKN_ERROR_INVALID_PARAM;
         const bool perInstance = element.classification == 1;
         const uint32_t stride = perInstance && !element.stepRate ? 0 : binding.stride;
-        const uint64_t lastElement = perInstance ? lastInstance : lastVertex;
+        const uint32_t divisor = perInstance ? std::max(element.stepRate, 1u) : 1;
+        if (divisor > backend.maxInstanceDivisor()) return unsupportedDraw("instance step rate");
+        // Only the instance count is divided; the first instance is a plain offset.
+        const uint64_t lastElement = perInstance ?
+            uint64_t(draw.firstInstance) + (draw.instances - 1) / divisor : lastVertex;
         const uint64_t required = lastElement * stride + element.offset + bytes;
         if (required > binding.size || binding.offset + required > surface->width())
             return SVGA3_VLKN_ERROR_INVALID_PARAM;
@@ -172,6 +177,7 @@ Svga3VlknStatus vertexInput(::Svga3VlknDevice *dev, const DxContext &context, co
             input.surfaces[element.slot] = surface;
             input.bindings.push_back({element.slot, stride,
                                       perInstance ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX});
+            if (divisor > 1) input.divisors.push_back({element.slot, divisor});
         }
         input.bytesRead[element.slot] = std::max(input.bytesRead[element.slot], size_t(required));
         input.attributes.push_back({element.location, element.slot, format, element.offset});
@@ -237,7 +243,8 @@ struct ColorAttachments {
     std::array<VkImageView, 8> views{};
     std::array<VkFormat, 8> formats{};
     VkExtent2D extent{};
-    uint32_t count = 0, mask = 0, unsignedMask = 0, alphaMask = 0, opaqueMask = 0;
+    uint32_t count = 0, mask = 0, integerMask = 0, alphaMask = 0, opaqueMask = 0;
+    std::array<DxComponentType, 8> types{};
 };
 
 Svga3VlknStatus colorInput(::Svga3VlknDevice *dev, const DxContext &context, ColorAttachments &colors)
@@ -264,7 +271,8 @@ Svga3VlknStatus colorInput(::Svga3VlknDevice *dev, const DxContext &context, Col
         colors.surfaces[i] = surface;
         colors.count = i + 1;
         colors.mask |= 1u << i;
-        if (surface->svgaFormat() == SVGA3D_R10G10B10A2_UINT) colors.unsignedMask |= 1u << i;
+        colors.types[i] = svga3_dx_component_type(surface->svgaFormat());
+        if (colors.types[i] != DxComponentType::Float) colors.integerMask |= 1u << i;
         if (surface->svgaFormat() == SVGA3D_ALPHA8 || surface->svgaFormat() == SVGA3D_A8_UNORM)
             colors.alphaMask |= 1u << i;
         switch (surface->svgaFormat()) {
@@ -430,10 +438,10 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, DxContext &context, co
             auto *surface = dev->surfaceMgr->getSurface(range.sid);
             if (!surface || !surface->image()) return SVGA3_VLKN_ERROR_NOT_FOUND;
             const bool stencil = range.format == SVGA3D_X24_G8_UINT || range.format == SVGA3D_X32_G8X24_UINT;
-            const bool unsignedView = stencil || surface->svgaFormat() == SVGA3D_R10G10B10A2_UINT;
+            const auto type = stencil ? DxComponentType::Uint : svga3_dx_component_type(surface->svgaFormat());
             if (std::find(colors.surfaces.begin(), colors.surfaces.end(), surface) != colors.surfaces.end() ||
                 surface == depth || (shader.comparisonResources[binding.guestSlot] && !surface->isDepthStencil()) ||
-                shader.unsignedResources[binding.guestSlot] != unsignedView)
+                shader.resourceTypes[binding.guestSlot] != type)
                 return unsupportedDraw("shader resource binding");
             const VkImageView image = surface->sampledView(binding.viewType, range.firstMip, range.mipCount,
                                                           range.firstLayer, range.layerCount, range.srgb, stencil);
@@ -452,7 +460,8 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, DxContext &context, co
                     auto &backend = *dev->backend;
                     backend.dispatch().vkGetPhysicalDeviceFormatProperties(backend.physicalDevice(),
                         surface->viewFormat(range.srgb), &properties);
-                    if (unsignedView || !(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
+                    if (type != DxComponentType::Float ||
+                        !(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
                         return unsupportedFormat("linear filtering", range.format);
                     break;
                 }
@@ -679,7 +688,7 @@ std::vector<uint64_t> pipelineKey(const DxContext &context, bool ps, bool gs,
         zs.depthTestEnable, zs.depthWriteEnable, zs.depthCompareOp, zs.stencilTestEnable,
         zs.front.failOp, zs.front.passOp, zs.front.depthFailOp, zs.front.compareOp,
         zs.back.failOp, zs.back.passOp, zs.back.depthFailOp, zs.back.compareOp,
-        input.bindings.size(), input.attributes.size(),
+        input.bindings.size(), input.divisors.size(), input.attributes.size(),
     };
     for (uint32_t slot = 0; slot < colors.count; ++slot) {
         const auto &blend = output.blends[slot];
@@ -689,6 +698,8 @@ std::vector<uint64_t> pipelineKey(const DxContext &context, bool ps, bool gs,
     }
     for (const auto &binding : input.bindings)
         key.insert(key.end(), {binding.binding, binding.stride, binding.inputRate});
+    for (const auto &divisor : input.divisors)
+        key.insert(key.end(), {divisor.binding, divisor.divisor});
     for (const auto &attr : input.attributes)
         key.insert(key.end(), {attr.location, attr.binding, attr.format, attr.offset});
     return key;
@@ -801,6 +812,13 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
     vertex.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
     vertex.vertexBindingDescriptionCount = uint32_t(input.bindings.size());
     vertex.pVertexBindingDescriptions = input.bindings.data();
+    VkPipelineVertexInputDivisorStateCreateInfoEXT divisors{};
+    if (!input.divisors.empty()) {
+        divisors.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_EXT;
+        divisors.vertexBindingDivisorCount = uint32_t(input.divisors.size());
+        divisors.pVertexBindingDivisors = input.divisors.data();
+        vertex.pNext = &divisors;
+    }
     vertex.vertexAttributeDescriptionCount = uint32_t(input.attributes.size());
     vertex.pVertexAttributeDescriptions = input.attributes.data();
     VkPipelineInputAssemblyStateCreateInfo assembly{};
@@ -860,6 +878,11 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
 
 }
 
+DxComponentType svga3_dx_component_type(uint32_t format)
+{
+    return vertexFormat(format).type;
+}
+
 bool svga3_dx_supports_vertex_format(VlknBackend &backend, uint32_t format)
 {
     const auto mapped = vertexFormat(format).format;
@@ -907,8 +930,6 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     if (rasterize) {
         status = colorInput(dev, context, colors);
         if (status != SVGA3_VLKN_SUCCESS) return status;
-        if (ps && ((ps->unsignedOutputMask ^ colors.unsignedMask) & ps->outputMask & colors.mask))
-            return unsupportedDraw("color attachment interface");
     } else {
         colors.extent = {1, 1};
     }
@@ -952,7 +973,7 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
         lastVertex = index.lastVertex;
     }
     InputState input;
-    status = vertexInput(dev, context, *vs, lastVertex, draw.firstInstance + draw.instances - 1, input);
+    status = vertexInput(dev, context, *vs, lastVertex, draw, input);
     if (status != SVGA3_VLKN_SUCCESS) return status;
     auto &backend = *dev->backend;
     const auto &limits = backend.properties().limits;
@@ -993,7 +1014,7 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
             blend.colorWriteMask = 0;
             blend.blendEnable = VK_FALSE;
         }
-        if (colors.unsignedMask & (1u << i)) blend.blendEnable = VK_FALSE;
+        if (colors.integerMask & (1u << i)) blend.blendEnable = VK_FALSE;
         if (colors.alphaMask & (1u << i)) {
             blend.colorWriteMask = (blend.colorWriteMask & VK_COLOR_COMPONENT_A_BIT) ? VK_COLOR_COMPONENT_R_BIT : 0;
             blend.srcColorBlendFactor = alphaBlendFactorForRed(blend.srcAlphaBlendFactor);
@@ -1081,10 +1102,14 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
         }
         DxShaderCode linkedPixel;
         const auto *pixel = ps;
-        if (ps && ((colors.alphaMask & ps->outputMask) || unlinkedPixelInputs)) {
+        bool typedPixel = false;
+        for (uint32_t i = 0; ps && i < colors.count; ++i)
+            typedPixel |= ((colors.mask & ps->outputMask) & (1u << i)) && ps->outputTypes[i] != colors.types[i];
+        if (ps && (typedPixel || (colors.alphaMask & ps->outputMask) || unlinkedPixelInputs)) {
             const auto &source = context.shaders.at(context.activeShaders[1]).words;
             DxShaderVariant variant;
             variant.alphaAsRed = colors.alphaMask;
+            if (typedPixel) variant.pixelTypes = &colors.types;
             variant.unlinkedInputs = unlinkedPixelInputs;
             status = compileDxShader(source.data(), source.size(), 2, linkedPixel, variant);
             if (status != SVGA3_VLKN_SUCCESS) return status;
