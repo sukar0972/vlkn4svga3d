@@ -1111,6 +1111,35 @@ int main() {
             CHECK(host1[8 * 16 + 8] == 0xFFBF0000u);
             CHECK(packet(d, 1098, Svga3GbSid{35}) == SVGA3_VLKN_SUCCESS);
         }
+        // Mesa uploads to a rendered depth surface through a buffer. Fill the
+        // left column from an offset, padded source; the right one must stay.
+        const uint32_t words = wideDepth ? 2 : 1, texelSize = words * 4;
+        std::array<uint32_t, 8> before{}, after{};
+        for (uint32_t i = 0; i < 4 * words; ++i)
+            before[i] = !wideDepth ? 0x11000100u * (i + 1) : i % 2 ? i + 1 : 0x3e800000u + (i << 16);
+        CHECK(svga3_vlkn_surface_dma_upload(d, 34, 0, nullptr, before.data(), 2 * texelSize) == SVGA3_VLKN_SUCCESS);
+        const Svga3GbDefineSurface depthSource{36, 0, SVGA3D_BUFFER, 1, 0, 0, {64, 1, 1}};
+        CHECK(packet(d, 1097, depthSource) == SVGA3_VLKN_SUCCESS);
+        std::array<uint32_t, 16> source{};
+        const std::array<uint32_t, 4> added = wideDepth ? std::array<uint32_t, 4>{0x3f000000, 0xab, 0x3f400000, 0xcd} :
+                                                          std::array<uint32_t, 4>{0xab123456, 0xcd654321};
+        for (uint32_t w = 0; w < words; ++w) {
+            source[words + w] = added[w];
+            source[4 * words + w] = added[words + w];
+        }
+        CHECK(svga3_vlkn_surface_dma_upload(d, 36, 0, nullptr, source.data(), 64) == SVGA3_VLKN_SUCCESS);
+        const uint32_t depthTransfer[] = {
+            1210, 48, 36, texelSize, 3 * texelSize, 6 * texelSize, 34, 0, 0, 0, 0, 1, 2, 1,
+        };
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, depthTransfer, sizeof(depthTransfer), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        CHECK(svga3_vlkn_surface_dma_download(d, 34, 0, nullptr, after.data(), 2 * texelSize) == SVGA3_VLKN_SUCCESS);
+        for (uint32_t w = 0; w < words; ++w) {
+            before[w] = added[w];
+            before[2 * words + w] = added[words + w];
+        }
+        CHECK(after == before);
+        CHECK(packet(d, 1098, Svga3GbSid{36}) == SVGA3_VLKN_SUCCESS);
         CHECK(packet(d, 1098, Svga3GbSid{34}) == SVGA3_VLKN_SUCCESS);
     }
     CHECK(packet(d, 1098, Svga3GbSid{29}) == SVGA3_VLKN_SUCCESS);

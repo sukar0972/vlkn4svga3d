@@ -99,7 +99,7 @@ static Svga3VlknStatus transferFromBuffer(::Svga3VlknDevice *dev, const uint8_t 
     auto *src = dev->surfaceMgr->getSurface(transfer.srcSid);
     auto *dst = dev->surfaceMgr->getSurface(transfer.dstSid);
     if (!src || !dst) return SVGA3_VLKN_ERROR_NOT_FOUND;
-    if (src->svgaFormat() != SVGA3D_BUFFER || !src->buffer() || !dst->image() || dst->isDepthStencil())
+    if (src->svgaFormat() != SVGA3D_BUFFER || !src->buffer() || !dst->image())
         return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
     const uint32_t level = transfer.subresource % dst->mipLevels();
     const uint32_t layer = transfer.subresource / dst->mipLevels();
@@ -128,6 +128,17 @@ static Svga3VlknStatus transferFromBuffer(::Svga3VlknDevice *dev, const uint8_t 
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
 
     dev->contextMgr->endAllRenderPasses();
+    if (dst->isDepthStencil()) {
+        /* Vulkan copies depth and stencil as separate planes, so the guest's
+         * packed texels need the same conversion as an ordinary upload. */
+        if (box.d != 1) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+        std::vector<uint8_t> texels(readSize);
+        const SVGA3dBox range{transfer.srcOffset, 0, 0, uint32_t(readSize), 1, 1};
+        const auto status = src->dmaDownload(0, &range, texels.data(), readSize);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+        const SVGA3dBox area{box.x, box.y, box.z, box.w, box.h, box.d};
+        return dst->dmaUpload(level, &area, texels.data(), pitch, false, layer);
+    }
     auto &backend = *dev->backend;
     const auto cb = backend.getActiveCommandBuffer();
     if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
