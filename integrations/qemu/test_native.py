@@ -120,6 +120,7 @@ class TestMachine:
         dx_caps = (1 << 24) | (1 << 28) | (1 << 31)
         assert device_caps & dx_caps == (dx_caps if self.dx else 0)
         assert self.reg(59) == (6 if self.dx else 0)
+        assert self.reg(31) == 1, 'vmwgfx needs one display with vlkn-dx on or off'
         self.reg(52, 95)
         assert self.reg(52) == int(self.dx), 'DXCONTEXT devcap must match vlkn-dx'
         self.reg(52, 244)

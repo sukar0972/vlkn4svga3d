@@ -662,6 +662,9 @@ uint32_t vlkn_svga_reg(VlknSvga *s, uint32_t reg)
     case SVGA_REG_GMR_MAX_DESCRIPTOR_LENGTH: return 2048;
     case SVGA_REG_GMRS_MAX_PAGES: return 1048576;
     case SVGA_REG_MEMORY_SIZE: return 256 * MiB;
+    /* One primary display in either mode. vmwgfx marks every output
+     * disconnected when this reads 0. */
+    case SVGA_REG_NUM_DISPLAYS: return 1;
     default: break;
     }
     if (!s->guest_backed) return 0;
@@ -672,7 +675,6 @@ uint32_t vlkn_svga_reg(VlknSvga *s, uint32_t reg)
         uint32_t value = devcap_value(s, s->dev_cap_index, &supported);
         return supported ? value : 0;
     }
-    case SVGA_REG_NUM_DISPLAYS: return 1;   /* only the primary screen target */
     case VLKN_REG_SUGGESTED_GBOBJECT_MEM_KB: return 1024 * 1024;   /* 1 GiB of MOBs */
     case VLKN_REG_MOB_MAX_SIZE: return 1024 * MiB;
     case VLKN_REG_MAX_PRIMARY_MEM: return (uint32_t)memory_region_size(s->vram);
