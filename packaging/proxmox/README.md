@@ -52,6 +52,9 @@ qm set <vmid> --args '-global vmware-svga.vlkn=on -global vmware-svga.vlkn-dx=of
   installing it makes the desktop fall back to software rendering.
 - Leave the `DirectPresents` option of the Xorg `vmware` driver at its default.
   Turning it on makes the pointer leave trails.
+- With `vlkn-dx=off`, Ubuntu 26.04 does not draw the mouse pointer: its kernel
+  driver has no cursor support for the older protocol. Set
+  `Option "SWcursor" "true"` for the `modesetting` driver in `xorg.conf`.
 
 ## Update
 

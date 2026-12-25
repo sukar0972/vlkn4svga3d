@@ -54,6 +54,7 @@ enum SpvOp {
     SpvOpCompositeConstruct = 80,
     SpvOpCompositeExtract = 81,
     SpvOpImageSampleImplicitLod = 87,
+    SpvOpImageSampleExplicitLod = 88,
     SpvOpImageSampleDrefImplicitLod = 89,
     SpvOpCompositeInsert = 82,
     SpvOpConvertFToS = 110,

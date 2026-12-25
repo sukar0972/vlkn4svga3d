@@ -214,6 +214,57 @@ def test_legacy_resize_damage(binary, directory):
         machine.close()
 
 
+def test_screen_offset(binary, directory):
+    # Newer vmwgfx kernels leave the kernel console at VRAM offset 0 and put
+    # the desktop's screen object behind it.
+    machine = TestMachine(binary, directory)
+    shot = directory / 'screen-offset.ppm'
+
+    def expect(rows):
+        machine.command('screendump', {'filename': str(shot)})
+        data = b''.join(bytes.fromhex(colour) * count for colour, count in rows)
+        assert shot.read_bytes() == b'P6\n16 16\n255\n' + data
+
+    def screen(offset, flags=3):
+        return dwords(34, 44, 0, flags, 16, 16, 0, 0, 0xfffffffe, offset, 64, 0)
+
+    try:
+        machine.configure()
+        console = dwords(0xff010203) * 256
+        machine.write(0xe0000000, console)
+        machine.write(0xe0002000, dwords(0xff112233) * 256)
+        gmrfb = dwords(36, 0xfffffffe, 0x2000, 64, 0x1820)
+        # 2D: top half from VRAM.
+        end = machine.submit(screen(0x1000) + gmrfb + dwords(37, 0, 0, 0, 0, 16, 8, 0))
+        expect([('112233', 128), ('000000', 128)])
+        # 3D: the bottom half from a cleared surface.
+        wire = packet(1040, 1, 1 << 6, 2, 1, 0, 0, 0, 0, 0, 16, 16, 1)
+        wire += packet(1045, 1) + packet(1050, 1, 2, 1, 0, 0)
+        wire += packet(1057, 1, 1, 0xff2468ac, 0x3f800000, 0, 0, 0, 16, 16)
+        # Linux leaves the source face and mipmap uninitialized.
+        wire += packet(1069, 1, 25624576, 32, 0, 8, 16, 16, 0, 0, 8, 16, 16)
+        # Read the screen back into VRAM.
+        wire += dwords(36, 0xfffffffe, 0x3000, 64, 0x1820) + dwords(38, 0, 0, 0, 0, 16, 16, 0)
+        end = machine.submit(wire + dwords(30, 5), end)
+        assert machine.wait_read(0xf0000018, dwords(5)) == dwords(5)
+        expect([('112233', 128), ('2468ac', 128)])
+        assert machine.read(0xe0003000, 1024) == dwords(0xff112233) * 128 + dwords(0xff2468ac) * 128
+        assert machine.read(0xe0000000, 1024) == console, 'screen overwrote another guest buffer'
+        # A screen that does not fit in VRAM is refused and the old one stays.
+        end = machine.submit(screen(machine.reg(15) - 512), end)
+        expect([('112233', 128), ('2468ac', 128)])
+        # Back to offset 0, directly and after destroying the screen.
+        end = machine.submit(screen(0), end)
+        expect([('010203', 256)])
+        end = machine.submit(screen(0x1000) + dwords(35, 0) + screen(0), end)
+        expect([('010203', 256)])
+        machine.submit(screen(0x1000), end)
+        machine.command('system_reset')
+        print('Native QEMU screen object at a non-zero VRAM offset: PASS')
+    finally:
+        machine.close()
+
+
 def test_command_buffers(binary, directory):
     machine = TestMachine(binary, directory, dx=True)
     try:
@@ -487,6 +538,7 @@ def main():
     result['passed'] = True
     with tempfile.TemporaryDirectory(prefix='vlkn-damage-') as temp:
         test_legacy_resize_damage(os.path.abspath(args.qemu), pathlib.Path(temp))
+        test_screen_offset(os.path.abspath(args.qemu), pathlib.Path(temp))
     with tempfile.TemporaryDirectory(prefix='vlkn-cb-') as temp:
         test_command_buffers(os.path.abspath(args.qemu), pathlib.Path(temp))
     (output / 'result.json').write_text(json.dumps(result, indent=2) + '\n')

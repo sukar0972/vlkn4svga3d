@@ -328,7 +328,7 @@ Svga3VlknStatus svga3_translate_shader_d3d9(SVGA3dShaderType shaderType,
             continue;
         }
 
-        if (isVS && op == D3DSIO_TEX) {
+        if (isVS && (op == D3DSIO_TEX || op == D3DSIO_TEXLDL)) {
             outError = "Vertex shader texture sampling is unsupported";
             return SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER;
         }
@@ -399,7 +399,7 @@ Svga3VlknStatus svga3_translate_shader_d3d9(SVGA3dShaderType shaderType,
             case D3DSIO_ADD: case D3DSIO_SUB: case D3DSIO_MUL: case D3DSIO_DP3:
             case D3DSIO_DP4: case D3DSIO_MIN: case D3DSIO_MAX: case D3DSIO_M4x4:
             case D3DSIO_SLT: case D3DSIO_SGE: case D3DSIO_SETP:
-            case D3DSIO_TEX: case D3DSIO_POW:
+            case D3DSIO_TEX: case D3DSIO_TEXLDL: case D3DSIO_POW:
                 requiredParams = 3; break;
             case D3DSIO_MAD: case D3DSIO_LRP: case D3DSIO_CMP:
                 requiredParams = 4; break;
@@ -492,7 +492,7 @@ Svga3VlknStatus svga3_translate_shader_d3d9(SVGA3dShaderType shaderType,
             case D3DSIO_ENDIF:
             case D3DSIO_BREAK:
             case D3DSIO_TEXKILL:
-            case D3DSIO_TEX:
+            case D3DSIO_TEX: case D3DSIO_TEXLDL:
             case D3DSIO_DCL:
                 break;
             default: {
@@ -578,6 +578,7 @@ Svga3VlknStatus svga3_translate_shader_d3d9(SVGA3dShaderType shaderType,
                 case D3DSIO_MAX:
                 case D3DSIO_SLT: case D3DSIO_SGE:
                 case D3DSIO_POW:
+                case D3DSIO_TEXLDL:
                 case D3DSIO_M4x4: advance = 4; break;
                 case D3DSIO_TEX:
                     /* SM 1.x dest-only `tex t#` carries just the destination. */
@@ -1716,6 +1717,7 @@ Svga3VlknStatus svga3_translate_shader_d3d9(SVGA3dShaderType shaderType,
             case D3DSIO_SLT: case D3DSIO_SGE:
             case D3DSIO_SETP:
             case D3DSIO_POW:
+            case D3DSIO_TEXLDL:
             case D3DSIO_M4x4: naturalCount = 3; break;
             case D3DSIO_MAD:
             case D3DSIO_LRP:
@@ -2359,7 +2361,7 @@ Svga3VlknStatus svga3_translate_shader_d3d9(SVGA3dShaderType shaderType,
                 emitStoreDest(dst, res);
                 break;
             }
-            case D3DSIO_TEX: {
+            case D3DSIO_TEX: case D3DSIO_TEXLDL: {
                 ParsedDest dst;
                 parseDest(tokens[pc + 1], dst);
 
@@ -2388,12 +2390,13 @@ Svga3VlknStatus svga3_translate_shader_d3d9(SVGA3dShaderType shaderType,
                     }
                 }
                 const uint32_t controls = (tokens[pc] >> 16) & 0xFF;
-                if (controls > 2) {
+                const bool explicitLod = op == D3DSIO_TEXLDL;
+                if (controls > (explicitLod ? 0u : 2u)) {
                     outError = "Invalid TEX sampling controls";
                     return SVGA3_VLKN_ERROR_INVALID_PARAM;
                 }
                 uint32_t coordW = 0;
-                if (controls) {
+                if (controls || explicitLod) {
                     coordW = b.allocId();
                     b.emitInst(b.functionDefinitions, SpvOpCompositeExtract, {typeFloat, coordW, coord, 3});
                 }
@@ -2412,7 +2415,10 @@ Svga3VlknStatus svga3_translate_shader_d3d9(SVGA3dShaderType shaderType,
                 const uint32_t sampledImage = b.allocId();
                 b.emitInst(b.functionDefinitions, SpvOpLoad, {samplerTypes[samplerIdx], sampledImage, samplerVars[samplerIdx]});
                 auto sample = [&](uint32_t result) {
-                    if (controls == 2)
+                    if (explicitLod)
+                        b.emitInst(b.functionDefinitions, SpvOpImageSampleExplicitLod,
+                            {typeV4Float, result, sampledImage, uv, 2, coordW}); /* Image Operands: Lod */
+                    else if (controls == 2)
                         b.emitInst(b.functionDefinitions, SpvOpImageSampleImplicitLod,
                             {typeV4Float, result, sampledImage, uv, 1, coordW}); /* Image Operands: Bias */
                     else
@@ -2466,6 +2472,7 @@ Svga3VlknStatus svga3_translate_shader_d3d9(SVGA3dShaderType shaderType,
                 case D3DSIO_MAX:
                 case D3DSIO_SLT: case D3DSIO_SGE:
                 case D3DSIO_POW:
+                case D3DSIO_TEXLDL:
                 case D3DSIO_M4x4: advance = 4; break;
                 case D3DSIO_TEX:
                     advance = destOnlyTex ? 2 : 4;

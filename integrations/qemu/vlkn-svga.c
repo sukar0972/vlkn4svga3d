@@ -75,9 +75,12 @@ struct VlknSvga {
     Error *migration_blocker;
     VlknSvgaSetMode *set_mode;
     void *mode_opaque;
-    /* Screen Object 2 state. Only the primary screen, backed by VRAM at
-     * offset 0 with a packed pitch, maps onto QEMU's console surface. */
+    /* Screen Object 2 state. Only the primary screen is supported. Backed by
+     * VRAM at offset 0 it maps onto QEMU's console surface; elsewhere in VRAM
+     * it is shown from scanout_mem, because offset 0 then belongs to another
+     * guest buffer (newer vmwgfx keeps the kernel console there). */
     bool screen_active;
+    bool screen_private;   /* scanout_mem shows a screen object */
     uint32_t screen_width, screen_height;
     bool gmrfb_defined;
     SVGAFifoCmdDefineGMRFB gmrfb;
@@ -485,6 +488,7 @@ static bool release_scanout(VlknSvga *s, bool show_vram)
     s->scanout_mem = NULL;
     s->scanout_width = s->scanout_height = 0;
     s->scanout_size = 0;
+    s->screen_private = false;
     return true;
 }
 
@@ -691,33 +695,52 @@ uint32_t vlkn_svga_reg(VlknSvga *s, uint32_t reg)
     }
 }
 
-/* Copy a clipped rectangle between two VRAM images. Every row is validated
- * before anything is written, and rows are staged because source and
- * destination may overlap with different pitches. */
-static bool vram_blit(VlknSvga *s, uint64_t src_base, uint32_t src_pitch,
-                      int64_t sx, int64_t sy, uint64_t dst_base, uint32_t dst_pitch,
-                      int64_t dx, int64_t dy, int64_t w, int64_t h)
+typedef struct BlitImage {
+    uint8_t *mem;
+    uint64_t size, base;
+    uint32_t pitch;
+} BlitImage;
+
+static BlitImage gmrfb_image(VlknSvga *s)
 {
-    uint8_t *vram = memory_region_get_ram_ptr(s->vram);
-    const uint64_t size = memory_region_size(s->vram);
+    return (BlitImage){ memory_region_get_ram_ptr(s->vram), memory_region_size(s->vram),
+                        s->gmrfb.ptr.offset, s->gmrfb.bytesPerLine };
+}
+
+static BlitImage screen_image(VlknSvga *s)
+{
+    if (s->screen_private)
+        return (BlitImage){ s->scanout_mem, s->scanout_size, 0, s->screen_width * 4 };
+    return (BlitImage){ memory_region_get_ram_ptr(s->vram), memory_region_size(s->vram),
+                        0, s->screen_width * 4 };
+}
+
+/* Copy a clipped rectangle between the screen and a VRAM image. Every row is
+ * validated before anything is written, and rows are staged because source and
+ * destination may overlap with different pitches. */
+static bool screen_blit(VlknSvga *s, BlitImage from, int64_t sx, int64_t sy,
+                        BlitImage to, int64_t dx, int64_t dy, int64_t w, int64_t h)
+{
+    const uint32_t src_pitch = from.pitch, dst_pitch = to.pitch;
     if (w <= 0 || h <= 0) return true;
     if (sx < 0 || sy < 0 || dx < 0 || dy < 0 || !src_pitch || !dst_pitch) return false;
     const uint64_t row = (uint64_t)w * 4;
     if ((uint64_t)sx * 4 + row > src_pitch || (uint64_t)dx * 4 + row > dst_pitch) return false;
-    const uint64_t src = src_base + (uint64_t)sy * src_pitch + (uint64_t)sx * 4;
-    const uint64_t dst = dst_base + (uint64_t)dy * dst_pitch + (uint64_t)dx * 4;
-    if (src_base >= size || dst_base >= size || src >= size || dst >= size ||
-        (uint64_t)(h - 1) > (size - src) / src_pitch ||
-        (uint64_t)(h - 1) > (size - dst) / dst_pitch ||
-        row > size - (src + (uint64_t)(h - 1) * src_pitch) ||
-        row > size - (dst + (uint64_t)(h - 1) * dst_pitch)) return false;
+    const uint64_t src = from.base + (uint64_t)sy * src_pitch + (uint64_t)sx * 4;
+    const uint64_t dst = to.base + (uint64_t)dy * dst_pitch + (uint64_t)dx * 4;
+    if (from.base >= from.size || to.base >= to.size || src >= from.size || dst >= to.size ||
+        (uint64_t)(h - 1) > (from.size - src) / src_pitch ||
+        (uint64_t)(h - 1) > (to.size - dst) / dst_pitch ||
+        row > from.size - (src + (uint64_t)(h - 1) * src_pitch) ||
+        row > to.size - (dst + (uint64_t)(h - 1) * dst_pitch)) return false;
     g_autofree uint8_t *stage = g_try_malloc(row * h);
     if (!stage) return false;
     for (int64_t y = 0; y < h; ++y)
-        memcpy(stage + y * row, vram + src + y * src_pitch, row);
+        memcpy(stage + y * row, from.mem + src + y * src_pitch, row);
     for (int64_t y = 0; y < h; ++y)
-        memcpy(vram + dst + y * dst_pitch, stage + y * row, row);
-    memory_region_set_dirty(s->vram, 0, size);
+        memcpy(to.mem + dst + y * dst_pitch, stage + y * row, row);
+    if (to.mem != s->scanout_mem)
+        memory_region_set_dirty(s->vram, 0, to.size);
     return true;
 }
 
@@ -740,6 +763,16 @@ static size_t screen_command_min_size(uint32_t cmd)
     }
 }
 
+static bool deactivate_screen(VlknSvga *s)
+{
+    s->screen_active = false;
+    if (s->screen_private && !release_scanout(s, true)) {
+        fence_fault(s, "could not release the screen");
+        return false;
+    }
+    return true;
+}
+
 static bool screen_command(VlknSvga *s, uint32_t cmd, const uint8_t *p, size_t size)
 {
     const uint32_t *w = (const uint32_t *)p;  /* p is a g_malloc'd copy */
@@ -750,7 +783,8 @@ static bool screen_command(VlknSvga *s, uint32_t cmd, const uint8_t *p, size_t s
     }
     switch (cmd) {
     case SVGA_CMD_DEFINE_SCREEN: {
-        if (vlkn_svga_owns_display(s)) return false;
+        /* A screen target owns the console. */
+        if (vlkn_svga_owns_display(s) && !s->screen_private) return false;
         const uint32_t id = W(2), flags = W(3), width = W(4), height = W(5);
         const uint32_t gmr = W(8), offset = W(9), pitch = W(10);
         if (id != 0) {
@@ -758,27 +792,34 @@ static bool screen_command(VlknSvga *s, uint32_t cmd, const uint8_t *p, size_t s
             return false;
         }
         if (flags & SVGA_SCREEN_DEACTIVATE || !width || !height) {
-            s->screen_active = false;
-            return true;
+            return deactivate_screen(s);
         }
-        /* QEMU's console scans out packed 32-bit pixels from VRAM offset 0. */
-        if (gmr != SVGA_GMR_FRAMEBUFFER || offset != 0 || width > 8192 || height > 8192 ||
-            pitch != width * 4 || (uint64_t)pitch * height > memory_region_size(s->vram)) {
+        const uint64_t vram_size = memory_region_size(s->vram);
+        if (gmr != SVGA_GMR_FRAMEBUFFER || width > 8192 || height > 8192 ||
+            pitch != width * 4 || (uint64_t)pitch * height > vram_size ||
+            offset > vram_size - (uint64_t)pitch * height) {
             error_report_once("SVGA3D: unsupported screen backing gmr=%u offset=%u pitch=%u %ux%u",
                               gmr, offset, pitch, width, height);
             return false;
         }
+        if (offset) {
+            if (!show_screen_target(s, width, height)) return false;
+            s->screen_private = true;
+        } else {
+            if (!release_scanout(s, true)) {
+                fence_fault(s, "could not release the previous screen");
+                return false;
+            }
+            s->set_mode(s->mode_opaque, width, height);
+        }
         s->screen_width = width;
         s->screen_height = height;
         s->screen_active = true;
-        s->set_mode(s->mode_opaque, width, height);
         dpy_gfx_update(s->console, 0, 0, width, height);
         return true;
     }
     case SVGA_CMD_DESTROY_SCREEN:
-        if (W(1) != 0) return false;
-        s->screen_active = false;
-        return true;
+        return W(1) == 0 && deactivate_screen(s);
     case SVGA_CMD_DEFINE_GMRFB:
         s->gmrfb.ptr.gmrId = W(1);
         s->gmrfb.ptr.offset = W(2);
@@ -802,15 +843,14 @@ static bool screen_command(VlknSvga *s, uint32_t cmd, const uint8_t *p, size_t s
         const int64_t y1 = MIN(bottom, (int64_t)s->screen_height);
         if (x1 <= x0 || y1 <= y0) return true;
         const int64_t gx = ox + (x0 - left), gy = oy + (y0 - top);
-        const uint32_t screen_pitch = s->screen_width * 4;
         bool ok;
         if (to_screen) {
             /* A GPU present must not land on top of the blit. */
             ok = svga3_vlkn_device_finish_presents(s->device) == SVGA3_VLKN_SUCCESS;
             if (!ok) fence_fault(s, "Vulkan screen present did not complete");
             if (ok) {
-                ok = vram_blit(s, s->gmrfb.ptr.offset, s->gmrfb.bytesPerLine, gx, gy,
-                               0, screen_pitch, x0, y0, x1 - x0, y1 - y0);
+                ok = screen_blit(s, gmrfb_image(s), gx, gy, screen_image(s), x0, y0,
+                                 x1 - x0, y1 - y0);
             }
             if (ok) dpy_gfx_update(s->console, x0, y0, x1 - x0, y1 - y0);
         } else {
@@ -818,8 +858,8 @@ static bool screen_command(VlknSvga *s, uint32_t cmd, const uint8_t *p, size_t s
             ok = svga3_vlkn_device_wait_idle(s->device) == SVGA3_VLKN_SUCCESS;
             if (!ok) fence_fault(s, "Vulkan screen readback did not complete");
             if (ok)
-                ok = vram_blit(s, 0, screen_pitch, x0, y0, s->gmrfb.ptr.offset,
-                               s->gmrfb.bytesPerLine, gx, gy, x1 - x0, y1 - y0);
+                ok = screen_blit(s, screen_image(s), x0, y0, gmrfb_image(s), gx, gy,
+                                 x1 - x0, y1 - y0);
         }
         if (!ok) error_report_once("SVGA3D: rejected out-of-bounds screen blit");
         return ok;
@@ -921,6 +961,7 @@ static int execute_packet(VlknSvga *s, uint8_t *fifo, const uint8_t *packet,
         if (!show_screen_target(s, primary_width, primary_height)) {
             return -1;
         }
+        s->screen_private = s->screen_active = false;
         s->screen_width = primary_width;
         s->screen_height = primary_height;
     }

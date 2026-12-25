@@ -3183,7 +3183,7 @@ bool copyPresentationRect(uint8_t *dst, size_t dstSize, size_t dstPitch,
 }
 }
 
-Svga3VlknStatus VlknSurfaceManager::blitSurfaceToScreen(const SVGA3dSurfaceImageId &srcImage,
+Svga3VlknStatus VlknSurfaceManager::blitSurfaceToScreen(const SVGA3dSurfaceImageId &guestImage,
                                                       const SVGASignedRect &srcRect,
                                                       uint32_t destScreenId,
                                                       const SVGASignedRect &destRect,
@@ -3197,10 +3197,15 @@ Svga3VlknStatus VlknSurfaceManager::blitSurfaceToScreen(const SVGA3dSurfaceImage
     }
     auto *counters = m_backend->performanceCounters();
     if (counters) ++counters->presentationCalls;
-    VlknSurface *surf = getSurface(srcImage.sid);
+    VlknSurface *surf = getSurface(guestImage.sid);
     if (!surf) return SVGA3_VLKN_ERROR_NOT_FOUND;
+    /* Linux's screen-object code sets only the surface id, so face and mipmap
+     * arrive as leftover kernel memory. Show the base image. */
+    SVGA3dSurfaceImageId srcImage = guestImage;
+    if (!surf->getMipInfo(srcImage.mipmap) || srcImage.face >= surf->arrayLayers())
+        srcImage.face = srcImage.mipmap = 0;
     const auto *mip = surf->getMipInfo(srcImage.mipmap);
-    if (!mip || srcImage.face >= surf->arrayLayers()) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    if (!mip) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     if (svga3_format_is_compressed(surf->svgaFormat()) || surf->isDepthStencil())
         return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
 
