@@ -21,6 +21,7 @@ namespace dxvk {
     uint32_t alphaAsRed = 0;
     uint32_t unlinkedInputs = 0;
     std::array<uint8_t, 32> vertexInputComponents{};
+    std::array<uint8_t, 8> pixelOutputComponents{};
 
     // Clamp oDepth in fragment shaders if the depth
     // clip device feature is not supported

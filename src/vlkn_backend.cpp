@@ -686,6 +686,8 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
     provokingFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT;
     VkPhysicalDeviceLineRasterizationFeaturesEXT lineFeatures{};
     lineFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT;
+    VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT divisorFeatures{};
+    divisorFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT;
     const char *feedbackExtension = VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME;
     const char *borderExtension = VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME;
     bool syncFdFences = false, syncFdSemaphores = false;
@@ -733,6 +735,23 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
                         features.pNext = &provokingFeatures;
                         getFeatures(m_physicalDevice, &features);
                     }
+                    if (getFeatures && strcmp(extension.extensionName, VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME) == 0) {
+                        VkPhysicalDeviceFeatures2 features{};
+                        features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+                        features.pNext = &divisorFeatures;
+                        getFeatures(m_physicalDevice, &features);
+                        const auto getProperties = (PFN_vkGetPhysicalDeviceProperties2)
+                            m_dispatch.vkGetInstanceProcAddr(m_instance, "vkGetPhysicalDeviceProperties2");
+                        if (divisorFeatures.vertexAttributeInstanceRateDivisor && getProperties) {
+                            VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT divisor{};
+                            divisor.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT;
+                            VkPhysicalDeviceProperties2 properties{};
+                            properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+                            properties.pNext = &divisor;
+                            getProperties(m_physicalDevice, &properties);
+                            m_maxInstanceDivisor = std::max(divisor.maxVertexAttribDivisor, 1u);
+                        }
+                    }
                     if (getFeatures && strcmp(extension.extensionName, VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME) == 0) {
                         VkPhysicalDeviceFeatures2 features{};
                         features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
@@ -756,6 +775,8 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
                             feedbackFeatures.transformFeedback = VK_FALSE;
                         }
                     }
+                    if (strcmp(extension.extensionName, VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME) == 0)
+                        m_mirrorClampToEdge = true;
                     // maintenance2, required by image_format_list, is core in 1.1.
                     if (requestedVersion >= VK_API_VERSION_1_1 && m_props.apiVersion >= VK_API_VERSION_1_1 &&
                         strcmp(extension.extensionName, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME) == 0)
@@ -821,6 +842,7 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
     if (syncFdFences) deviceExtensions.push_back(VK_KHR_EXTERNAL_FENCE_FD_EXTENSION_NAME);
     if (syncFdSemaphores) deviceExtensions.push_back(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
     if (m_imageFormatList) deviceExtensions.push_back(VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME);
+    if (m_mirrorClampToEdge) deviceExtensions.push_back(VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME);
     if (maxPushDescriptors) deviceExtensions.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
     if (m_hostImportAlignment) deviceExtensions.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
     if (m_customBorderColors) {
@@ -838,6 +860,12 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
         deviceCreateInfo.pNext = &provokingFeatures;
         deviceExtensions.push_back(VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME);
         m_provokingVertexLast = true;
+    }
+    if (m_maxInstanceDivisor > 1) {
+        divisorFeatures.vertexAttributeInstanceRateZeroDivisor = VK_FALSE;
+        divisorFeatures.pNext = const_cast<void *>(deviceCreateInfo.pNext);
+        deviceCreateInfo.pNext = &divisorFeatures;
+        deviceExtensions.push_back(VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME);
     }
     if (lineFeatures.bresenhamLines) {
         VkPhysicalDeviceLineRasterizationFeaturesEXT enabledLines{};

@@ -916,6 +916,23 @@ int main() {
         CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
         CHECK(host1[8 * 16 + 8] == 0xFFFF00FFu);
     }
+    {
+        uint32_t mirrorShader[std::size(psSample)];
+        std::copy(std::begin(psSample), std::end(psSample), mirrorShader);
+        mirrorShader[18] = 0xbf400000; // U = -0.75 mirrors onto the blue texel at 0.75
+        memcpy(page(ppnOf(60)) + 2800, mirrorShader, sizeof(mirrorShader));
+        const uint32_t drawMirror[] = {
+            1201, 12, 11, 2, sizeof(mirrorShader), 1203, 16, 4, 11, 18, 2800, 1150, 8, 11, 2,
+            1185, 32, 3, 24, SVGA3D_A8R8G8B8, 3, 0, 0, 1, 1, 1149, 12, 0, 2, 3,
+            1199, 44, 2, 0, 0x00030305, 0, 0, 0, 0, 0, 0, 0, 0,
+            1151, 12, 0, 2, 2, 1152, 8, 3, 0, 1200, 4, 2, 1186, 4, 3, 1202, 4, 11,
+        };
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, drawMirror, sizeof(drawMirror), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+        const bool mirrors = d->backend->mirrorOnceAddressMode() == VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE;
+        CHECK(host1[8 * 16 + 8] == (mirrors ? 0xFF0000FFu : 0xFF00FF00u));
+    }
     const Svga3GbDefineSurfaceV2 arrayTexture{30, 0, SVGA3D_A8R8G8B8, 1, 0, 0, {2, 2, 1}, 2, 0};
     CHECK(packet(d, 1134, arrayTexture) == SVGA3_VLKN_SUCCESS);
     uint32_t arrayShader[std::size(psSample)];
@@ -1537,6 +1554,22 @@ int main() {
           SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF00FF00u);
+    if (d->backend->maxInstanceDivisor() > 1) {
+        // Two instances per colour: instance 1 still reads the first one, the
+        // third reads the second, and both fit the two-element buffer.
+        for (uint32_t instances : {2u, 4u}) {
+            std::vector<uint32_t> steppedDraw(std::begin(instanceDraw), std::end(instanceDraw));
+            const auto layout = std::find(steppedDraw.begin(), steppedDraw.end(), 1191u) - steppedDraw.begin();
+            steppedDraw[layout + 13] = 2; // step rate
+            const auto drawAt = std::find(steppedDraw.begin(), steppedDraw.end(), 1154u) - steppedDraw.begin();
+            steppedDraw[drawAt + 3] = instances;
+            steppedDraw[drawAt + 5] = 0;
+            CHECK(svga3_vlkn_command_buffer_execute(d, 4, steppedDraw.data(), steppedDraw.size() * 4, &badOffset) ==
+                  SVGA3_VLKN_SUCCESS);
+            CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+            CHECK(host1[8 * 16 + 8] == (instances == 2 ? 0xFFFF0000u : 0xFF00FF00u));
+        }
+    }
     if (d->backend->shaderDrawParameters()) {
         const uint8_t integerColors[] = {1, 0, 0, 1, 0, 1, 0, 1};
         CHECK(svga3_vlkn_surface_dma_upload(d, 27, 0, nullptr, integerColors, sizeof(integerColors)) ==
@@ -1640,6 +1673,75 @@ int main() {
         CHECK(svga3_vlkn_surface_dma_download(d, 32, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
         CHECK(host1[8 * 16 + 8] == packed);
         CHECK(host1[0] == 2);
+        CHECK(packet(d, 1098, Svga3GbSid{32}) == SVGA3_VLKN_SUCCESS);
+        CHECK(packet(d, 1098, Svga3GbSid{33}) == SVGA3_VLKN_SUCCESS);
+    }
+
+    // Integer textures and targets keep exact bits. Mesa sends no shader signature
+    // here, so the bound target decides the pixel shader's output type.
+    struct IntegerFormat {
+        SVGA3dSurfaceFormat format;
+        uint32_t bytes;
+        bool isSigned;
+        std::array<uint32_t, 4> clear; // float bits sent by the guest
+        std::array<uint32_t, 4> cleared;
+    };
+    const IntegerFormat integerFormats[] = {
+        {SVGA3D_R32G32B32A32_UINT, 16, false, {0xbf800000, 0x40000000, 0, 0x3f800000}, {UINT32_MAX, 2, 0, 1}},
+        {SVGA3D_R32G32B32A32_SINT, 16, true, {0xbf800000, 0x40000000, 0, 0x3f800000}, {UINT32_MAX, 2, 0, 1}},
+        {SVGA3D_R16G16B16A16_SINT, 8, true, {0xc7c35000, 0x40000000, 0, 0x3f800000}, {0x00028000, 0x00010000}},
+        {SVGA3D_R32G32_UINT, 8, false, {0x4f800000, 0x40000000, 0, 0}, {UINT32_MAX, 2}},
+        {SVGA3D_R8G8B8A8_UINT, 4, false, {0x43960000, 0x40000000, 0xbf800000, 0x3f800000}, {0x01ff02ff}},
+        {SVGA3D_R8G8B8A8_SINT, 4, true, {0x43960000, 0x40000000, 0xbf800000, 0x3f800000}, {0x01ff027f}},
+        {SVGA3D_R32_UINT, 4, false, {0x40000000, 0, 0, 0}, {2}},
+        {SVGA3D_R16G16_UINT, 4, false, {0x40000000, 0x3f800000, 0, 0}, {0x00010002}},
+    };
+    for (const auto &integer : integerFormats) {
+        VkFormatProperties properties{};
+        d->backend->dispatch().vkGetPhysicalDeviceFormatProperties(d->backend->physicalDevice(),
+            svga3_format_to_vk(integer.format), &properties);
+        constexpr auto needed = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+        const bool usable = (properties.optimalTilingFeatures & needed) == needed;
+        uint32_t cap = 0;
+        svga3_vlkn_query_cap(d, uint32_t(integer.format) + 99, &cap);
+        CHECK(((cap & 7) == 7) == usable);
+        if (!usable) continue;
+        CHECK(packet(d, 1097, Svga3GbDefineSurface{32, SVGA3D_SURFACE_HINT_RENDERTARGET, integer.format,
+                                                   1, 0, 0, {16, 16, 1}}) == SVGA3_VLKN_SUCCESS);
+        CHECK(packet(d, 1097, Svga3GbDefineSurface{33, 0, integer.format, 1, 0, 0, {2, 2, 1}}) ==
+              SVGA3_VLKN_SUCCESS);
+        std::array<uint32_t, 16> texels{0x80fe7f01, 0xfffffffe, 0x7fc00001, 0x00000003};
+        CHECK(svga3_vlkn_surface_dma_upload(d, 33, 0, nullptr, texels.data(), 2 * integer.bytes) ==
+              SVGA3_VLKN_SUCCESS);
+        for (uint32_t outputType : {0u, 1u, 2u, 3u}) { // 0: no signature
+            const uint32_t psInteger[] = {
+                0x40, 20, 0x03000065, 0x001020f2, 0,
+                0x04001858, 0x00107000, 0, integer.isSigned ? 0x3333u : 0x4444u,
+                0x0a00002d, 0x001020f2, 0, 0x00004002, 0, 0, 0, 0, 0x00107e46, 0, 0x0100003e,
+                0x08a92d12, 0, 1, 0, 0, 0, 15, outputType, 0,
+            };
+            const uint32_t shaderSize = outputType ? uint32_t(sizeof(psInteger)) : psInteger[1] * 4;
+            memcpy(page(ppnOf(60)) + 3000, psInteger, sizeof(psInteger));
+            const uint32_t format = integer.format;
+            const auto &clear = integer.clear;
+            const uint32_t drawInteger[] = {
+                1201, 12, 12, 2, shaderSize, 1203, 16, 4, 12, 18, 3000,
+                1150, 8, 12, 2,
+                1185, 32, 3, 33, format, 3, 0, 0, 1, 1, 1149, 12, 0, 2, 3,
+                1187, 28, 7, 32, format, 3, 0, 0, 1,
+                1161, 8, SVGA3D_INVALID_ID, 7,
+                1176, 20, 7, clear[0], clear[1], clear[2], clear[3],
+                1152, 8, 3, 0,
+                1161, 8, SVGA3D_INVALID_ID, 5, 1188, 4, 7, 1186, 4, 3, 1202, 4, 12,
+            };
+            CHECK(svga3_vlkn_command_buffer_execute(d, 4, drawInteger, sizeof(drawInteger), &badOffset) ==
+                  SVGA3_VLKN_SUCCESS);
+            std::vector<uint8_t> result(16 * 16 * integer.bytes);
+            CHECK(svga3_vlkn_surface_dma_download(d, 32, 0, nullptr, result.data(), 16 * integer.bytes) ==
+                  SVGA3_VLKN_SUCCESS);
+            CHECK(!memcmp(result.data() + (8 * 16 + 8) * integer.bytes, texels.data(), integer.bytes));
+            CHECK(!memcmp(result.data(), integer.cleared.data(), integer.bytes));
+        }
         CHECK(packet(d, 1098, Svga3GbSid{32}) == SVGA3_VLKN_SUCCESS);
         CHECK(packet(d, 1098, Svga3GbSid{33}) == SVGA3_VLKN_SUCCESS);
     }

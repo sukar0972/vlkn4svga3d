@@ -260,6 +260,33 @@ static bool compatibleColorView(const VlknSurface &surface, SVGA3dSurfaceFormat 
            svga3_format_to_vk(format) == surface.vkFormat();
 }
 
+// Guests send integer clears as floats. Mesa converts through a signed integer,
+// so a negative unsigned component means its two's complement value.
+static void convertIntegerClear(SVGA3dSurfaceFormat format, VkClearColorValue &color)
+{
+    const auto type = svga3_dx_component_type(format);
+    if (type == DxComponentType::Float) return;
+    std::array<uint32_t, 4> bits{32, 32, 32, 32};
+    switch (format) {
+    case SVGA3D_R10G10B10A2_UINT: bits = {10, 10, 10, 2}; break;
+    case SVGA3D_R8G8B8A8_UINT: case SVGA3D_R8G8B8A8_SINT: case SVGA3D_R8G8_UINT:
+    case SVGA3D_R8G8_SINT: case SVGA3D_R8_UINT: case SVGA3D_R8_SINT: bits.fill(8); break;
+    case SVGA3D_R16G16B16A16_UINT: case SVGA3D_R16G16B16A16_SINT: case SVGA3D_R16G16_UINT:
+    case SVGA3D_R16G16_SINT: case SVGA3D_R16_UINT: case SVGA3D_R16_SINT: bits.fill(16); break;
+    default: break;
+    }
+    for (size_t i = 0; i < 4; ++i) {
+        const auto value = int64_t(std::clamp(color.float32[i], -0x1p31f, 0x1p32f));
+        if (type == DxComponentType::Sint) {
+            const int64_t limit = int64_t(1) << (bits[i] - 1);
+            color.int32[i] = int32_t(std::clamp(value, -limit, limit - 1));
+        } else {
+            const int64_t wrapped = value < 0 ? value + (int64_t(1) << 32) : value;
+            color.uint32[i] = uint32_t(std::min(wrapped, (int64_t(1) << bits[i]) - 1));
+        }
+    }
+}
+
 static Svga3VlknStatus clearVolumeSlice(::Svga3VlknDevice *dev, VlknSurface &surface,
                                           const DxRenderTargetView &target, VkClearColorValue color)
 {
@@ -404,12 +431,7 @@ static Svga3VlknStatus renderTargetCommand(::Svga3VlknDevice *dev, DxContext &co
             if (!std::isfinite(value)) return SVGA3_VLKN_ERROR_INVALID_PARAM;
         }
         if (surface->svgaFormat() == SVGA3D_ALPHA8 || surface->svgaFormat() == SVGA3D_A8_UNORM) color.float32[0] = color.float32[3];
-        if (surface->svgaFormat() == SVGA3D_R10G10B10A2_UINT) {
-            for (size_t i = 0; i < 4; ++i) {
-                const float value = std::clamp(color.float32[i], 0.0f, i == 3 ? 3.0f : 1023.0f);
-                color.uint32[i] = uint32_t(value);
-            }
-        }
+        convertIntegerClear(surface->svgaFormat(), color);
 
         if (surface->isVolumeImage()) return clearVolumeSlice(dev, *surface, target, color);
         if (target.srgb && surface->vkFormat() != surface->viewFormat(true)) {
@@ -708,10 +730,11 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             const bool drawId = type == 1 && input && drawParameters && (entry[1] == 6 || entry[1] == 8);
             const bool scalarSystemValue = frontFace || drawId;
             const bool integerInput = type == 1 && input && !entry[1] && (entry[3] == 1 || entry[3] == 2);
-            const bool unsignedValue = entry[3] == 1 && (scalarSystemValue || (type == 2 && !input));
+            const bool integerOutput = type == 2 && !input && (entry[3] == 1 || entry[3] == 2);
+            const bool unsignedValue = entry[3] == 1 && scalarSystemValue;
             const bool positionValue = entry[1] == 1 && (type == 3 || (type == 2 && input) || (type == 1 && !input));
             if (entry[0] >= 32 || (entry[2] != 15 && !(scalarSystemValue && entry[2] == 1)) ||
-                (entry[3] != 3 && !unsignedValue && !integerInput) || entry[4] ||
+                (entry[3] != 3 && !unsignedValue && !integerInput && !integerOutput) || entry[4] ||
                 (entry[1] && !positionValue && !scalarSystemValue))
                 return false;
         }
@@ -719,7 +742,7 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
     uint32_t inputs = 0, outputs = 0;
     std::array<uint32_t, 16> constants{};
     std::array<uint8_t, 128> resources{};
-    std::array<bool, 128> unsignedResources{};
+    std::array<bool, 128> integerResources{};
     uint32_t comparisonSamplers = 0, regularSamplerUses = 0;
     uint32_t samplers = 0, temps = 0, immediateVectors = 0;
     bool position = false, fragmentDepth = false, earlyDepth = false, executable = false;
@@ -814,10 +837,10 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
         if (opcode == 88 && (resourceDim == 2 || resourceDim == 3 || (resourceDim >= 5 && resourceDim <= 8)) &&
             type != 3 && length == 4 &&
             ins[1] == 0x00107000 && ins[2] < resources.size() &&
-            (ins[3] == 0x1111 || ins[3] == 0x2222 || ins[3] == 0x4444 || ins[3] == 0x5555) &&
+            (ins[3] == 0x1111 || ins[3] == 0x2222 || ins[3] == 0x3333 || ins[3] == 0x4444 || ins[3] == 0x5555) &&
             !resources[ins[2]]) {
             resources[ins[2]] = uint8_t(resourceDim);
-            unsignedResources[ins[2]] = ins[3] == 0x4444;
+            integerResources[ins[2]] = ins[3] == 0x3333 || ins[3] == 0x4444;
         } else if ((op == 90 || op == (90 | 1u << 11)) && type != 3 && length == 3 && ins[1] == 0x00106000 &&
                    ins[2] < 16 && !(samplers & (1u << ins[2]))) {
             samplers |= 1u << ins[2];
@@ -836,7 +859,7 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
             const auto dimension = resources[bindings[1]];
             const uint32_t samplerBit = 1u << bindings[3];
             if ((sampleOffset && dimension == 6) ||
-                (compare && (dimension == 5 || unsignedResources[bindings[1]] ||
+                (compare && (dimension == 5 || integerResources[bindings[1]] ||
                              (regularSamplerUses & samplerBit))) ||
                 (!compare && (comparisonSamplers & samplerBit)))
                 return false;
@@ -1117,14 +1140,14 @@ static Svga3VlknStatus inputCommand(DxContext &context, uint32_t cmd, const uint
         std::vector<DxInputElement> elements(count);
         if (bytes) memcpy(elements.data(), tail, bytes);
         uint32_t locations = 0;
-        std::array<int, 32> bindingRates{};
+        std::array<int64_t, 32> bindingRates{};
         bindingRates.fill(-1);
         for (const auto &element : elements) {
             if (element.slot >= context.vertexBuffers.size() || element.location >= 32 ||
-                element.classification > 1 || element.stepRate > element.classification ||
+                element.classification > 1 || (element.stepRate && !element.classification) ||
                 (locations & (1u << element.location)))
                 return SVGA3_VLKN_ERROR_INVALID_PARAM;
-            const int rate = int(element.classification + element.stepRate);
+            const int64_t rate = int64_t(element.classification) + element.stepRate;
             auto &previous = bindingRates[element.slot];
             if (previous >= 0 && previous != rate) return SVGA3_VLKN_ERROR_INVALID_PARAM;
             previous = rate;

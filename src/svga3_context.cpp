@@ -100,6 +100,26 @@ VkFormat svga3_format_to_vk(SVGA3dSurfaceFormat svgaFormat) {
     case SVGA3D_R24G8_TYPELESS:
     case SVGA3D_D24_UNORM_S8_UINT: return VK_FORMAT_D24_UNORM_S8_UINT;
     case SVGA3D_R10G10B10A2_UINT: return VK_FORMAT_A2B10G10R10_UINT_PACK32;
+    case SVGA3D_R32G32B32A32_UINT: return VK_FORMAT_R32G32B32A32_UINT;
+    case SVGA3D_R32G32B32A32_SINT: return VK_FORMAT_R32G32B32A32_SINT;
+    case SVGA3D_R32G32B32_UINT: return VK_FORMAT_R32G32B32_UINT;
+    case SVGA3D_R32G32B32_SINT: return VK_FORMAT_R32G32B32_SINT;
+    case SVGA3D_R16G16B16A16_UINT: return VK_FORMAT_R16G16B16A16_UINT;
+    case SVGA3D_R16G16B16A16_SINT: return VK_FORMAT_R16G16B16A16_SINT;
+    case SVGA3D_R32G32_UINT: return VK_FORMAT_R32G32_UINT;
+    case SVGA3D_R32G32_SINT: return VK_FORMAT_R32G32_SINT;
+    case SVGA3D_R8G8B8A8_UINT: return VK_FORMAT_R8G8B8A8_UINT;
+    case SVGA3D_R8G8B8A8_SINT: return VK_FORMAT_R8G8B8A8_SINT;
+    case SVGA3D_R16G16_UINT: return VK_FORMAT_R16G16_UINT;
+    case SVGA3D_R16G16_SINT: return VK_FORMAT_R16G16_SINT;
+    case SVGA3D_R32_UINT: return VK_FORMAT_R32_UINT;
+    case SVGA3D_R32_SINT: return VK_FORMAT_R32_SINT;
+    case SVGA3D_R8G8_UINT: return VK_FORMAT_R8G8_UINT;
+    case SVGA3D_R8G8_SINT: return VK_FORMAT_R8G8_SINT;
+    case SVGA3D_R16_UINT: return VK_FORMAT_R16_UINT;
+    case SVGA3D_R16_SINT: return VK_FORMAT_R16_SINT;
+    case SVGA3D_R8_UINT: return VK_FORMAT_R8_UINT;
+    case SVGA3D_R8_SINT: return VK_FORMAT_R8_SINT;
     case SVGA3D_R11G11B10_FLOAT: return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
     case SVGA3D_A8_UNORM:
     case SVGA3D_R8_UNORM: return VK_FORMAT_R8_UNORM;
@@ -188,7 +208,7 @@ VkSamplerAddressMode svga3_texture_address_to_vk(SVGA3dTextureAddress addr) {
         case SVGA3D_TEX_ADDRESS_MIRROR:     return VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
         case SVGA3D_TEX_ADDRESS_CLAMP:      return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         case SVGA3D_TEX_ADDRESS_BORDER:     return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
-        /* Mirror-clamp is not enabled on this device; use the documented edge fallback. */
+        /* Samplers use mirrorOnceAddressMode() where the device supports it. */
         case SVGA3D_TEX_ADDRESS_MIRRORONCE: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         case SVGA3D_TEX_ADDRESS_EDGE:       return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         default:                            return VK_SAMPLER_ADDRESS_MODE_REPEAT;
@@ -1794,9 +1814,13 @@ VkSampler VlknContext::getOrCreateSampler(uint32_t stage) {
     info.magFilter = (s.magFilter >= SVGA3D_TEX_FILTER_LINEAR) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
     info.minFilter = (s.minFilter >= SVGA3D_TEX_FILTER_LINEAR) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
     info.mipmapMode = (s.mipFilter >= SVGA3D_TEX_FILTER_LINEAR) ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
-    info.addressModeU = ::svga3_texture_address_to_vk((SVGA3dTextureAddress)s.addressU);
-    info.addressModeV = ::svga3_texture_address_to_vk((SVGA3dTextureAddress)s.addressV);
-    info.addressModeW = ::svga3_texture_address_to_vk((SVGA3dTextureAddress)s.addressW);
+    const auto addressMode = [&](uint32_t mode) {
+        return mode == SVGA3D_TEX_ADDRESS_MIRRORONCE ? m_backend->mirrorOnceAddressMode() :
+            ::svga3_texture_address_to_vk((SVGA3dTextureAddress)mode);
+    };
+    info.addressModeU = addressMode(s.addressU);
+    info.addressModeV = addressMode(s.addressV);
+    info.addressModeW = addressMode(s.addressW);
     VkSamplerCustomBorderColorCreateInfoEXT border = {};
     border.sType = VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT;
     border.format = VK_FORMAT_UNDEFINED;
