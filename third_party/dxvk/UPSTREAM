@@ -7,6 +7,7 @@ bindings without DXVK's D3D, Vulkan device, or logging infrastructure.
 
 Local changes also check DXBC register indices before accessing analysis tables,
 accessing indexable temporaries, or allocating shared-memory register records.
+Reserved opcode 107 is decoded as VMware's signed integer division.
 
 SPIRV-Headers 8b246ff75c6615ba4532fe4fde20f1be090c3764
 https://github.com/KhronosGroup/SPIRV-Headers

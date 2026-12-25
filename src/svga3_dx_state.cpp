@@ -43,11 +43,8 @@ static_assert(sizeof(BlendWire) == 104);
 template <typename T>
 Svga3VlknStatus defineState(std::unordered_map<uint32_t, T> &states, uint32_t id, const T &state)
 {
-    if (id == SVGA3D_INVALID_ID) return SVGA3_VLKN_ERROR_INVALID_PARAM;
-    if (states.count(id)) return SVGA3_VLKN_ERROR_ALREADY_EXISTS;
-    if (states.size() >= 256) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
-    states.emplace(id, state);
-    return SVGA3_VLKN_SUCCESS;
+    if (id >= maxDxTableIds) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    return states.emplace(id, state).second ? SVGA3_VLKN_SUCCESS : SVGA3_VLKN_ERROR_ALREADY_EXISTS;
 }
 
 Svga3VlknStatus defineRasterizer(DxContext &context, const uint8_t *payload, size_t size, bool v2)
@@ -146,8 +143,7 @@ Svga3VlknStatus defineSampler(const VlknBackend &backend, DxContext &context, co
             return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
         }
     }
-    constexpr uint32_t maxCotableIds = UINT16_MAX - 2;
-    if (wire.id >= maxCotableIds) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    if (wire.id >= maxDxTableIds) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     DxSampler state{sampler, wire.border};
     memcpy(state.cotableEntry.data(), payload + sizeof(wire.id), state.cotableEntry.size());
     return context.samplers.emplace(wire.id, std::move(state)).second ?

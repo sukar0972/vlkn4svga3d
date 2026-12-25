@@ -115,7 +115,7 @@ namespace dxvk {
     DclTemps                             = 104,
     DclIndexableTemp                     = 105,
     DclGlobalFlags                       = 106,
-    Reserved0                            = 107,
+    VmwareIdiv                           = 107,
     Lod                                  = 108,
     Gather4                              = 109,
     SamplePos                            = 110,

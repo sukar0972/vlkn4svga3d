@@ -538,8 +538,13 @@ namespace dxvk {
     } },
     /* DclGlobalFlags                       */
     { 0, DxbcInstClass::Declaration },
-    /* Reserved0                            */
-    { 0, DxbcInstClass::Undefined },
+    /* VmwareIdiv                           */
+    { 4, DxbcInstClass::VectorIdiv, {
+      { DxbcOperandKind::DstReg, DxbcScalarType::Sint32 },
+      { DxbcOperandKind::DstReg, DxbcScalarType::Sint32 },
+      { DxbcOperandKind::SrcReg, DxbcScalarType::Sint32 },
+      { DxbcOperandKind::SrcReg, DxbcScalarType::Sint32 },
+    } },
     /* Lod                                  */
     { 4, DxbcInstClass::TextureQueryLod, {
       { DxbcOperandKind::DstReg, DxbcScalarType::Float32 },

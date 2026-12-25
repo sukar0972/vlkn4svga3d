@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <vector>
 
 namespace svga3_vlkn {
 namespace {
@@ -44,7 +45,7 @@ size_t resultSize(uint32_t type)
     return 8;
 }
 constexpr uint32_t slotsPerPool = 16;
-constexpr size_t maxQueries = 64;
+constexpr size_t maxQueries = 1024;
 
 bool resultFits(::Svga3VlknDevice *dev, uint32_t mob, uint32_t offset, uint32_t type)
 {
@@ -243,6 +244,51 @@ Svga3VlknStatus svga3_dx_prepare_query_draw(::Svga3VlknDevice *dev, DxContext &c
     pools = activePools(context);
     if (pools[0] && dev->backend->activeQueryPool()) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
     return context.querySlots == slotsPerPool ? collect(dev, context) : SVGA3_VLKN_SUCCESS;
+}
+
+Svga3VlknStatus svga3_dx_query_cotable_transfer(::Svga3VlknDevice *dev, DxContext &context,
+                                               uint32_t mob, uint32_t bytes, bool readback)
+{
+    struct Entry { // SVGACOTableDXQueryEntry; the first pad byte marks a used entry
+        uint8_t type, used, pad, state;
+        uint32_t flags, mobid, offset;
+    };
+    static_assert(sizeof(Entry) == 16);
+    constexpr uint8_t idle = 0, active = 1, finished = 3;
+    if (bytes % sizeof(Entry) || bytes / sizeof(Entry) > UINT16_MAX + 1u) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    std::vector<Entry> table(bytes / sizeof(Entry));
+    const auto ptr = GuestMemoryManager::mobPtr(mob, 0);
+    if (readback) {
+        for (const auto &[id, query] : context.queries) {
+            if (id >= table.size()) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+            table[id] = {uint8_t(query.type), 1, 0, query.active ? active : query.finished ? finished : idle,
+                         0, query.mobid, query.offset};
+        }
+        return dev->guestMem->writeGuest(ptr, table.data(), bytes);
+    }
+    const auto read = dev->guestMem->readGuest(ptr, table.data(), bytes);
+    if (read != SVGA3_VLKN_SUCCESS) return read;
+    DxContext restored;
+    for (uint32_t id = 0; id < table.size(); ++id) {
+        const auto &entry = table[id];
+        if (!entry.used) continue;
+        const uint32_t define[] = {id, entry.type, 0};
+        const auto status = svga3_dx_query_command(dev, restored, SVGA_3D_CMD_DX_DEFINE_QUERY,
+                                                  reinterpret_cast<const uint8_t *>(define), sizeof(define));
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+        auto &query = restored.queries.at(id);
+        // The table has no room for counts, so a query that is still here keeps them.
+        const auto current = context.queries.find(id);
+        if (current != context.queries.end() && current->second.type == entry.type) query = current->second;
+        else query.finished = entry.state == finished;
+        const bool usable = dev->guestMem->hasMob(entry.mobid) &&
+            resultFits(dev, entry.mobid, entry.offset, entry.type);
+        query.mobid = usable ? entry.mobid : SVGA3D_INVALID_ID;
+        query.offset = usable ? entry.offset : 0;
+    }
+    context.queries.swap(restored.queries);
+    if (!context.queries.count(context.predicate)) context.predicate = SVGA3D_INVALID_ID;
+    return SVGA3_VLKN_SUCCESS;
 }
 
 Svga3VlknStatus svga3_dx_query_command(::Svga3VlknDevice *dev, DxContext &context,

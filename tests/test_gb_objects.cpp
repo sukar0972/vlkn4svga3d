@@ -1111,6 +1111,35 @@ int main() {
             CHECK(host1[8 * 16 + 8] == 0xFFBF0000u);
             CHECK(packet(d, 1098, Svga3GbSid{35}) == SVGA3_VLKN_SUCCESS);
         }
+        // Mesa uploads to a rendered depth surface through a buffer. Fill the
+        // left column from an offset, padded source; the right one must stay.
+        const uint32_t words = wideDepth ? 2 : 1, texelSize = words * 4;
+        std::array<uint32_t, 8> before{}, after{};
+        for (uint32_t i = 0; i < 4 * words; ++i)
+            before[i] = !wideDepth ? 0x11000100u * (i + 1) : i % 2 ? i + 1 : 0x3e800000u + (i << 16);
+        CHECK(svga3_vlkn_surface_dma_upload(d, 34, 0, nullptr, before.data(), 2 * texelSize) == SVGA3_VLKN_SUCCESS);
+        const Svga3GbDefineSurface depthSource{36, 0, SVGA3D_BUFFER, 1, 0, 0, {64, 1, 1}};
+        CHECK(packet(d, 1097, depthSource) == SVGA3_VLKN_SUCCESS);
+        std::array<uint32_t, 16> source{};
+        const std::array<uint32_t, 4> added = wideDepth ? std::array<uint32_t, 4>{0x3f000000, 0xab, 0x3f400000, 0xcd} :
+                                                          std::array<uint32_t, 4>{0xab123456, 0xcd654321};
+        for (uint32_t w = 0; w < words; ++w) {
+            source[words + w] = added[w];
+            source[4 * words + w] = added[words + w];
+        }
+        CHECK(svga3_vlkn_surface_dma_upload(d, 36, 0, nullptr, source.data(), 64) == SVGA3_VLKN_SUCCESS);
+        const uint32_t depthTransfer[] = {
+            1210, 48, 36, texelSize, 3 * texelSize, 6 * texelSize, 34, 0, 0, 0, 0, 1, 2, 1,
+        };
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, depthTransfer, sizeof(depthTransfer), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        CHECK(svga3_vlkn_surface_dma_download(d, 34, 0, nullptr, after.data(), 2 * texelSize) == SVGA3_VLKN_SUCCESS);
+        for (uint32_t w = 0; w < words; ++w) {
+            before[w] = added[w];
+            before[2 * words + w] = added[words + w];
+        }
+        CHECK(after == before);
+        CHECK(packet(d, 1098, Svga3GbSid{36}) == SVGA3_VLKN_SUCCESS);
         CHECK(packet(d, 1098, Svga3GbSid{34}) == SVGA3_VLKN_SUCCESS);
     }
     CHECK(packet(d, 1098, Svga3GbSid{29}) == SVGA3_VLKN_SUCCESS);
@@ -1171,6 +1200,98 @@ int main() {
     const uint32_t releaseFaceShader[] = {1150, 8, 6, 2, 1202, 4, 12};
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, releaseFaceShader, sizeof(releaseFaceShader), &badOffset) ==
           SVGA3_VLKN_SUCCESS);
+
+    // The guest saves and reloads its object tables when they grow or a context
+    // is evicted. Use more objects than the first table page holds.
+    {
+        constexpr uint32_t cid = 21, objects = 300, first = 60, last = first + objects - 1;
+        CHECK(packet(d, 1143, cid) == SVGA3_VLKN_SUCCESS);
+        const auto run = [&](const auto &words) {
+            return svga3_vlkn_command_buffer_execute(d, cid, words.data(), words.size() * 4, &badOffset);
+        };
+        CHECK(packet(d, 1135, Svga3GbDefineMob64{60, SVGA3D_MOBFMT_RANGE, ppnOf(130), 1u << 16}) == SVGA3_VLKN_SUCCESS);
+        CHECK(packet(d, 1135, Svga3GbDefineMob64{61, SVGA3D_MOBFMT_RANGE, ppnOf(129), 4096}) == SVGA3_VLKN_SUCCESS);
+        const auto &context = d->dxContexts.at(cid);
+        for (const uint32_t type : {4u, 5u, 6u, 9u})
+            CHECK(run(std::array<uint32_t, 6>{1207, 16, cid, 61, type, 0}) == SVGA3_VLKN_SUCCESS);
+        for (uint32_t id = first; id <= last; ++id) {
+            std::array<uint32_t, 28> blend{1193, 104, id, 0};
+            blend[4] = 1u | (id % 10 + 1) << 8 | 2u << 16 | 1u << 24;
+            blend[5] = 2u | 1u << 8 | 1u << 16 | 15u << 24;
+            if (id == first) blend[4] = blend[5] = 0; // nothing enabled, nothing written
+            CHECK(run(blend) == SVGA3_VLKN_SUCCESS);
+            const uint32_t compare = id % 8 + 1;
+            CHECK(run(std::array<uint32_t, 7>{1195, 20, id, id == first ? 0 : 1u | 1u << 8 | compare << 16,
+                                              0, 0, 0}) == SVGA3_VLKN_SUCCESS);
+            CHECK(run(std::array<uint32_t, 10>{1197, 32, id, 0x00000103u | (id & 1) << 16, id, 0, 0, 1,
+                                               0x3f800000, 0}) == SVGA3_VLKN_SUCCESS);
+            CHECK(run(std::array<uint32_t, 5>{1165, 12, id, 4, 1}) == SVGA3_VLKN_SUCCESS);
+        }
+        CHECK(run(std::array<uint32_t, 8>{1162, 24, last, 0, 0, 0, 0, UINT32_MAX}) == SVGA3_VLKN_SUCCESS);
+        for (const uint32_t type : {4u, 5u, 6u, 9u}) {
+            const auto blends = context.blendStates;
+            const uint32_t active = context.blendState;
+            const std::array<uint32_t, 6> bind{1207, 16, cid, 60, type, 0};
+            CHECK(packet(d, 1208, std::array<uint32_t, 2>{cid, type}) == SVGA3_VLKN_ERROR_INVALID_PARAM); // too small
+            const uint32_t entry = type == 4 ? 128 : type == 6 ? 32 : 16, bytes = (last + 1) * entry;
+            const uint32_t grow[] = {cid, 60, type, 0};
+            CHECK(packet(d, 1237, grow) == SVGA3_VLKN_SUCCESS);
+            CHECK(packet(d, 1208, std::array<uint32_t, 2>{cid, type}) == SVGA3_VLKN_SUCCESS);
+            CHECK(run(bind) == SVGA3_VLKN_SUCCESS); // discard
+            CHECK(context.blendStates.size() == (type == 4 ? 0 : objects));
+            auto restore = bind;
+            restore[5] = bytes;
+            CHECK(run(restore) == SVGA3_VLKN_SUCCESS);
+            CHECK(context.blendStates.size() == objects);
+            for (const auto &[id, state] : blends)
+                CHECK(!memcmp(&state.targets, &context.blendStates.at(id).targets, sizeof(state.targets)));
+            CHECK(run(std::array<uint32_t, 8>{1162, 24, active, 0, 0, 0, 0, UINT32_MAX}) == SVGA3_VLKN_SUCCESS);
+        }
+        CHECK(context.depthStencilStates.size() == objects && context.rasterizerStates.size() == objects &&
+              context.queries.size() == objects);
+        CHECK(!context.depthStencilStates.at(first).depthTestEnable);
+        CHECK(context.depthStencilStates.at(last).depthCompareOp == VkCompareOp(last % 8));
+        CHECK(context.rasterizerStates.at(last).state.depthBiasConstantFactor == float(last));
+        CHECK(context.queries.at(last).type == 4);
+        CHECK(packet(d, 1144, cid) == SVGA3_VLKN_SUCCESS);
+        CHECK(packet(d, 1094, Svga3GbMobId{60}) == SVGA3_VLKN_SUCCESS);
+        CHECK(packet(d, 1094, Svga3GbMobId{61}) == SVGA3_VLKN_SUCCESS);
+    }
+
+    // Mesa's signed division: VMware opcode 107, sub-opcode 0, null second result.
+    // -7 / 2, 7 / -2, INT_MIN / -1 and 5 / 0 give -3, -3, INT_MIN and -1.
+    std::array<uint32_t, 47> psSignedDivide = {
+        0x40, 47, 0x03000065, 0x001020f2, 0, 0x02000068, 1,
+        0x0e00006b, 0x001000f2, 0, 0x0000d000,
+        0x00004002, 0xfffffff9, 7, 0x80000000, 5, 0x00004002, 2, 0xfffffffe, 0xffffffff, 0,
+        0x0a000020, 0x001000f2, 0, 0x00100e46, 0, // ieq
+        0x00004002, 0xfffffffd, 0xfffffffd, 0x80000000, 0xffffffff,
+        0x0a000001, 0x001000f2, 0, 0x00100e46, 0, // and: 1.0 where equal
+        0x00004002, 0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000,
+        0x05000036, 0x001020f2, 0, 0x00100e46, 0, 0x0100003e,
+    };
+    const auto drawSignedDivide = [&] {
+        memcpy(page(ppnOf(60)) + 2800, psSignedDivide.data(), sizeof(psSignedDivide));
+        const uint32_t draw[] = {
+            1201, 12, 12, 2, sizeof(psSignedDivide), 1203, 16, 4, 12, 18, 2800, 1150, 8, 12, 2,
+            1152, 8, 3, 0,
+        };
+        const int result = svga3_vlkn_command_buffer_execute(d, 4, draw, sizeof(draw), &badOffset);
+        const uint32_t release[] = {1150, 8, 6, 2, 1202, 4, 12};
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, release, sizeof(release), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        return result;
+    };
+    CHECK(drawSignedDivide() == SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    CHECK(host1[8 * 16 + 8] == 0xFFFFFFFFu);
+    psSignedDivide[7] |= 1u << 11; // DFRC shares the opcode but is not a division
+    CHECK(drawSignedDivide() != SVGA3_VLKN_SUCCESS);
+    psSignedDivide[7] &= ~(1u << 11);
+    psSignedDivide[8] = 0x0000d000; // null quotient, remainder in r0
+    psSignedDivide[9] = 0x001000f2;
+    psSignedDivide[10] = 0;
+    CHECK(drawSignedDivide() != SVGA3_VLKN_SUCCESS);
 
     if (d->backend->hasTransformFeedback()) {
         const Svga3GbDefineSurface feedback{25, svga3_vlkn::VlknSurface::streamOutputFlag, SVGA3D_BUFFER,
@@ -1234,8 +1355,24 @@ int main() {
         CHECK(svga3_vlkn_command_buffer_execute(d, 4, invalidDeclaration, sizeof(invalidDeclaration), &badOffset) ==
               SVGA3_VLKN_ERROR_INVALID_PARAM);
         CHECK(feedbackBounds(12).maximum == 0xbf800000u);
+        // Save and reload both ways of declaring an output before drawing with one.
+        define[2] = 1;
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, define.data(), sizeof(define), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        CHECK(packet(d, 1135, Svga3GbDefineMob64{61, SVGA3D_MOBFMT_RANGE, ppnOf(129), 8192}) == SVGA3_VLKN_SUCCESS);
+        d->dxContexts.at(4).cotableMobs[8] = 61;
+        const uint32_t reloadOutputs[] = {
+            1275, 16, 2, 18, 2600, sizeof(declaration),
+            1208, 8, 4, 8, 1207, 16, 4, 61, 8, 0, 1207, 16, 4, 61, 8, 8192,
+        };
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, reloadOutputs, sizeof(reloadOutputs), &badOffset) ==
+              SVGA3_VLKN_SUCCESS);
+        const auto &outputs = d->dxContexts.at(4).streamOutputs;
+        CHECK(outputs.size() == 2 && outputs.at(1).entries.size() == 1 && !outputs.at(1).rasterize &&
+              outputs.at(1).strides[0] == 16 && outputs.at(2).entries.size() == 1 && outputs.at(2).rasterize);
+        CHECK(packet(d, 1094, Svga3GbMobId{61}) == SVGA3_VLKN_SUCCESS);
         const uint32_t captureMobOutput[] = {
-            1275, 16, 2, 18, 2600, sizeof(declaration), 1206, 4, 2,
+            1205, 4, 1, 1206, 4, 2,
             1173, 16, 0, 25, 0, 48, 1152, 8, 3, 0, 1173, 4, 0, 1205, 4, 2,
         };
         CHECK(svga3_vlkn_command_buffer_execute(d, 4, captureMobOutput, sizeof(captureMobOutput), &badOffset) ==
