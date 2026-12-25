@@ -376,7 +376,7 @@
 +    DEFINE_PROP_BOOL("vlkn", struct pci_vmsvga_state_s, chip.vlkn_enabled, false),
 +    DEFINE_PROP_BOOL("vlkn-async", struct pci_vmsvga_state_s, chip.vlkn_async, true),
 +    DEFINE_PROP_BOOL("vlkn-thread", struct pci_vmsvga_state_s, chip.vlkn_thread_enabled, true),
-+    DEFINE_PROP_BOOL("vlkn-dx", struct pci_vmsvga_state_s, chip.vlkn_dx, false),
++    DEFINE_PROP_BOOL("vlkn-dx", struct pci_vmsvga_state_s, chip.vlkn_dx, true),
      DEFINE_PROP_UINT32("vgamem_mb", struct pci_vmsvga_state_s,
                         chip.vga.vram_size_mb, 16),
      DEFINE_PROP_BOOL("global-vmstate", struct pci_vmsvga_state_s,

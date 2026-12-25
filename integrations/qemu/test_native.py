@@ -28,7 +28,7 @@ class TestMachine:
         args = [
             binary, '-machine', 'q35', '-accel', 'tcg', '-m', '64',
             '-nodefaults', '-display', 'none', '-S',
-            '-device', 'vmware-svga,vlkn=on,addr=02.0' + (',vlkn-dx=on' if dx else ''),
+            '-device', 'vmware-svga,vlkn=on,addr=02.0' + ('' if dx else ',vlkn-dx=off'),
             '-qtest', f'unix:{directory}/qtest.sock,server=on,wait=off',
             '-qmp', f'unix:{directory}/qmp.sock,server=on,wait=off',
         ]

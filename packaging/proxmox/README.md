@@ -38,6 +38,21 @@ qm set <vmid> --vga vmware,memory=128 --args '-global vmware-svga.vlkn=on'
 Then stop and start the VM (a reboot inside the guest is not enough). Remove
 the `args` line, or the whole option, to turn it off again.
 
+This uses the newer VGPU10 protocol, which gives Linux guests OpenGL 3.3. If a
+guest has problems, switch it to the older VGPU9 protocol (OpenGL 2.1):
+
+```sh
+qm set <vmid> --args '-global vmware-svga.vlkn=on -global vmware-svga.vlkn-dx=off'
+```
+
+## Guest notes
+
+- Use Xorg's built-in `modesetting` driver on Ubuntu 26.04. Its
+  `xserver-xorg-video-vmware` package is built without 3D support, and
+  installing it makes the desktop fall back to software rendering.
+- Leave the `DirectPresents` option of the Xorg `vmware` driver at its default.
+  Turning it on makes the pointer leave trails.
+
 ## Update
 
 Install the vlkn build for the new Proxmox release, then lift and re-apply the
