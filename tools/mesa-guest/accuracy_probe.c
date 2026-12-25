@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <string.h>
 
 static int failures;
 static void check_error(const char *where) {
@@ -24,6 +25,39 @@ static void verify(int flip_x, int flip_y) {
         }
     }
     check_error("depth/stencil probes");
+}
+/* glCopyTexImage2D from the bound 8x8 read framebuffer into a packed
+ * depth/stencil texture, which may use another depth format. */
+static void check_copy(GLuint source, GLenum format, int flipped) {
+    GLuint texture, target;
+    glBindFramebuffer(GL_FRAMEBUFFER,source);
+    glGenTextures(1,&texture);glBindTexture(GL_TEXTURE_2D,texture);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+    glCopyTexImage2D(GL_TEXTURE_2D,0,format,0,0,8,8,0);
+    check_error("depth/stencil texture copy");
+    glGenFramebuffers(1,&target);glBindFramebuffer(GL_FRAMEBUFFER,target);
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_DEPTH_STENCIL_ATTACHMENT,GL_TEXTURE_2D,texture,0);
+    glDrawBuffer(GL_NONE);glReadBuffer(GL_NONE);
+    printf("Copy %s to 0x%x\n",source?"framebuffer":"window",format);
+    verify(flipped,flipped);
+    glDeleteFramebuffers(1,&target);glDeleteTextures(1,&texture);
+}
+/* An outline with a hidden edge uses Mesa's software vertex path. The bottom
+ * edge must stay at the bottom of an off-screen target. */
+static void check_outline(void) {
+    unsigned char pixels[8*8*4]; int low=0, high=0;
+    glViewport(0,0,8,8);glDisable(GL_DEPTH_TEST);
+    glClearColor(0,0,0,0);glClear(GL_COLOR_BUFFER_BIT);
+    glPolygonMode(GL_FRONT_AND_BACK,GL_LINE);glColor3f(1,1,1);
+    glBegin(GL_TRIANGLES);
+    glEdgeFlag(GL_TRUE);glVertex2f(-.8f,-.6f);
+    glEdgeFlag(GL_FALSE);glVertex2f(.8f,-.6f);glVertex2f(0,.9f);
+    glEnd();
+    glEdgeFlag(GL_TRUE);glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);
+    glReadPixels(0,0,8,8,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    for (int i=0;i<64;++i) if (pixels[i*4]) { if (i<32) ++low; else ++high; }
+    if (!low || high) {fprintf(stderr,"Outline edge: %d pixels at the bottom, %d at the top\n",low,high);++failures;}
+    check_error("outline");
 }
 int main(void) {
     Display *d = XOpenDisplay(NULL); if (!d) return 2;
@@ -53,7 +87,15 @@ int main(void) {
         glBlitFramebuffer(fx?8:0,fy?8:0,fx?0:8,fy?0:8,0,0,8,8,GL_DEPTH_BUFFER_BIT|GL_STENCIL_BUFFER_BIT,GL_NEAREST);
         check_error("framebuffer blit");glBindFramebuffer(GL_READ_FRAMEBUFFER,0);verify(fx,fy);
     }
+    /* The window still holds the source turned by both flips. */
+    const char *extensions=(const char *)glGetString(GL_EXTENSIONS);
+    const int float_depth=extensions && strstr(extensions,"GL_ARB_depth_buffer_float") != NULL;
+    for (int i=0;i<=float_depth;++i) {
+        const GLenum format=i?GL_DEPTH32F_STENCIL8:GL_DEPTH24_STENCIL8;
+        check_copy(fbo,format,0);check_copy(0,format,1);
+    }
     glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+    check_outline();
     glBlitFramebuffer(0,0,4,8,2,0,6,8,GL_DEPTH_BUFFER_BIT|GL_STENCIL_BUFFER_BIT,GL_NEAREST);
     for (int y=0;y<2;++y) for(int x=3;x<=5;x+=2) {
         GLfloat z; GLubyte stencil;

@@ -1,3 +1,14 @@
+--- a/src/gallium/drivers/svga/svga_context.h
++++ b/src/gallium/drivers/svga/svga_context.h
+@@ -169,6 +169,8 @@
+    /* SVGA3D has one ref/mask/writemask triple shared between front &
+     * back face stencil.  We really need two:
+     */
++   uint8_t vlkn_stencil_mask[2];
++   uint8_t vlkn_stencil_writemask[2];
+    unsigned stencil_mask:8;
+    unsigned stencil_writemask:8;
+ 
 --- a/src/gallium/drivers/svga/svga_pipe_blend.c
 +++ b/src/gallium/drivers/svga/svga_pipe_blend.c
 @@ -55,12 +55,12 @@
@@ -24,16 +35,149 @@
           if (templ->rt[0].rgb_src_factor == PIPE_BLENDFACTOR_CONST_ALPHA ||
               templ->rt[0].rgb_dst_factor == PIPE_BLENDFACTOR_CONST_ALPHA ||
               templ->rt[0].rgb_src_factor == PIPE_BLENDFACTOR_INV_CONST_ALPHA ||
---- a/src/gallium/drivers/svga/svga_context.h
-+++ b/src/gallium/drivers/svga/svga_context.h
-@@ -169,6 +169,8 @@
-    /* SVGA3D has one ref/mask/writemask triple shared between front &
-     * back face stencil.  We really need two:
+--- a/src/gallium/drivers/svga/svga_pipe_blit.c
++++ b/src/gallium/drivers/svga/svga_pipe_blit.c
+@@ -31,7 +31,8 @@
+ #include "svga_resource_texture.h"
+ #include "svga_surface.h"
+ 
+-//#include "util/u_blit_sw.h"
++#include "util/u_inlines.h"
++#include "util/u_memory.h"
+ #include "util/format/u_format.h"
+ #include "util/u_surface.h"
+ 
+@@ -572,7 +573,9 @@
+     * devices because these depth formats only support comparison mode
+     * and not ordinary sampling.
      */
-+   uint8_t vlkn_stencil_mask[2];
-+   uint8_t vlkn_stencil_writemask[2];
-    unsigned stencil_mask:8;
-    unsigned stencil_writemask:8;
+-   if (!svga_have_vgpu10(svga) && (blit.mask & PIPE_MASK_Z) &&
++   if (!svga_have_vgpu10(svga) &&
++       !debug_get_bool_option("SVGA_VLKN_EXTENDED_STATE", false) &&
++       (blit.mask & PIPE_MASK_Z) &&
+        (svga_texture(dst)->key.format == SVGA3D_Z_D16 ||
+        svga_texture(dst)->key.format == SVGA3D_Z_D24X8 ||
+        svga_texture(dst)->key.format == SVGA3D_Z_D24S8)) {
+@@ -746,6 +749,110 @@
+ }
+ 
+ 
++/** Convert one row between packed depth/stencil formats. */
++static void
++convert_depth_stencil_row(enum pipe_format dst_format, uint8_t *dst,
++                          enum pipe_format src_format, const uint8_t *src,
++                          float *depth, uint8_t *stencil, unsigned width)
++{
++   util_format_unpack_z_float(src_format, depth, src, width);
++   util_format_unpack_s_8uint(src_format, stencil, src, width);
++   /* Packing one plane keeps the other, so start from known contents. */
++   memset(dst, 0, (size_t)width * util_format_get_blocksize(dst_format));
++   util_format_pack_z_float(dst_format, dst, depth, width);
++   util_format_pack_s_8uint(dst_format, dst, stencil, width);
++}
++
++
++/** Copy packed depth/stencil pixels when a framebuffer flip or a format change
++ * prevents the ordinary copy-region path. Snapshot the source before mapping
++ * the destination so overlapping copies are safe too.
++ */
++static bool
++try_depth_stencil_cpu_copy(struct svga_context *svga,
++                              const struct pipe_blit_info *blit)
++{
++   const struct pipe_box *src = &blit->src.box, *dst = &blit->dst.box;
++   if (!debug_get_bool_option("SVGA_VLKN_EXTENDED_STATE", false) ||
++       blit->mask != PIPE_MASK_ZS || blit->filter != PIPE_TEX_FILTER_NEAREST ||
++       blit->src.format != blit->src.resource->format ||
++       blit->dst.format != blit->dst.resource->format ||
++       !util_format_is_depth_and_stencil(blit->src.format) ||
++       !util_format_is_depth_and_stencil(blit->dst.format) ||
++       blit->scissor_enable || blit->window_rectangle_include || blit->alpha_blend ||
++       (svga->render_condition && blit->render_condition_enable) ||
++       blit->src.resource->nr_samples > 1 || blit->dst.resource->nr_samples > 1 ||
++       src->depth != 1 || dst->depth != 1 ||
++       abs(src->width) != abs(dst->width) || abs(src->height) != abs(dst->height))
++      return false;
++
++   unsigned width = abs(src->width), height = abs(src->height);
++   if (!width || !height)
++      return true;
++   int sx = src->x + MIN2(src->width, 0), sy = src->y + MIN2(src->height, 0);
++   int dx = dst->x + MIN2(dst->width, 0), dy = dst->y + MIN2(dst->height, 0);
++   if (sx < 0 || sy < 0 || dx < 0 || dy < 0 ||
++       (uint64_t)sx + width > u_minify(blit->src.resource->width0, blit->src.level) ||
++       (uint64_t)sy + height > u_minify(blit->src.resource->height0, blit->src.level) ||
++       (uint64_t)dx + width > u_minify(blit->dst.resource->width0, blit->dst.level) ||
++       (uint64_t)dy + height > u_minify(blit->dst.resource->height0, blit->dst.level))
++      return false;
++
++   const bool convert = blit->src.format != blit->dst.format;
++   unsigned pixel_size = util_format_get_blocksize(blit->dst.format);
++   size_t row_size = (size_t)width * pixel_size;
++   uint8_t *snapshot = MALLOC(row_size * height);
++   float *depth = convert ? MALLOC(width * sizeof(*depth)) : NULL;
++   uint8_t *stencil = convert ? MALLOC(width) : NULL;
++   if (!snapshot || (convert && (!depth || !stencil))) {
++      FREE(snapshot);
++      FREE(depth);
++      FREE(stencil);
++      return false;
++   }
++   struct pipe_transfer *transfer = NULL;
++   uint8_t *map = pipe_texture_map(&svga->pipe, blit->src.resource, blit->src.level,
++                                 src->z, PIPE_MAP_READ, sx, sy, width, height, &transfer);
++   if (!map) {
++      FREE(snapshot);
++      FREE(depth);
++      FREE(stencil);
++      return false;
++   }
++   for (unsigned y = 0; y < height; ++y) {
++      const uint8_t *row = map + y * transfer->stride;
++      if (convert)
++         convert_depth_stencil_row(blit->dst.format, snapshot + y * row_size,
++                                   blit->src.format, row, depth, stencil, width);
++      else
++         memcpy(snapshot + y * row_size, row, row_size);
++   }
++   pipe_texture_unmap(&svga->pipe, transfer);
++   FREE(depth);
++   FREE(stencil);
++
++   map = pipe_texture_map(&svga->pipe, blit->dst.resource, blit->dst.level,
++                          dst->z, PIPE_MAP_WRITE, dx, dy, width, height, &transfer);
++   if (!map) {
++      FREE(snapshot);
++      return false;
++   }
++   bool flip_x = (src->width < 0) != (dst->width < 0);
++   bool flip_y = (src->height < 0) != (dst->height < 0);
++   for (unsigned y = 0; y < height; ++y) {
++      const uint8_t *row = snapshot + (flip_y ? height - 1 - y : y) * row_size;
++      uint8_t *out = map + y * transfer->stride;
++      if (!flip_x)
++         memcpy(out, row, row_size);
++      else
++         for (unsigned x = 0; x < width; ++x)
++            memcpy(out + x * pixel_size, row + (width - 1 - x) * pixel_size, pixel_size);
++   }
++   pipe_texture_unmap(&svga->pipe, transfer);
++   FREE(snapshot);
++   return true;
++}
++
+ /**
+  * Try a cpu copy_region fallback.
+  */
+@@ -753,6 +860,9 @@
+ try_cpu_copy_region(struct svga_context *svga,
+                     const struct pipe_blit_info *blit)
+ {
++   if (try_depth_stencil_cpu_copy(svga, blit))
++      return true;
++
+    if (util_can_blit_via_copy_region(blit, TRUE, svga->render_condition) ||
+        util_can_blit_via_copy_region(blit, FALSE, svga->render_condition)) {
  
 --- a/src/gallium/drivers/svga/svga_pipe_depthstencil.c
 +++ b/src/gallium/drivers/svga/svga_pipe_depthstencil.c
@@ -48,6 +192,45 @@
     ds->stencil[0].enabled = templ->stencil[0].enabled;
     if (ds->stencil[0].enabled) {
        ds->stencil[0].func  = svga_translate_compare_func(templ->stencil[0].func);
+--- a/src/gallium/drivers/svga/svga_screen.c
++++ b/src/gallium/drivers/svga/svga_screen.c
+@@ -203,6 +203,8 @@
+    SVGA3dDevCapResult result;
+ 
+    switch (param) {
++   case PIPE_CAP_RGB_OVERRIDE_DST_ALPHA_BLEND:
++      return debug_get_bool_option("SVGA_VLKN_EXTENDED_STATE", false);
+    case PIPE_CAP_NPOT_TEXTURES:
+    case PIPE_CAP_MIXED_FRAMEBUFFER_SIZES:
+    case PIPE_CAP_MIXED_COLOR_DEPTH_BITS:
+--- a/src/gallium/drivers/svga/svga_state_constants.c
++++ b/src/gallium/drivers/svga/svga_state_constants.c
+@@ -259,6 +259,12 @@
+       /* Used to convert window coords back to NDC coords */
+       dest[0] = 1.0f / svga->curr.viewport[0].scale[0];
+       dest[1] = 1.0f / svga->curr.viewport[0].scale[1];
++      /* Off-screen targets use a positive Y scale. The device's Y axis is
++       * inverted for them, as get_viewport_prescale() does for hardware
++       * vertex processing. */
++      if (svga->curr.viewport[0].scale[1] > 0.0f &&
++          debug_get_bool_option("SVGA_VLKN_EXTENDED_STATE", false))
++         dest[1] = -dest[1];
+       dest[2] = -svga->curr.viewport[0].translate[0];
+       dest[3] = -svga->curr.viewport[0].translate[1];
+       dest += 4;
+--- a/src/gallium/drivers/svga/svga_state_fs.c
++++ b/src/gallium/drivers/svga/svga_state_fs.c
+@@ -246,7 +246,10 @@
+             struct svga_texture *stex = svga_texture(tex);
+             SVGA3dSurfaceFormat format = stex->key.format;
+ 
++            /* This adapter returns raw depth, including legacy formats.
++             * Keep Mesa's shader comparisons when the opt-in path is used. */
+             if (!svga_have_vgpu10(svga) &&
++                !debug_get_bool_option("SVGA_VLKN_EXTENDED_STATE", false) &&
+                 (format == SVGA3D_Z_D16 ||
+                  format == SVGA3D_Z_D24X8 ||
+                  format == SVGA3D_Z_D24S8)) {
 --- a/src/gallium/drivers/svga/svga_state_rss.c
 +++ b/src/gallium/drivers/svga/svga_state_rss.c
 @@ -105,10 +105,25 @@
@@ -127,106 +310,3 @@
     case TGSI_TEXTURE_SHADOW2D:
        return SVGA3DSAMP_2D_SHADOW;
     case TGSI_TEXTURE_3D:
---- a/src/gallium/drivers/svga/svga_screen.c
-+++ b/src/gallium/drivers/svga/svga_screen.c
-@@ -205,0 +206,2 @@
-+   case PIPE_CAP_RGB_OVERRIDE_DST_ALPHA_BLEND:
-+      return debug_get_bool_option("SVGA_VLKN_EXTENDED_STATE", false);
---- a/src/gallium/drivers/svga/svga_pipe_blit.c
-+++ b/src/gallium/drivers/svga/svga_pipe_blit.c
-@@ -34 +34,2 @@
--//#include "util/u_blit_sw.h"
-+#include "util/u_inlines.h"
-+#include "util/u_memory.h"
-@@ -748,0 +750,72 @@
-+/** Copy matching packed depth/stencil pixels when a framebuffer flip prevents
-+ * the ordinary copy-region path. Snapshot the source before mapping the
-+ * destination so overlapping copies are safe too.
-+ */
-+static bool
-+try_flipped_depth_stencil_copy(struct svga_context *svga,
-+                              const struct pipe_blit_info *blit)
-+{
-+   const struct pipe_box *src = &blit->src.box, *dst = &blit->dst.box;
-+   if (!debug_get_bool_option("SVGA_VLKN_EXTENDED_STATE", false) ||
-+       blit->mask != PIPE_MASK_ZS || blit->filter != PIPE_TEX_FILTER_NEAREST ||
-+       blit->src.resource->format != blit->dst.resource->format ||
-+       blit->src.format != blit->src.resource->format ||
-+       blit->dst.format != blit->dst.resource->format ||
-+       !util_format_is_depth_and_stencil(blit->src.format) ||
-+       blit->scissor_enable || blit->window_rectangle_include || blit->alpha_blend ||
-+       (svga->render_condition && blit->render_condition_enable) ||
-+       blit->src.resource->nr_samples > 1 || blit->dst.resource->nr_samples > 1 ||
-+       src->depth != 1 || dst->depth != 1 ||
-+       abs(src->width) != abs(dst->width) || abs(src->height) != abs(dst->height))
-+      return false;
-+
-+   unsigned width = abs(src->width), height = abs(src->height);
-+   if (!width || !height)
-+      return true;
-+   int sx = src->x + MIN2(src->width, 0), sy = src->y + MIN2(src->height, 0);
-+   int dx = dst->x + MIN2(dst->width, 0), dy = dst->y + MIN2(dst->height, 0);
-+   if (sx < 0 || sy < 0 || dx < 0 || dy < 0 ||
-+       (uint64_t)sx + width > u_minify(blit->src.resource->width0, blit->src.level) ||
-+       (uint64_t)sy + height > u_minify(blit->src.resource->height0, blit->src.level) ||
-+       (uint64_t)dx + width > u_minify(blit->dst.resource->width0, blit->dst.level) ||
-+       (uint64_t)dy + height > u_minify(blit->dst.resource->height0, blit->dst.level))
-+      return false;
-+
-+   unsigned pixel_size = util_format_get_blocksize(blit->src.format);
-+   size_t row_size = (size_t)width * pixel_size;
-+   uint8_t *snapshot = MALLOC(row_size * height);
-+   if (!snapshot)
-+      return false;
-+   struct pipe_transfer *transfer = NULL;
-+   uint8_t *map = pipe_texture_map(&svga->pipe, blit->src.resource, blit->src.level,
-+                                 src->z, PIPE_MAP_READ, sx, sy, width, height, &transfer);
-+   if (!map) {
-+      FREE(snapshot);
-+      return false;
-+   }
-+   for (unsigned y = 0; y < height; ++y)
-+      memcpy(snapshot + y * row_size, map + y * transfer->stride, row_size);
-+   pipe_texture_unmap(&svga->pipe, transfer);
-+
-+   map = pipe_texture_map(&svga->pipe, blit->dst.resource, blit->dst.level,
-+                          dst->z, PIPE_MAP_WRITE, dx, dy, width, height, &transfer);
-+   if (!map) {
-+      FREE(snapshot);
-+      return false;
-+   }
-+   bool flip_x = (src->width < 0) != (dst->width < 0);
-+   bool flip_y = (src->height < 0) != (dst->height < 0);
-+   for (unsigned y = 0; y < height; ++y) {
-+      const uint8_t *row = snapshot + (flip_y ? height - 1 - y : y) * row_size;
-+      uint8_t *out = map + y * transfer->stride;
-+      if (!flip_x)
-+         memcpy(out, row, row_size);
-+      else
-+         for (unsigned x = 0; x < width; ++x)
-+            memcpy(out + x * pixel_size, row + (width - 1 - x) * pixel_size, pixel_size);
-+   }
-+   pipe_texture_unmap(&svga->pipe, transfer);
-+   FREE(snapshot);
-+   return true;
-+}
-+
-@@ -755,0 +829,3 @@
-+   if (try_flipped_depth_stencil_copy(svga, blit))
-+      return true;
-+
---- a/src/gallium/drivers/svga/svga_state_fs.c
-+++ b/src/gallium/drivers/svga/svga_state_fs.c
-@@ -249,1 +249,4 @@
--            if (!svga_have_vgpu10(svga) &&
-+            /* This adapter returns raw depth, including legacy formats.
-+             * Keep Mesa's shader comparisons when the opt-in path is used. */
-+            if (!svga_have_vgpu10(svga) &&
-+                !debug_get_bool_option("SVGA_VLKN_EXTENDED_STATE", false) &&
---- a/src/gallium/drivers/svga/svga_pipe_blit.c
-+++ b/src/gallium/drivers/svga/svga_pipe_blit.c
-@@ -575,1 +575,3 @@
--   if (!svga_have_vgpu10(svga) && (blit.mask & PIPE_MASK_Z) &&
-+   if (!svga_have_vgpu10(svga) &&
-+       !debug_get_bool_option("SVGA_VLKN_EXTENDED_STATE", false) &&
-+       (blit.mask & PIPE_MASK_Z) &&
