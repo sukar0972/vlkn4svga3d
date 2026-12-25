@@ -124,7 +124,7 @@ establish the live-host recovery acceptance of #113.
 Shader interface: vertex input semantics share a bounded, collision-checked location
 map. Interpolators currently support COLOR0..3 and TEXCOORD0..7; other SM3
 varying declarations fail explicitly. SM2 v# and t# declarations stay distinct.
-LOG, LIT, DST, CRS, NRM, DP2ADD, M4x3, DSX, DSY, TEXLDD and TEXLDL remain
+LOG, LIT, DST, CRS, NRM, DP2ADD, M4x3, DSX, DSY and TEXLDD remain
 unsupported; rejection tests protect those gaps. New opcode support must include
 emission, SPIR-V validation and value/pixel coverage before expanding the allowlist.
 

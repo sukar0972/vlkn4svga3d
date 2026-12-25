@@ -139,6 +139,26 @@ int main() {
         SVGA3D_SHADERTYPE_PS, unknownSampler.data(), uint32_t(unknownSampler.size()), unknownSpirv, err);
     TEST_CHECK(st != SVGA3_VLKN_SUCCESS, "Invalid sampler type rejected: " + err);
 
+    /* 2c. TEXLDL samples at the level of detail given in the coordinate's w. */
+    std::vector<uint32_t> explicitLod(std::begin(psBytecode), std::end(psBytecode));
+    explicitLod[13] = 95 | (3 << 24);
+    explicitLod[16] = 0x80000000u | (2u << 28) | (1u << 11) | (0xE4u << 16);
+    explicitLod[12] = 0x80000000u | (2u << 28) | (1u << 11) | (0xFu << 16);
+    std::vector<uint32_t> lodSpirv;
+    st = svga3_vlkn::svga3_translate_shader_d3d9(
+        SVGA3D_SHADERTYPE_PS, explicitLod.data(), uint32_t(explicitLod.size()), lodSpirv, err);
+    TEST_CHECK(st == SVGA3_VLKN_SUCCESS, "TEXLDL translates");
+    bool sawExplicit = false;
+    for (size_t i = 5; i < lodSpirv.size() && (lodSpirv[i] >> 16); i += lodSpirv[i] >> 16)
+        sawExplicit |= (lodSpirv[i] & 0xffff) == 88 && (lodSpirv[i] >> 16) == 7 && lodSpirv[i + 5] == 2;
+    TEST_CHECK(sawExplicit, "TEXLDL emits OpImageSampleExplicitLod with a Lod operand");
+    VkShaderModule lodModule = VK_NULL_HANDLE;
+    smInfo.codeSize = lodSpirv.size() * sizeof(uint32_t);
+    smInfo.pCode = lodSpirv.data();
+    res = backend->dispatch().vkCreateShaderModule(backend->device(), &smInfo, nullptr, &lodModule);
+    TEST_CHECK(res == VK_SUCCESS, "Create VkShaderModule from TEXLDL");
+    if (lodModule) backend->dispatch().vkDestroyShaderModule(backend->device(), lodModule, nullptr);
+
     /* 3. Negative Control: Malformed / Unsupported Opcode */
     const uint32_t badBytecode[] = {
         0xFFFF0300,
