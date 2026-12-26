@@ -458,9 +458,13 @@ test-all:
 	$(MAKE) test-vm
 
 LOCAL_QEMU_DIR ?= $(CURDIR)/artifacts/local-qemu
-.PHONY: build-linux-guest test-vm-local
+.PHONY: build-linux-guest test-vm-local benchmark-vm
 build-linux-guest:
 	bash integrations/qemu/linux-smoke/build-guest.sh "$(LOCAL_QEMU_DIR)/linux"
 
 test-vm-local:
 	python3 -B integrations/qemu/linux-smoke/run.py "$(LOCAL_QEMU_DIR)/qemu-build/qemu-system-x86_64" "$(LOCAL_QEMU_DIR)/linux" $(VM_ARGS)
+
+BENCHMARK_ROUNDS ?= 3
+benchmark-vm:
+	$(MAKE) test-vm-local VM_ARGS="--benchmark $(BENCHMARK_ROUNDS)"

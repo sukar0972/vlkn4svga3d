@@ -384,6 +384,16 @@ The printed run directory contains the summary, serial, QMP and host logs,
 and captured frames. Use the separate paired guest gate for performance
 regression decisions and the larger Piglit selection.
 
+### Benchmark against software rendering
+
+`make benchmark-vm` compares glmark2 on SVGA3D (DX on) with guest llvmpipe.
+Both use the same guest image, Mesa build and VM settings. Unlike the smoke
+test, it turns Vulkan validation off. It runs three rounds, reverses the order
+every other round, and fails if a scene is unsupported or the scene list or
+guest Mesa changes. The run directory's `benchmark.json` has every score,
+median per-scene FPS and the host details. Three rounds take about four
+minutes; use `BENCHMARK_ROUNDS=1` for a quick check. Keep the host idle.
+
 ### Application smoke tests
 
 Run `make test-vm-local VM_ARGS="--quick --apps"` after rebuilding the guest.
