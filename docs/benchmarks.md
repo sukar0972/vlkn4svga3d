@@ -24,15 +24,12 @@ validation off.
 | VGPU9 (`vlkn-dx=off`) | 368 |
 | Mesa llvmpipe | 276 |
 
-Core i5-7500T with Intel HD Graphics 630, Proxmox VE 9.1 (Mesa 25.0.7), Debian
-12 guest, 2 vCPUs, 800×600, one second per scene. Other load on the host can
-lower a run by 10–15%. VGPU9 skips the terrain scene, which it does not support.
-An Ubuntu 26.04 guest on the same host, with desktop compositing on, scored 283
-with VGPU10.
+Intel HD Graphics 630, Core i5-7500T, Proxmox VE 9.1, Debian 12 guest, 2 vCPUs,
+800×600. VGPU9 skips the unsupported terrain scene. Ubuntu 26.04 with desktop
+compositing scored 283 on VGPU10.
 
-Do not compare these scores with the first table: the host and guest differ.
-The 923 and 1010 published for v0.1.0 left out the cost of showing each frame,
-because the guest had no connected display.
+Not comparable with the table above, or with the 923 and 1010 published for
+v0.1.0, which were measured without a connected display.
 
 ## Piglit
 
