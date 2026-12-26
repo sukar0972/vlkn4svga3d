@@ -657,6 +657,7 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
         return SVGA3_VLKN_ERROR_VULKAN_INIT_FAILED;
     }
     enabledFeatures.robustBufferAccess = VK_TRUE;
+    enabledFeatures.dualSrcBlend = m_features.dualSrcBlend;
     enabledFeatures.samplerAnisotropy = m_features.samplerAnisotropy;
     enabledFeatures.textureCompressionBC = m_features.textureCompressionBC;
     enabledFeatures.depthClamp = m_features.depthClamp;
@@ -669,7 +670,7 @@ Svga3VlknStatus VlknBackend::initDevice(const Svga3VlknConfig *config) {
     enabledFeatures.pipelineStatisticsQuery = m_features.pipelineStatisticsQuery;
     const bool geometryShaders = m_features.geometryShader && m_features.shaderClipDistance && m_features.shaderCullDistance;
     enabledFeatures.geometryShader = geometryShaders;
-    enabledFeatures.shaderClipDistance = geometryShaders;
+    enabledFeatures.shaderClipDistance = m_features.shaderClipDistance;
     enabledFeatures.shaderCullDistance = geometryShaders;
 
     VkDeviceCreateInfo deviceCreateInfo = {};

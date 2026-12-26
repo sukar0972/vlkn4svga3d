@@ -101,6 +101,8 @@ Svga3VlknStatus compileDxShader(const uint32_t *words, size_t count, uint32_t ty
         // Share an iteration limit across nested loops in each invocation.
         info.options.loopBudget = 4096;
         info.options.alphaAsRed = variant.alphaAsRed;
+        info.options.dualSourceBlend = variant.dualSourceBlend;
+        info.options.unboundPixelOutputs = variant.unboundPixelOutputs;
         info.options.unlinkedInputs = variant.unlinkedInputs;
         if (variant.vertexTypes) {
             for (size_t i = 0; i < variant.vertexTypes->size(); ++i)
@@ -134,6 +136,11 @@ Svga3VlknStatus compileDxShader(const uint32_t *words, size_t count, uint32_t ty
         result.stage = compiled->info.stage;
         result.inputMask = compiled->info.inputMask;
         result.outputMask = compiled->info.outputMask;
+        // Clip distances are built-ins, not generic inputs to the next stage.
+        for (const auto &entry : *module.osgn()) {
+            if (entry.systemValue == dxvk::DxbcSystemValue::ClipDistance)
+                result.outputMask &= ~(1u << entry.registerId);
+        }
         result.inputTypes.fill(DxComponentType::Float);
         if (type == 1) {
             const auto signature = module.isgn();

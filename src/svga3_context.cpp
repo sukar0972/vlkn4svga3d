@@ -964,8 +964,6 @@ Svga3VlknStatus VlknContext::setRenderState(SVGA3dRenderStateName state, uint32_
         log_msg("[libqemu_svga3d] Fixed-function lighting and user clip planes are unsupported\n");
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
     }
-    if (state == SVGA3D_RS_POINTSPRITEENABLE && value)
-        return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
     if (state == SVGA3D_RS_POINTSIZE || state == SVGA3D_RS_POINTSIZEMIN || state == SVGA3D_RS_POINTSIZEMAX) {
         float size; memcpy(&size, &value, sizeof(size));
         if (!std::isfinite(size) || size < 0.0f) return SVGA3_VLKN_ERROR_INVALID_PARAM;
@@ -2478,7 +2476,7 @@ VkPipeline VlknContext::getOrCreatePipeline(SVGA3dPrimitiveType primitiveType,
     key.stencilRef = key.ccwStencilRef = 0;
     key.stencilMask = key.ccwStencilMask = 0;
     key.stencilWriteMask = key.ccwStencilWriteMask = 0;
-    key._pad = 0;
+    key.pointSprite = primitiveType == SVGA3D_PRIMITIVE_POINTLIST && renderState(SVGA3D_RS_POINTSPRITEENABLE);
 
     auto it = m_pipelineCache.find(key);
     if (it != m_pipelineCache.end()) {
@@ -2524,7 +2522,7 @@ VkPipeline VlknContext::getOrCreatePipeline(SVGA3dPrimitiveType primitiveType,
             stages[1].module = pit->second.module;
             const bool depthOnly = hasDepthAttachment &&
                 std::none_of(std::begin(m_renderTargets), std::end(m_renderTargets), [this](const auto &rt) { return m_surfaceMgr && m_surfaceMgr->getSurface(rt.sid) != nullptr; });
-            const uint32_t variantKey = key.depthSamplerMask | (key.alphaTargetMask << 16) | (depthOnly ? 0x80000000u : 0);
+            const uint32_t variantKey = (key.pointSprite << 30) | key.depthSamplerMask | (key.alphaTargetMask << 16) | (depthOnly ? 0x80000000u : 0);
             if (variantKey != 0) {
                 auto variant = pit->second.depthVariants.find(variantKey);
                 if (variant == pit->second.depthVariants.end()) {
@@ -2533,7 +2531,7 @@ VkPipeline VlknContext::getOrCreatePipeline(SVGA3dPrimitiveType primitiveType,
                     Svga3VlknStatus st = svga3_translate_shader_d3d9(
                         SVGA3D_SHADERTYPE_PS, pit->second.bytecode.data(),
                         (uint32_t)pit->second.bytecode.size(), spirv, err, nullptr,
-                        key.depthSamplerMask, nullptr, nullptr, depthOnly, key.alphaTargetMask);
+                        key.depthSamplerMask, nullptr, nullptr, depthOnly, key.alphaTargetMask, key.pointSprite);
                     VkShaderModule depthModule = VK_NULL_HANDLE;
                     if (st == SVGA3_VLKN_SUCCESS) {
                         VkShaderModuleCreateInfo info = {};
@@ -2941,6 +2939,9 @@ Svga3VlknStatus VlknContext::draw(SVGA3dPrimitiveType primitiveType,
     for (uint32_t i = 0; i < numRanges; ++i) {
         SVGA3dPrimitiveType ptype = (ranges[i].primType != SVGA3D_PRIMITIVE_INVALID)
             ? (SVGA3dPrimitiveType)ranges[i].primType : primitiveType;
+        // Mesa enables point sprites for unrelated triangle draws too.
+        if (ptype == SVGA3D_PRIMITIVE_POINTLIST && renderState(SVGA3D_RS_POINTSPRITEENABLE) && m_boundPS == SVGA3D_INVALID_ID)
+            return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
         uint32_t c = calcVertexCount(ptype, ranges[i].primitiveCount);
         if (c > maxVertexCount) maxVertexCount = c;
     }

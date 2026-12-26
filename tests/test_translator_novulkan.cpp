@@ -415,6 +415,17 @@ int main() {
         TEST_CHECK(svga3_translate_shader_d3d9(SVGA3D_SHADERTYPE_PS,shader,5,spirv,error) != SVGA3_VLKN_SUCCESS,
             "Reject relative destinations");
     }
+    {
+        // ps_3_0: dcl_texcoord0 v0; mov oC0, v0
+        const uint32_t shader[]{0xffff0300, 0x0200001f, 0x80000005, D3D9_DST(1,0,15),
+            0x02000001, D3D9_DST(8,0,15), D3D9_SRC(1,0,0xe4), 0xffff};
+        std::vector<uint32_t> spirv;
+        std::string error;
+        TEST_CHECK(svga3_translate_shader_d3d9(SVGA3D_SHADERTYPE_PS, shader, 8, spirv, error,
+            nullptr, 0, nullptr, nullptr, false, 0, true) == SVGA3_VLKN_SUCCESS,
+            "Translate sprite texture coordinates");
+        TEST_CHECK_SPIRV(spirv, "pointcoord", "PointCoord fragment input validates");
+    }
     for (uint32_t index : {16u,31u,32u}) {
         const uint32_t shader[]{0xffff0300,1|(2<<24),D3D9_DST(0,index,15),D3D9_SRC(2,0,0xe4),
             1|(2<<24),D3D9_DST(8,0,15),D3D9_SRC(0,index,0xe4),0xffff};

@@ -48,6 +48,8 @@ struct DxShaderCode {
 struct DxShaderVariant {
     const DxStreamOutput *streamOutput = nullptr;
     uint32_t alphaAsRed = 0;
+    bool dualSourceBlend = false;
+    uint32_t unboundPixelOutputs = 0;
     uint32_t unlinkedInputs = 0;
     const std::array<DxComponentType, 32> *vertexTypes = nullptr;
     const std::array<DxComponentType, 8> *pixelTypes = nullptr;

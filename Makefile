@@ -93,7 +93,7 @@ LIB_QEMU_SVGA3D = $(LIB_DIR)/libqemu_svga3d.so
 
 .PHONY: preload-lab preload-lab-release all clean test test-oracle test-vlkn test-real-vulkan test-shader-translation test-shader test-guest-mem test-verified-rendering test-presentation test-qemu test-piglit harness-loop acceptance dump
 
-build-tests: $(BIN_DIR)/test_resource_limits $(BIN_DIR)/test_atomic_commands $(BIN_DIR)/test_query_state $(BIN_DIR)/test_fifo_framing $(DX_TEST_TARGET) $(BIN_DIR)/test_preload_fifo $(BIN_DIR)/test_preload_fence $(BIN_DIR)/test_buffer_ordering $(BIN_DIR)/test_gb_objects $(VLKN_LIB) $(QEMU_ADAPTER_LIB) $(VLKN_TEST_TARGET) $(REAL_VULKAN_TEST_TARGET) $(SHADER_TRANSLATION_TEST_TARGET) $(TRANSLATOR_NOVULKAN_TEST_TARGET) $(SHADER_TEST_TARGET) $(GUEST_MEM_TEST_TARGET) $(VERIFIED_RENDERING_TEST_TARGET) $(PRESENTATION_TEST_TARGET) $(QEMU_TEST_TARGET) $(MALFORMED_INPUT_TEST_TARGET)
+build-tests: $(BIN_DIR)/test_resource_limits $(BIN_DIR)/test_atomic_commands $(BIN_DIR)/test_query_state $(BIN_DIR)/test_fifo_framing $(DX_TEST_TARGET) $(BIN_DIR)/test_preload_fifo $(BIN_DIR)/test_preload_fence $(BIN_DIR)/test_buffer_ordering $(BIN_DIR)/test_gb_objects $(VLKN_LIB) $(QEMU_ADAPTER_LIB) $(VLKN_TEST_TARGET) $(REAL_VULKAN_TEST_TARGET) $(SHADER_TRANSLATION_TEST_TARGET) $(TRANSLATOR_NOVULKAN_TEST_TARGET) $(SHADER_TEST_TARGET) $(GUEST_MEM_TEST_TARGET) $(VERIFIED_RENDERING_TEST_TARGET) $(PRESENTATION_TEST_TARGET) $(QEMU_TEST_TARGET) $(MALFORMED_INPUT_TEST_TARGET) $(BIN_DIR)/test_dx_pixels
 
 .PHONY: all production build-tests oracle
 all: production
@@ -418,3 +418,49 @@ test-volume-barriers: $(BIN_DIR)/test_volume_barriers
 	./$(BIN_DIR)/test_volume_barriers
 
 test: test-volume-barriers
+
+$(BIN_DIR)/test_dx_pixels: tests/test_dx_pixels.cpp $(VLKN_LIB) | $(BIN_DIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES_VLKN) $< -L$(LIB_DIR) -lsvga3_vlkn -ldl -o $@
+
+.PHONY: test-fast test-gpu test-visual test-performance test-vm test-soak test-all
+test-fast: test-gate-python test
+.PHONY: test-gate-python
+test-gate-python:
+	python3 -B -m unittest discover -s tests -p 'test_*.py'
+
+# Avoid loading unrelated drivers on multi-ICD builders. Preserve explicit selections.
+VISUAL_ICD := $(or $(HARNESS_ICD),$(firstword $(wildcard /usr/share/vulkan/icd.d/lvp_icd.$(shell uname -m).json /usr/share/vulkan/icd.d/lvp_icd.json)))
+ifeq ($(strip $(VK_DRIVER_FILES)$(VK_ICD_FILENAMES)),)
+ifneq ($(VISUAL_ICD),)
+test-visual: private export VK_ICD_FILENAMES := $(VISUAL_ICD)
+endif
+endif
+test-visual: $(BIN_DIR)/test_dx_pixels $(VERIFIED_RENDERING_TEST_TARGET)
+	./$(BIN_DIR)/test_dx_pixels
+	./$(VERIFIED_RENDERING_TEST_TARGET)
+
+SOAK_ITERATIONS ?= 10
+test-gpu test-soak: build-tests
+	VK_LAYER_VALIDATE_SYNC=1 bash scripts/harness_loop.sh --skip-build --iterations $(if $(filter test-soak,$@),$(SOAK_ITERATIONS),1)
+
+test-performance: $(BIN_DIR)/benchmark_presentation
+	python3 -B scripts/graphics/presentation_report.py ./$(BIN_DIR)/benchmark_presentation $(if $(BASELINE),--baseline "$(BASELINE)")
+
+test-vm:
+	@test -n "$(VM_BASE)" -a -n "$(GUEST_HOOK)" || { echo 'Set VM_BASE and GUEST_HOOK (see docs/pr-graphics-gate.md)'; exit 2; }
+	python3 -B scripts/run_pr_graphics_gate.py --base "$(VM_BASE)" --candidate . --guest-hook "$(GUEST_HOOK)" --output "artifacts/vm-$$(date +%s%N)"
+
+test-all:
+	$(MAKE) test-fast
+	$(MAKE) test-gpu
+	$(MAKE) test-performance
+	$(MAKE) test-soak
+	$(MAKE) test-vm
+
+LOCAL_QEMU_DIR ?= $(CURDIR)/artifacts/local-qemu
+.PHONY: build-linux-guest test-vm-local
+build-linux-guest:
+	bash integrations/qemu/linux-smoke/build-guest.sh "$(LOCAL_QEMU_DIR)/linux"
+
+test-vm-local:
+	python3 -B integrations/qemu/linux-smoke/run.py "$(LOCAL_QEMU_DIR)/qemu-build/qemu-system-x86_64" "$(LOCAL_QEMU_DIR)/linux" $(VM_ARGS)

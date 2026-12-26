@@ -2,6 +2,39 @@
 
 Run these commands from the repository root.
 
+## Regression workflow
+
+Run `make test-fast` for Python and basic C++ checks. Use `make test-visual`
+for the selected Vulkan driver. With no explicit selection it prefers
+`HARNESS_ICD`, then a local lavapipe ICD when available. Set `VK_ICD_FILENAMES`
+to a single native ICD JSON to avoid unrelated driver initialization warnings.
+The DX test checks every pixel after normalized and unsigned integer clears,
+including a second clear and preservation of a separate target. A mismatch saves actual,
+expected and magenta difference images under `artifacts/dx-pixels/` in PAM format.
+DX shader
+draws and guest display output still need separate coverage.
+
+`make test-gpu` defaults to lavapipe. Set `HARNESS_ICD` to a hardware ICD
+to change it. `make test-soak SOAK_ITERATIONS=10` repeats the same suites
+in fresh processes. Logs are under `.harness-loop/`. Install spirv-tools
+and Vulkan validation layers first.
+
+Run `make test-performance` on an idle host. Open the printed HTML report
+and retain its adjacent summary.json. Repeat with
+`make test-performance BASELINE=/absolute/path/to/summary.json`.
+The comparison fails above a 15% increase in any five-run median. This is
+a starting threshold for local investigation. Match system load, GPU clocks
+and power settings manually. The report checks host, device, driver, validation
+mode and iteration count. These timings measure CPU framebuffer presentation
+and repeated shader definitions, not guest FPS or DX draw throughput.
+
+For the [disposable guest gate](pr-graphics-gate.md), run
+`make test-vm VM_BASE=/path/to/base-checkout GUEST_HOOK=/path/to/provisioned-hook`.
+The gate compares Piglit and glmark2 against the current checkout and retains
+evidence in artifacts/vm-*/. Verify the guest mode in your lab before attributing
+results to DX. `make test-all` with those variables runs fast, GPU, performance,
+soak and VM stages in order. Missing guest configuration fails the VM stage.
+
 ## Tests
 
 Basic reference and mock-engine checks:
@@ -248,6 +281,7 @@ What each suite proves:
 | `test_translator_novulkan` | D3D9→SPIR-V translation without a Vulkan ICD; optional `spirv-val` (prints SKIP, not PASS, when unavailable); SPIR-V value-flow assertions that shader inputs actually reach the declared outputs (not just decorations) |
 | `test_preload_fifo` | Actual preload FIFO walker on a synthetic QEMU state, without patching a process: batches exceeding 8192 commands, ring wrap, producer notification races, incomplete packets and final fences |
 | `test_preload_fence` | Build-ID allowlist, refusal diagnostics, validation policy and guest-profile gates |
+| `test_dx_pixels` | Vulkan DX render-target clears, isolation and DMA readback |
 | `test_dx_path` | Literal VMware wire IDs, bounded DX context lifecycle, malformed payloads, reset and legacy-context isolation; no DX rendering |
 | `test_buffer_ordering` | Strict Vulkan validation through teardown; queued buffers/constants, compressed FIFO/GMR transfers, sampler retirement, mip/image ordering, depth sampling and shader pixel regressions |
 | `test_shader_translation` | Translation plus real Vulkan shader-module creation; malformed/unsupported bytecode rejected; `_SAT` handling |
@@ -309,3 +343,125 @@ separate run against the chosen VM integration.
 `make test-fifo-sanitize` checks FIFO header bounds and truncations under
 AddressSanitizer and UndefinedBehaviorSanitizer. `make test-install-vulkan`
 compiles an installed C consumer and initializes it with a real Vulkan driver.
+
+## Local Linux guest on KVM
+
+This independent smoke test uses the patched QEMU 9.2 binary and boots an
+Ubuntu 24.04 userspace entirely in RAM. It attaches no disks or network.
+On x86-64 Linux, use a readable kernel with matching vmwgfx modules, KVM,
+Podman, kmod, cpio, zstd, X11 and OpenGL development libraries, Python Pillow
+and the [native QEMU build prerequisites](../integrations/qemu/README.md).
+The build downloads the Ubuntu image and packages. The guest uses the host
+kernel release by default. Override it with `KERNEL_RELEASE` if needed.
+
+```sh
+sh integrations/qemu/build.sh "$PWD/artifacts/local-qemu"
+make build-linux-guest
+make test-vm-local VM_ARGS=--quick
+make test-vm-local
+```
+
+Rebuild QEMU after renderer changes. Select a single host Vulkan driver via
+`VK_ICD_FILENAMES` and install the Khronos validation layer. Use
+`VM_ARGS="--quick --modes on"` for just the DX path. Default modes are
+DX on, DX off and guest llvmpipe. **The default DX-off control uses the
+Ubuntu 24.04 release Mesa 24.0.5 driver for test applications only**.
+Xorg and the other boots use Ubuntu updates. Run `make test-vm-local VM_ARGS="--stock --quick --modes off"`
+to exercise the updated driver too. With Mesa 25.2.8, VGPU9 fails
+`fbo-copyteximage-simple`, `fbo-drawbuffers` and `depth-level-clamp` on
+both NVIDIA and lavapipe. The failing draws use guest vertex shaders with
+no vertex inputs. Changing only the guest graphics stack to the release
+packages restores all six passes. The launcher in tools/mesa-guest/vgpu9-run sets the driver and library
+paths only for the selected process. The guest build extracts private packages
+under /opt/vgpu9 without replacing system libraries.
+Scores from different guest stacks are unsuitable for a paired comparison.
+
+Each boot tests a GLSL draw, compares
+65,536 back-buffer pixels and the corresponding QMP display capture, then runs
+six Piglit cases with X11 EGL. Full runs add one glmark2 sample per mode.
+Terrain requires vertex texture fetch and is unsupported on VGPU9.
+The printed run directory contains the summary, serial, QMP and host logs,
+and captured frames. Use the separate paired guest gate for performance
+regression decisions and the larger Piglit selection.
+
+### Application smoke tests
+
+Run `make test-vm-local VM_ARGS="--quick --apps"` after rebuilding the guest.
+This launches glxgears, es2gears_x11, Neverball, eglgears_x11 and es2tri. QMP captures
+two frames 700 ms apart per program. Both static es2tri frames must show red,
+green and blue corners. For animated apps at least 500 pixels must change by eight
+luminance levels or more and the app must stay alive until stopped. Inspect
+the PNG captures and original PPM pairs for visual errors. This checks startup
+and motion only. Neverball runs with dummy audio. DX mode enables reflections
+using a scalar clip distance in vertex and geometry shaders. Other modes
+keep reflections disabled. Particles
+remain enabled. The legacy path supports programmable point sprites on
+texture coordinate zero. Fixed-function point sprites remain unsupported.
+
+### Stock Mesa gameplay
+
+Rebuild the guest with `make build-linux-guest` to include Extreme Tux Racer.
+Run `make test-vm-local VM_ARGS="--quick --games --modes on"` to boot
+the distribution Mesa driver with DX enabled. This standalone 800×600
+check uses fixed locations for input and timer detection. Run it separately
+from menu smoke tests, desktop checks and the private depth-copy build.
+
+The guest loads Neverball's easy level, clicks through the introduction,
+then starts an Extreme Tux Racer race. Both games receive keyboard input
+and must hold a DRM device open. The host checks for motion and visible
+timer digits in both captures and rejects identical timer regions. Inspect
+`on/neverball.png` and `on/etr.png` alongside the original PPM pairs.
+This exercises the opening seconds of gameplay. Audio uses dummy outputs
+and Neverball reflections are enabled.
+
+### Desktop and extended graphics checks
+
+Rebuild the guest with `make build-linux-guest` to include Openbox, xterm,
+xdotool and the additional Piglit binaries. Use the following from the project root.
+
+```sh
+make test-vm-local VM_ARGS="--desktop --modes on"
+make test-vm-local VM_ARGS="--desktop --expanded --quick --modes on software"
+```
+
+The desktop check validates a triangle at 1920×1080, starts Openbox and
+xterm, switches to 1280×720 and back, and verifies the terminal dimensions
+and both QMP captures. Without `--quick`, glmark2 uses the selected resolution.
+The VM boots into a disposable X session. Use `--expanded` independently
+to add blendminmax, blendsquare, fbo-blit-d24s8, fbo-clearmipmap,
+stencil-drawpixels and texsubimage. A failed case leaves the run red while
+the runner continues collecting independent desktop and benchmark results.
+
+### Browser, desktop endurance and depth copies
+
+Rebuild older guest images with `make build-linux-guest` to include WebKitGTK.
+With the local QEMU environment configured, run each check independently.
+
+```sh
+make test-vm-local VM_ARGS="--webgl --quick --modes on"
+make test-vm-local VM_ARGS="--soak --quick --modes on"
+bash integrations/qemu/linux-smoke/build-depth-copy.sh artifacts/local-qemu/linux
+make test-vm-local VM_ARGS="--webgl --expanded --depth-copy --quick --modes on"
+```
+
+The browser check verifies the WebKit process opened the render node and
+checks the triangle colors in QEMU's display capture. JavaScript also reads
+the green center and blue corner from the canvas and a texture framebuffer.
+Each sample records the GL error code followed by RGBA bytes. A failed
+readback fails the run even if scanout passes. Use `--modes on software`
+to compare SVGA3D with llvmpipe. In local testing with Ubuntu Mesa 25.2.8,
+WebKitGTK returned INVALID_OPERATION (1282) on both accelerated reads.
+The software control passed. The expanded stock suite also fails the
+combined depth/stencil blit in fbo-blit-d24s8. Keep both checks enabled
+when investigating these failures.
+
+The soak runs glxgears for two minutes, checks 24 resolution changes and
+records QEMU resident memory throughout the VM run. The summary includes
+five-second FPS samples between the first and last resize markers and
+their median. Fewer than 20 samples or a zero rate fails the check. These
+numbers describe glxgears throughput during resizing, not game performance.
+
+The Podman helper builds a separate Mesa 25.2.8 guest archive. Rerun it
+after rebuilding the base guest. Only DX runs with `--depth-copy` enable
+the CPU fallback for depth copies. Omit that flag to compare the stock
+driver on the same expanded Piglit suite.

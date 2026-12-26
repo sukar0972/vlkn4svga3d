@@ -19,6 +19,8 @@ namespace dxvk {
   struct DxbcOptions {
     uint32_t loopBudget = 0;
     uint32_t alphaAsRed = 0;
+    bool dualSourceBlend = false;
+    uint32_t unboundPixelOutputs = 0;
     uint32_t unlinkedInputs = 0;
     std::array<uint8_t, 32> vertexInputComponents{};
     std::array<uint8_t, 8> pixelOutputComponents{};

@@ -19,6 +19,8 @@ jobs:
         run: python3 -B -m unittest discover -s tests -p test_piglit_runner.py
       - name: Check guest graphics gate regression detection
         run: python3 -B -m unittest discover -s tests -p test_pr_graphics_gate.py
+      - name: Check presentation benchmark comparisons
+        run: python3 -B -m unittest discover -s tests -p test_presentation_report.py
       - name: Check disposable guest cleanup
         run: python3 -B -m unittest discover -s tests -p test_oracle_guest_hook.py
       - name: Run mock backend and oracle tests

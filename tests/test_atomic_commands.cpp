@@ -359,7 +359,7 @@ int main() {
     CHECK(ctx->setRenderState(SVGA3D_RS_POINTSIZE,0x41000000) == SVGA3_VLKN_SUCCESS); /* 8.0 */
     CHECK(ctx->setRenderState(SVGA3D_RS_POINTSIZE,0xbf800000) == SVGA3_VLKN_ERROR_INVALID_PARAM); /* -1.0 */
     CHECK(ctx->setRenderState(SVGA3D_RS_POINTSIZE,0x7fc00000) == SVGA3_VLKN_ERROR_INVALID_PARAM); /* NaN */
-    CHECK(ctx->setRenderState(SVGA3D_RS_POINTSPRITEENABLE,1) == SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND);
+    CHECK(ctx->setRenderState(SVGA3D_RS_POINTSPRITEENABLE,1) == SVGA3_VLKN_SUCCESS);
     CHECK(ctx->setRenderState(SVGA3D_RS_POINTSPRITEENABLE,0) == SVGA3_VLKN_SUCCESS);
     CHECK(ctx->setTextureStageState(0,SVGA3D_TS_GAMMA,0x7fc00000) == SVGA3_VLKN_ERROR_INVALID_PARAM);
     CHECK(ctx->setRenderState(SVGA3D_RS_OUTPUTGAMMA,0x7fc00000) == SVGA3_VLKN_ERROR_INVALID_PARAM);
@@ -444,6 +444,11 @@ int main() {
     decl.array.stride = 12; decl.identity.type = static_cast<SVGA3dDeclType>(UINT32_MAX);
     CHECK(ctx->draw(SVGA3D_PRIMITIVE_TRIANGLELIST,&decl,1,&range,1) == SVGA3_VLKN_ERROR_INVALID_PARAM && !barriers);
     decl.identity.type = SVGA3D_DECLTYPE_FLOAT3;
+    CHECK(ctx->setRenderState(SVGA3D_RS_POINTSPRITEENABLE, 1) == SVGA3_VLKN_SUCCESS);
+    auto points = range;
+    points.primType = SVGA3D_PRIMITIVE_POINTLIST;
+    CHECK(ctx->draw(SVGA3D_PRIMITIVE_POINTLIST, &decl, 1, &points, 1) == SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND);
+    CHECK(ctx->setRenderState(SVGA3D_RS_POINTSPRITEENABLE, 0) == SVGA3_VLKN_SUCCESS);
     range.indexArray.surfaceId = 5; range.indexWidth = 2; range.indexArray.stride = 4;
     CHECK(ctx->draw(SVGA3D_PRIMITIVE_TRIANGLELIST,&decl,1,&range,1) == SVGA3_VLKN_ERROR_INVALID_PARAM && !barriers);
     range.indexArray.stride = 0;

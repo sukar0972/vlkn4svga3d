@@ -127,7 +127,7 @@ struct PipelineKey {
     uint32_t alphaTestEnable;
     uint32_t alphaFunc;
     uint32_t alphaRef;
-    uint32_t _pad;
+    uint32_t pointSprite;
 
     bool operator==(const PipelineKey &other) const {
         return memcmp(this, &other, sizeof(PipelineKey)) == 0;

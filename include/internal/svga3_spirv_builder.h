@@ -140,6 +140,7 @@ enum SpvDecoration {
 enum SpvBuiltIn {
     SpvBuiltInPosition = 0,
     SpvBuiltInPointSize = 1,
+    SpvBuiltInPointCoord = 16,
     SpvBuiltInClipDistance = 3,
     SpvBuiltInCullDistance = 4,
     SpvBuiltInFragCoord = 15,
