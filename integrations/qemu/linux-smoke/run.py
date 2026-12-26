@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import statistics
 import subprocess
@@ -38,7 +39,49 @@ def soak_metrics(text, samples):
                 gears_fps=fps, gears_median_fps=statistics.median(fps))
 
 
-def run(binary, guest, out, mode, quick, stock, apps, desktop, expanded, soak, webgl, depth_copy, games):
+def scene_results(text):
+    """Map every glmark2 scene to its FPS, or None if the guest could not run it."""
+    scenes = re.findall(r"^(\[\w+\] [^\r\n]*): +(?:FPS: (\d+) FrameTime|(Unsupported))", text, re.M)
+    return {name: int(fps) if fps else None for name, fps, _ in scenes}
+
+
+def benchmark(binary, guest, root, rounds):
+    """Compare SVGA3D with guest llvmpipe on the same VM, validation off."""
+    samples = {"on": [], "software": []}
+    for index in range(rounds):
+        # Reverse the order each round so that load drift affects both modes.
+        for mode in ("software", "on")[::-1 if index % 2 else 1]:
+            out = root / f"round-{index + 1}" / mode
+            out.mkdir(parents=True)
+            result = run(binary, guest, out, mode, *[False] * 9, validate=False)
+            if "error" in result:
+                raise RuntimeError(result["error"])
+            text = (out / "serial.log").read_text(errors="replace")
+            result["scenes"] = scene_results(text)
+            result["glmark2"] = re.search(r"glmark2 (\d\S+)", text)[1]
+            result["host_gpu"] = re.search(r"Selected Vulkan device: (.+?) \(",
+                                           (out / "qemu.log").read_text(errors="replace"))[1]
+            samples[mode].append(result)
+            print(f"round {index + 1} {mode}: {result['score']}", flush=True)
+    first = samples["on"][0]
+    for result in samples["on"] + samples["software"]:
+        if result["mesa"] != first["mesa"] or result["scenes"].keys() != first["scenes"].keys():
+            raise RuntimeError("Guest Mesa or scene list changed between runs")
+        if None in result["scenes"].values() or not result["scenes"]:
+            raise RuntimeError("A scene was unsupported, so the scores are not comparable")
+    cpu = re.search(r"model name\s*: (.+)", Path("/proc/cpuinfo").read_text())
+    scores = {mode: [r["score"] for r in rs] for mode, rs in samples.items()}
+    medians = {mode: statistics.median(values) for mode, values in scores.items()}
+    return dict(scores=scores, medians=medians, ratio=round(medians["on"] / medians["software"], 2),
+                scene_median_fps={name: {mode: statistics.median(r["scenes"][name] for r in rs)
+                                         for mode, rs in samples.items()} for name in first["scenes"]},
+                host_cpu=cpu[1] if cpu else None, host_gpu=first["host_gpu"],
+                kernel=platform.release(), guest_mesa=first["mesa"], glmark2=first["glmark2"],
+                conditions="2 vCPUs, 800x600, vblank off, 1 s per scene, Vulkan validation off")
+
+
+def run(binary, guest, out, mode, quick, stock, apps, desktop, expanded, soak, webgl, depth_copy, games,
+        validate=True):
     programs = ("neverball", "etr") if games else APPS if apps else ()
     serial = out / "serial.log"
     log = out / "qemu.log"
@@ -77,6 +120,9 @@ def run(binary, guest, out, mode, quick, stock, apps, desktop, expanded, soak, w
                "-device", f"vmware-svga,vlkn=on,vlkn-dx={dx}",
                "-kernel", guest / "vmlinuz", "-initrd", guest / archive, "-append", options]
     env = dict(os.environ, SVGA3_VLKN_VALIDATE="1", VK_LAYER_VALIDATE_SYNC="1")
+    if not validate:
+        for name in ("SVGA3_VLKN_VALIDATE", "VK_LAYER_VALIDATE_SYNC", "VK_INSTANCE_LAYERS", "VK_LAYER_ENABLES"):
+            env.pop(name, None)
     with log.open("w") as host, (out / "qmp.log").open("w") as qmp:
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=qmp, stderr=host,
                               env=env, text=True) as vm:
@@ -247,6 +293,8 @@ def main():
     parser.add_argument("--apps", action="store_true")
     parser.add_argument("--stock", action="store_true", help="Use distro updates for DX-off too")
     parser.add_argument("--quick", action="store_true")
+    parser.add_argument("--benchmark", type=int, metavar="ROUNDS",
+                        help="Compare glmark2 on SVGA3D and guest llvmpipe with validation off")
     parser.add_argument("--modes", nargs="+", choices=["on", "off", "software"],
                         default=["on", "off", "software"])
     args = parser.parse_args()
@@ -256,8 +304,15 @@ def main():
         parser.error("--games requires --modes on without --apps or --depth-copy")
     if args.depth_copy and args.modes != ["on"]:
         parser.error("--depth-copy requires --modes on")
+    if args.benchmark is not None and args.benchmark < 1:
+        parser.error("--benchmark needs at least one round")
     root = Path(tempfile.mkdtemp(prefix="run-", dir=args.guest.resolve()))
     print(root, flush=True)
+    if args.benchmark:
+        report = benchmark(args.binary.resolve(), args.guest.resolve(), root, args.benchmark)
+        (root / "benchmark.json").write_text(json.dumps(report, indent=2) + "\n")
+        print(json.dumps({k: v for k, v in report.items() if k != "scene_median_fps"}, indent=2))
+        return 0
     results = {}
     for mode in args.modes:
         out = root / mode
