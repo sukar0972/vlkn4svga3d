@@ -794,21 +794,30 @@ namespace dxvk {
           (!m_moduleInfo.xfb->singleStream || m_moduleInfo.xfb->rasterizedStream < 0))
         info.sclass = spv::StorageClassPrivate;
       
+      // Keep writes to unbound SVGA color targets local to the invocation.
+      // Depth writes and discard still require executing the fragment shader.
+      if (m_programInfo.type() == DxbcProgramType::PixelShader &&
+          (m_moduleInfo.options.unboundPixelOutputs & (1u << regIdx)))
+        info.sclass = spv::StorageClassPrivate;
+
       // In geometry shaders, don't duplicate system value outputs
       // to stay within device limits. The pixel shader will read
       // all GS system value outputs as system value inputs.
-      if (m_programInfo.type() == DxbcProgramType::GeometryShader && sv != DxbcSystemValue::None)
+      if ((m_programInfo.type() == DxbcProgramType::GeometryShader && sv != DxbcSystemValue::None) ||
+          (m_programInfo.type() == DxbcProgramType::VertexShader && sv == DxbcSystemValue::ClipDistance))
         info.sclass = spv::StorageClassPrivate;
 
       const uint32_t varId = this->emitNewVariable(info);
       m_module.setDebugName(varId, str::format("o", regIdx).c_str());
       
       if (info.sclass == spv::StorageClassOutput) {
-        m_module.decorateLocation(varId, regIdx);
+        const bool secondary = m_programInfo.type() == DxbcProgramType::PixelShader &&
+          m_moduleInfo.options.dualSourceBlend && regIdx == 1;
+        m_module.decorateLocation(varId, secondary ? 0 : regIdx);
 
         // Add index decoration for potential dual-source blending
         if (m_programInfo.type() == DxbcProgramType::PixelShader)
-          m_module.decorateIndex(varId, 0);
+          m_module.decorateIndex(varId, secondary ? 1 : 0);
 
         // Declare vertex positions in all stages as invariant, even if
         // this is not the last stage, to help with potential Z fighting.

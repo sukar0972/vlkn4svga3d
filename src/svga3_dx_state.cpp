@@ -149,6 +149,17 @@ Svga3VlknStatus defineSampler(const VlknBackend &backend, DxContext &context, co
         SVGA3_VLKN_SUCCESS : SVGA3_VLKN_ERROR_ALREADY_EXISTS;
 }
 
+static VkBlendFactor dxBlendFactor(uint8_t factor)
+{
+    switch (factor) {
+    case SVGA3D_BLENDOP_SRC1COLOR: return VK_BLEND_FACTOR_SRC1_COLOR;
+    case SVGA3D_BLENDOP_INVSRC1COLOR: return VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR;
+    case SVGA3D_BLENDOP_SRC1ALPHA: return VK_BLEND_FACTOR_SRC1_ALPHA;
+    case SVGA3D_BLENDOP_INVSRC1ALPHA: return VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
+    default: return svga3_blend_factor_to_vk(SVGA3dBlendOp(factor));
+    }
+}
+
 Svga3VlknStatus defineBlend(DxContext &context, const uint8_t *payload, size_t size)
 {
     BlendWire wire;
@@ -169,10 +180,10 @@ Svga3VlknStatus defineBlend(DxContext &context, const uint8_t *payload, size_t s
         if (src.src > maxBlendFactor || src.dst > maxBlendFactor ||
             src.srcAlpha > maxBlendFactor || src.dstAlpha > maxBlendFactor)
             return SVGA3_VLKN_ERROR_INVALID_PARAM;
-        dst.srcColorBlendFactor = svga3_blend_factor_to_vk(SVGA3dBlendOp(src.src));
-        dst.dstColorBlendFactor = svga3_blend_factor_to_vk(SVGA3dBlendOp(src.dst));
-        dst.srcAlphaBlendFactor = svga3_blend_factor_to_vk(SVGA3dBlendOp(src.srcAlpha));
-        dst.dstAlphaBlendFactor = svga3_blend_factor_to_vk(SVGA3dBlendOp(src.dstAlpha));
+        dst.srcColorBlendFactor = dxBlendFactor(src.src);
+        dst.dstColorBlendFactor = dxBlendFactor(src.dst);
+        dst.srcAlphaBlendFactor = dxBlendFactor(src.srcAlpha);
+        dst.dstAlphaBlendFactor = dxBlendFactor(src.dstAlpha);
         if (dst.srcColorBlendFactor == VK_BLEND_FACTOR_MAX_ENUM || dst.dstColorBlendFactor == VK_BLEND_FACTOR_MAX_ENUM ||
             dst.srcAlphaBlendFactor == VK_BLEND_FACTOR_MAX_ENUM || dst.dstAlphaBlendFactor == VK_BLEND_FACTOR_MAX_ENUM ||
             !src.op || src.op > 5 || !src.opAlpha || src.opAlpha > 5)

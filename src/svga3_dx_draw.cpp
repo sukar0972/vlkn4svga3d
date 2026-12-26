@@ -404,7 +404,7 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, DxContext &context, co
 {
     const auto &limits = dev->backend->properties().limits;
     if (!shader.uniforms.empty() || shader.bindings.size() > limits.maxPerStageResources)
-        return unsupportedDraw("shader resource binding");
+        return unsupportedDraw("shader resource binding limit");
     std::array<uint32_t, 3> count{};
     for (const auto &binding : shader.bindings) {
         descriptors.layout.push_back({binding.binding, binding.type, 1, shader.stage, nullptr});
@@ -415,15 +415,14 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, DxContext &context, co
         if (binding.type == VK_DESCRIPTOR_TYPE_SAMPLER) {
             if (binding.guestSlot >= context.activeSamplers[stage].size() ||
                 ++count[0] > limits.maxPerStageDescriptorSamplers)
-                return unsupportedDraw("shader resource binding");
+                return unsupportedDraw("sampler slot or descriptor count");
             const auto sampler = context.samplers.find(context.activeSamplers[stage][binding.guestSlot]);
             if (sampler == context.samplers.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
             const auto &info = sampler->second.info;
             const bool compare = (shader.comparisonSamplers & (1u << binding.guestSlot)) != 0;
             if (std::abs(info.mipLodBias) > limits.maxSamplerLodBias || bool(info.compareEnable) != compare ||
-                (info.anisotropyEnable && (!dev->backend->features().samplerAnisotropy ||
-                    info.maxAnisotropy < 1 || info.maxAnisotropy > limits.maxSamplerAnisotropy)))
-                return unsupportedDraw("shader resource binding");
+                (info.anisotropyEnable && info.maxAnisotropy < 1))
+                return unsupportedDraw("sampler settings");
             descriptors.samplers.back() = &sampler->second;
             continue;
         }
@@ -431,7 +430,7 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, DxContext &context, co
         if (binding.type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) {
             if (binding.guestSlot >= context.shaderResources[stage].size() ||
                 ++count[1] > limits.maxPerStageDescriptorSampledImages)
-                return unsupportedDraw("shader resource binding");
+                return unsupportedDraw("image slot or descriptor count");
             const auto view = context.shaderResourceViews.find(context.shaderResources[stage][binding.guestSlot]);
             if (view == context.shaderResourceViews.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
             const auto &range = view->second;
@@ -442,10 +441,10 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, DxContext &context, co
             if (std::find(colors.surfaces.begin(), colors.surfaces.end(), surface) != colors.surfaces.end() ||
                 surface == depth || (shader.comparisonResources[binding.guestSlot] && !surface->isDepthStencil()) ||
                 shader.resourceTypes[binding.guestSlot] != type)
-                return unsupportedDraw("shader resource binding");
+                return unsupportedDraw("attachment alias or sampled type");
             const VkImageView image = surface->sampledView(binding.viewType, range.firstMip, range.mipCount,
                                                           range.firstLayer, range.layerCount, range.srgb, stencil);
-            if (!image) return unsupportedDraw("shader resource binding");
+            if (!image) return unsupportedDraw("sampled image view");
             descriptors.images.back() = {VK_NULL_HANDLE, image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             descriptors.imageSurfaces.emplace_back(surface, shader.stage);
             uint16_t sampledBy = shader.resourceSamplers[binding.guestSlot];
@@ -472,7 +471,7 @@ Svga3VlknStatus appendDescriptors(::Svga3VlknDevice *dev, DxContext &context, co
         if (binding.type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
             binding.guestSlot >= context.constantBuffers[stage].size() ||
             ++count[2] > limits.maxPerStageDescriptorUniformBuffers)
-            return unsupportedDraw("shader resource binding");
+            return unsupportedDraw("descriptor type");
         const auto &constant = context.constantBuffers[stage][binding.guestSlot];
         auto *surface = dev->surfaceMgr->getSurface(constant.sid);
         if (!surface || !surface->buffer() || surface->svgaFormat() != SVGA3D_BUFFER)
@@ -517,6 +516,11 @@ Svga3VlknStatus makeSamplerResident(VlknBackend &backend, DxContext &context, Dx
 
     if (resident.capacity() < maxResident) resident.reserve(maxResident);
     auto info = sampler.info;
+    // Mesa may request 255 for maximum filtering. Use the host limit.
+    if (info.anisotropyEnable) {
+        info.anisotropyEnable = backend.features().samplerAnisotropy;
+        info.maxAnisotropy = std::min(info.maxAnisotropy, backend.properties().limits.maxSamplerAnisotropy);
+    }
     VkSamplerCustomBorderColorCreateInfoEXT border{};
     if (info.borderColor == VK_BORDER_COLOR_FLOAT_CUSTOM_EXT) {
         border.sType = VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT;
@@ -1008,6 +1012,7 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     output.bresenhamLines = rasterize && backend.bresenhamLines() &&
         (rasterizesLines || output.raster.polygonMode == VK_POLYGON_MODE_LINE) &&
         output.raster.lineWidth == 1.0f && !output.alphaToCoverage;
+    bool dualSource = false;
     for (uint32_t i = 0; i < colors.count; ++i) {
         auto &blend = output.blends[i];
         if (!ps || !(ps->outputMask & (1u << i))) {
@@ -1029,6 +1034,14 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
             return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
         auto *target = colors.surfaces[i];
         if (!target || !blend.blendEnable) continue;
+        for (auto factor : {blend.srcColorBlendFactor, blend.dstColorBlendFactor,
+                            blend.srcAlphaBlendFactor, blend.dstAlphaBlendFactor}) {
+            if (factor >= VK_BLEND_FACTOR_SRC1_COLOR && factor <= VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA)
+                dualSource = true;
+        }
+        if (dualSource && (!backend.features().dualSrcBlend || colors.count != 1 ||
+                           colors.alphaMask || !ps || !(ps->outputMask & 2u)))
+            return unsupportedDraw("dual-source blending");
         VkFormatProperties properties{};
         backend.dispatch().vkGetPhysicalDeviceFormatProperties(backend.physicalDevice(), colors.formats[i], &properties);
         if (!(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT))
@@ -1105,10 +1118,13 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
         bool typedPixel = false;
         for (uint32_t i = 0; ps && i < colors.count; ++i)
             typedPixel |= ((colors.mask & ps->outputMask) & (1u << i)) && ps->outputTypes[i] != colors.types[i];
-        if (ps && (typedPixel || (colors.alphaMask & ps->outputMask) || unlinkedPixelInputs)) {
+        const uint32_t unboundOutputs = ps ? ps->outputMask & ~(colors.mask | (dualSource ? 2u : 0u)) : 0;
+        if (ps && (dualSource || typedPixel || unboundOutputs || (colors.alphaMask & ps->outputMask) || unlinkedPixelInputs)) {
             const auto &source = context.shaders.at(context.activeShaders[1]).words;
             DxShaderVariant variant;
             variant.alphaAsRed = colors.alphaMask;
+            variant.dualSourceBlend = dualSource;
+            variant.unboundPixelOutputs = unboundOutputs;
             if (typedPixel) variant.pixelTypes = &colors.types;
             variant.unlinkedInputs = unlinkedPixelInputs;
             status = compileDxShader(source.data(), source.size(), 2, linkedPixel, variant);

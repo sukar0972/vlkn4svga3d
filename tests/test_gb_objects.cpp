@@ -687,6 +687,29 @@ int main() {
         CHECK(svga3_vlkn_surface_dma_upload(d, 49, 0, nullptr, &uniforms, sizeof(uniforms)) ==
               SVGA3_VLKN_SUCCESS);
         checkDraw(draw, 0xFF00FF00u);
+        if (d->backend->features().shaderClipDistance) {
+            // A negative scalar SV_ClipDistance must reject the entire triangle.
+            auto clip = std::vector<uint32_t>(std::begin(vsVertexId), std::end(vsVertexId));
+            clip.insert(clip.begin() + 11, {0x04000067, 0x00102012, 4, 2});
+            clip.insert(clip.end() - 1, {0x05000036, 0x00102012, 4, 0x00004001, 0xbf800000});
+            clip[1] = uint32_t(clip.size());
+            const uint32_t clipBytes = clip[1] * 4;
+            memcpy(page(ppnOf(60)) + 3000, clip.data(), clipBytes);
+            const uint32_t setupClip[] = {1201, 12, 13, 1, clipBytes, 1203, 16, 4, 13, 18, 3000,
+                                           1150, 8, 13, 1};
+            CHECK(svga3_vlkn_command_buffer_execute(d, 4, setupClip, sizeof(setupClip), &badOffset) ==
+                  SVGA3_VLKN_SUCCESS);
+            checkDraw(draw, 0xFF0000FFu);
+            clip[clip.size() - 2] = 0x3f800000;
+            memcpy(page(ppnOf(60)) + 3000, clip.data(), clipBytes);
+            const uint32_t bindClip[] = {1203, 16, 4, 13, 18, 3000};
+            CHECK(svga3_vlkn_command_buffer_execute(d, 4, bindClip, sizeof(bindClip), &badOffset) ==
+                  SVGA3_VLKN_SUCCESS);
+            checkDraw(draw, 0xFF00FF00u);
+            const uint32_t restore[] = {1150, 8, 10, 1, 1202, 4, 13};
+            CHECK(svga3_vlkn_command_buffer_execute(d, 4, restore, sizeof(restore), &badOffset) ==
+                  SVGA3_VLKN_SUCCESS);
+        }
         const uint32_t nonzeroFirst[] = {1152, 8, 3, 8};
         checkDraw(nonzeroFirst, 0xFF00FF00u);
         const uint32_t indexedWithBias[] = {1159, 12, 19, 89, sizeof(triangle), 1155, 20, 3, 2, 4, 8, 1};

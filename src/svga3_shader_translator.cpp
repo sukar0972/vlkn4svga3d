@@ -176,7 +176,7 @@ Svga3VlknStatus svga3_translate_shader_d3d9(SVGA3dShaderType shaderType,
                                             uint32_t *outInputMask,
                                             uint32_t depthSamplerMask,
                                             bool *outHasBytecodeKill,
-                                            bool *outWritesDepth, bool depthOnly, uint32_t alphaTargetMask)
+                                            bool *outWritesDepth, bool depthOnly, uint32_t alphaTargetMask, bool pointSprite)
 {
     outSpirv.clear();
     outError.clear();
@@ -782,6 +782,12 @@ Svga3VlknStatus svga3_translate_shader_d3d9(SVGA3dShaderType shaderType,
     /* Uniform Buffer for constants c[256] */
     uint32_t uboBlockVar = b.allocId();
 
+    const uint32_t pointCoord = pointSprite && !isVS ? b.allocId() : 0;
+    const uint32_t pointPtr = pointCoord ? b.allocId() : 0;
+    if (pointCoord) {
+        entryInterface.push_back(pointCoord);
+        b.emitInst(b.annotations, SpvOpDecorate, {pointCoord, SpvDecorationBuiltIn, SpvBuiltInPointCoord});
+    }
     uint32_t inLocMask = 0;
 
     if (isVS) {
@@ -1071,6 +1077,10 @@ Svga3VlknStatus svga3_translate_shader_d3d9(SVGA3dShaderType shaderType,
     uint32_t labelEntry = b.allocId();
     b.emitInst(b.functionDefinitions, SpvOpLabel, { labelEntry });
 
+    if (pointCoord) {
+        b.emitInst(b.typesConstantsGlobals, SpvOpTypePointer, {pointPtr, SpvStorageClassInput, typeV2Float});
+        b.emitInst(b.typesConstantsGlobals, SpvOpVariable, {pointPtr, pointCoord, SpvStorageClassInput});
+    }
     /* Temporary Register Allocation: r0..r31 as Function local vec4 pointers */
     uint32_t rVars[32];
     for (int i = 0; i < 32; ++i) {
@@ -1246,7 +1256,11 @@ Svga3VlknStatus svga3_translate_shader_d3d9(SVGA3dShaderType shaderType,
                         inVar = psInColor[0];
                     }
                 }
-                if (inVar != 0) {
+                if (pointCoord && inVar == psInTexCoords[0]) {
+                    const auto uv = b.allocId();
+                    b.emitInst(b.functionDefinitions, SpvOpLoad, {typeV2Float, uv, pointCoord});
+                    b.emitInst(b.functionDefinitions, SpvOpCompositeConstruct, {typeV4Float, baseVal, uv, const0_f, const1_f});
+                } else if (inVar != 0) {
                     b.emitInst(b.functionDefinitions, SpvOpLoad, { typeV4Float, baseVal, inVar });
                 } else {
                     baseVal = const0_v4;

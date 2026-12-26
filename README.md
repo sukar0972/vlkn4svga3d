@@ -81,7 +81,11 @@ This requires the project's QEMU patch. Migration and snapshots are unsupported.
 ## Test
 
 ```sh
-make test        # Basic checks using the mock backend
+make test-fast   # Mock, oracle and Python checks
+make test-visual # DX pixel readback and verified rendering
+make test-gpu    # Full host harness with synchronization validation
+make test-performance  # Five-run host timing report
+make test-vm-local     # Diskless KVM guest after setup in docs/testing.md
 make acceptance  # Broader suite, including Vulkan rendering
 ```
 

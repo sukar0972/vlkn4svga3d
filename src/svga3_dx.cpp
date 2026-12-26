@@ -3,6 +3,7 @@
 #include "svga3_dx.h"
 #include "svga3_device.h"
 #include "svga3_gb.h"
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -714,7 +715,8 @@ static size_t dxAluSourceCount(uint32_t opcode)
 // Check instruction framing, register bounds and structured control flow
 // before handing the supported DXBC subset to the compiler.
 static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t type,
-                                 bool drawParameters, DxGeometryInfo &geometry, size_t &instructionOffset)
+                                 bool drawParameters, DxGeometryInfo &geometry, size_t &instructionOffset,
+                                 uint32_t &clipRegister)
 {
     if (count < 2 || code[1] < 3 || code[1] > count || count > maxGuestShaderBytes / sizeof(uint32_t)) return false;
     const size_t codeWords = code[1];
@@ -929,12 +931,19 @@ static bool supportedGuestShader(const uint32_t *code, size_t count, uint32_t ty
                 ins[1] != 0x002010f2 || ins[2] != geometry.inputVertices || ins[3] >= 32 ||
                 (op == 97 && ins[4] != 1)) return false;
             inputs |= 1u << ins[3];
+        } else if (op == 103 && (type == 1 || type == 3) && length == 4 && ins[1] == 0x00102012 &&
+                   ins[2] < 32 && ins[3] == 2 && count == codeWords) {
+            // Mesa emits a scalar SV_ClipDistance without an SVGA signature.
+            if (clipRegister != 32 || (outputs & (1u << ins[2]))) return false;
+            clipRegister = ins[2];
+            outputs |= 1u << clipRegister;
         } else if (op == 103 && type != 2 && length == 4 && ins[1] == 0x001020f2 &&
                    ins[2] < 32 && ins[3] == 1) {
             outputs |= 1u << ins[2];
+            if (ins[2] == clipRegister) return false;
             position = true;
         } else if (op == 101 && length == 3 && ins[1] == 0x001020f2 &&
-                   ins[2] < (type == 2 ? 8u : 32u)) {
+                   ins[2] < (type == 2 ? 8u : 32u) && ins[2] != clipRegister) {
             outputs |= 1u << ins[2];
         } else if (op == 104 && length == 2 && !temps && ins[1] && ins[1] <= 64) {
             temps = ins[1];
@@ -1057,15 +1066,19 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
         auto status = dev->guestMem->readGuest(GuestMemoryManager::mobPtr(bind[2], bind[3]),
                                                words.data(), shader->second.bytes);
         if (status != SVGA3_VLKN_SUCCESS) return status;
-        if (words == shader->second.words) {
+        // The cached shader may include an inferred signature after the
+        // fixed-size guest payload. Compare only the bytes supplied by the MOB.
+        if (shader->second.words.size() >= words.size() &&
+            std::equal(words.begin(), words.end(), shader->second.words.begin())) {
             shader->second.mobid = bind[2];
             shader->second.offset = bind[3];
             return SVGA3_VLKN_SUCCESS;
         }
         DxGeometryInfo geometry;
         size_t instructionOffset = 0;
+        uint32_t clipRegister = 32;
         const bool supported = supportedGuestShader(words.data(), words.size(), shader->second.type,
-            dev->backend->shaderDrawParameters(), geometry, instructionOffset);
+            dev->backend->shaderDrawParameters(), geometry, instructionOffset, clipRegister);
         static const char *trace = std::getenv("SVGA3_VLKN_TRACE_FIFO");
         static const bool traceAllShaders = trace && std::strcmp(trace, "dxbc") == 0;
         static std::atomic<uint32_t> rejectionReports{0};
@@ -1079,6 +1092,13 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
             std::fputc('\n', stderr);
         }
         if (!supported) return SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER;
+        if (clipRegister < 32) {
+            if (!dev->backend->features().shaderClipDistance)
+                return SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER;
+            // DXVK sizes the built-in array from OSGN. Keep the inferred
+            // signature with the tokens for subsequent pipeline variants.
+            words.insert(words.end(), {0x08a92d12, 0, 1, 0, clipRegister, 2, 1, 3, 0});
+        }
         status = compileDxShader(words.data(), words.size(), shader->second.type, shader->second.code);
         if (status == SVGA3_VLKN_SUCCESS) {
             shader->second.words = std::move(words);

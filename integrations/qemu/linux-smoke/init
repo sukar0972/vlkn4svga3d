@@ -1,0 +1,154 @@
+#!/bin/sh
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root DISPLAY=:0
+busybox mount -t proc proc /proc
+busybox mount -t sysfs sysfs /sys
+busybox mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+finish() {
+    if [ "${failures:-0}" != 0 ]; then set -- FAIL; fi
+    echo "GUEST $1"
+    busybox poweroff -f
+    sleep 30
+}
+for module in /modules/*.ko; do
+    [ -f "$module" ] || continue
+    busybox insmod "$module" || finish FAIL
+done
+cat >/etc/X11/xorg.conf <<'CONF'
+Section "Device"
+    Identifier "SVGA"
+    Driver "modesetting"
+EndSection
+Section "ServerFlags"
+    Option "AutoAddDevices" "false"
+    Option "AllowMouseOpenFail" "true"
+EndSection
+CONF
+/usr/lib/xorg/Xorg :0 -noreset -nolisten tcp -ac -logfile /tmp/x.log >/tmp/x.err 2>&1 &
+for i in $(seq 1 30); do
+    xrandr >/tmp/modes 2>&1 && break
+    sleep 1
+done
+xrandr -s 800x600 || { cat /tmp/x.err /tmp/x.log; finish FAIL; }
+size=800x600
+if grep -qw desktop /proc/cmdline; then
+    size=1920x1080
+    xrandr -s "$size" || finish FAIL
+fi
+if grep -qw software /proc/cmdline; then export LIBGL_ALWAYS_SOFTWARE=1; fi
+if [ -d /opt/mesa ]; then
+    lib=/opt/mesa/lib/x86_64-linux-gnu
+    export LD_LIBRARY_PATH="$lib" LIBGL_DRIVERS_PATH="$lib/dri" SVGA_VLKN_DEPTH_COPY=1
+fi
+GL_RUN=
+if [ -x /vgpu9-run ]; then GL_RUN=/vgpu9-run; fi
+$GL_RUN glxinfo -B || finish FAIL
+$GL_RUN /triangle || finish FAIL
+failures=0
+cases="depthfunc depthrange-clear fbo-copyteximage-simple fbo-depth fbo-drawbuffers depth-level-clamp"
+if grep -qw expanded /proc/cmdline; then
+    cases="$cases blendminmax blendsquare fbo-blit-d24s8 fbo-clearmipmap stencil-drawpixels texsubimage"
+fi
+for test in $cases; do
+    echo "PIGLIT CASE $test"
+    set -- -auto
+    if [ "$test" = fbo-depth ]; then set -- clear GL_DEPTH_COMPONENT24 -auto; fi
+    LD_LIBRARY_PATH=/piglit${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} PIGLIT_PLATFORM=x11_egl busybox timeout 20 $GL_RUN "/piglit/$test" "$@" || failures=1
+done
+if [ "$size" = 1920x1080 ]; then
+    mkdir -p /dev/pts
+    busybox mount -t devpts devpts /dev/pts || finish FAIL
+    openbox --sm-disable >/tmp/openbox.log 2>&1 &
+    wm=$!
+    sleep 1
+    kill -0 "$wm" || { cat /tmp/openbox.log; finish FAIL; }
+    xterm -title GraphicsCheck -fn fixed -e sleep 180 &
+    terminal=$!
+    id=$(busybox timeout 8 xdotool search --sync --onlyvisible --name GraphicsCheck | head -1)
+    [ -n "$id" ] || finish FAIL
+    for mode in 1280x720 1920x1080; do
+        xrandr -s "$mode" || finish FAIL
+        xdotool windowsize "$id" 70% 60% || finish FAIL
+        sleep 1
+        xdotool getwindowgeometry "$id" || finish FAIL
+        echo "DESKTOP $mode"
+        sleep 1
+    done
+    kill "$terminal" || finish FAIL
+fi
+if grep -qw games /proc/cmdline; then
+    export SDL_AUDIODRIVER=dummy ALSOFT_DRIVERS=null PATH="$PATH:/usr/games"
+    mkdir -p "$HOME/.neverball"
+    printf "reflection 1\nplayer Racer\n" >"$HOME/.neverball/neverballrc"
+    for app in neverball etr; do
+        if [ "$app" = neverball ]; then
+            neverball --level map-easy/easy.sol &
+        else
+            etr &
+        fi
+        pid=$!
+        sleep 3
+        if [ "$app" = etr ]; then
+            for step in 1 2 3 4; do
+                xdotool key Return || finish FAIL
+                sleep 1
+            done
+        else
+            xdotool mousemove 400 300 click 1 || finish FAIL
+            sleep 3
+        fi
+        xdotool keydown Up || finish FAIL
+        sleep 2
+        readlink /proc/"$pid"/fd/* | grep -Eq "^/dev/dri/(card|renderD)[0-9]+$" || finish FAIL
+        echo "APP READY $app"
+        sleep 3
+        xdotool keyup Up || finish FAIL
+        kill "$pid" || finish FAIL
+        wait "$pid"
+        echo "APP DONE $app"
+    done
+fi
+if grep -qw apps /proc/cmdline; then
+    export SDL_AUDIODRIVER=dummy PATH="$PATH:/usr/games"
+    mkdir -p "$HOME/.neverball"
+    reflection=0
+    grep -qw dxreflections /proc/cmdline && reflection=1
+    printf "reflection %s\n" "$reflection" >"$HOME/.neverball/neverballrc"
+    for app in glxgears es2gears_x11 neverball eglgears_x11 es2tri; do
+        $GL_RUN "$app" &
+        pid=$!
+        sleep 3
+        kill -0 "$pid" || finish FAIL
+        echo "APP READY $app"
+        sleep 3
+        kill "$pid" || finish FAIL
+        wait "$pid"
+        echo "APP DONE $app"
+    done
+fi
+if grep -qw webgl /proc/cmdline; then
+    mkdir -p /dev/shm /tmp/browser
+    chmod 1777 /dev/shm /tmp
+    dbus-uuidgen --ensure=/etc/machine-id
+    chown 1000:1000 /tmp/browser /dev/dri/renderD128
+    chmod 700 /tmp/browser
+    busybox timeout 35 /usr/bin/setpriv --reuid=1000 --regid=1000 --clear-groups \
+        env HOME=/tmp/browser NO_AT_BRIDGE=1 XDG_RUNTIME_DIR=/tmp/browser dbus-run-session -- python3 /webgl.py || finish FAIL
+fi
+if grep -qw soak /proc/cmdline; then
+    $GL_RUN glxgears &
+    gears=$!
+    for i in $(seq 1 12); do
+        for mode in 1280x720 1920x1080; do
+            xrandr -s "$mode" || finish FAIL
+            sleep 5
+            kill -0 "$gears" && kill -0 "$wm" || finish FAIL
+            echo "SOAK $i $mode"
+        done
+    done
+    kill "$gears"
+    wait "$gears"
+fi
+if grep -qw quick /proc/cmdline; then finish PASS; fi
+vblank_mode=0 $GL_RUN glmark2 --size "$size" --benchmark :duration=1 || finish FAIL
+finish PASS

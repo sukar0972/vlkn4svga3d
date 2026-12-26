@@ -1,0 +1,11 @@
+#!/bin/sh
+# Run only this application with the private Ubuntu Noble compatibility driver.
+set -eu
+lib=${VGPU9_PREFIX:-/opt/vgpu9}/usr/lib/x86_64-linux-gnu
+if [ ! -r "$lib/dri/vmwgfx_dri.so" ] || [ "$#" -eq 0 ]; then
+    echo "Usage: VGPU9_PREFIX=/path/to/extracted/packages vgpu9-run command [args...]" >&2
+    exit 2
+fi
+export LD_LIBRARY_PATH="$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LIBGL_DRIVERS_PATH="$lib/dri"
+exec "$@"

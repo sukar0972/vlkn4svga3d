@@ -31,6 +31,45 @@ int main() {
     CHECK(svga3_vlkn::compileDxShader(pixelShader, shaderWords, 2, shader) == SVGA3_VLKN_SUCCESS);
     CHECK(shader.stage == VK_SHADER_STAGE_FRAGMENT_BIT);
     CHECK(shader.outputMask == 1);
+    // A depth-only pass still runs the shader, but has no color interface.
+    const auto hasOutput = [](const std::vector<uint32_t> &words) {
+        for (size_t i = 5; i < words.size();) {
+            const size_t length = words[i] >> 16;
+            if (!length || length > words.size() - i) return false;
+            // SPIR-V OpVariable (59), StorageClass Output (3).
+            if ((words[i] & 0xffff) == 59 && length >= 4 && words[i + 3] == 3) return true;
+            i += length;
+        }
+        return false;
+    };
+    CHECK(hasOutput(shader.spirv));
+
+    // A secondary blend source must map o1 to location 0, index 1.
+    std::vector<uint32_t> secondary(pixelShader, pixelShader + shaderWords);
+    secondary[4] = secondary[7] = secondary[18] = 1;
+    svga3_vlkn::DxShaderVariant dual;
+    dual.dualSourceBlend = true;
+    svga3_vlkn::DxShaderCode secondaryCode;
+    CHECK(svga3_vlkn::compileDxShader(secondary.data(), secondary.size(), 2, secondaryCode, dual)
+          == SVGA3_VLKN_SUCCESS);
+    uint32_t locationId = 0, indexId = 0;
+    const auto &words = secondaryCode.spirv;
+    for (size_t i = 5; i < words.size();) {
+        const size_t length = words[i] >> 16;
+        if (!length || length > words.size() - i) break;
+        // OpDecorate (71), Location (30) and Index (32).
+        if (length == 4 && (words[i] & 0xffff) == 71) {
+            if (words[i + 2] == 30 && words[i + 3] == 0) locationId = words[i + 1];
+            if (words[i + 2] == 32 && words[i + 3] == 1) indexId = words[i + 1];
+        }
+        i += length;
+    }
+    CHECK(locationId && locationId == indexId);
+    svga3_vlkn::DxShaderVariant depthOnly;
+    depthOnly.unboundPixelOutputs = 1;
+    svga3_vlkn::DxShaderCode linked;
+    CHECK(svga3_vlkn::compileDxShader(pixelShader, shaderWords, 2, linked, depthOnly) == SVGA3_VLKN_SUCCESS);
+    CHECK(!linked.spirv.empty() && !hasOutput(linked.spirv));
     CHECK(!shader.spirv.empty() && shader.spirv.front() == 0x07230203);
     CHECK(svga3_vlkn::compileDxShader(pixelShader, shaderWords, 1, shader) == SVGA3_VLKN_ERROR_UNSUPPORTED_SHADER);
     CHECK(svga3_vlkn::compileDxShader(pixelShader, shaderWords - 1, 2, shader) == SVGA3_VLKN_ERROR_SHADER_TRANSLATION);

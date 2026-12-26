@@ -45,7 +45,10 @@ RESULTS_DIR="${HARNESS_RESULTS_DIR:-$ROOT_DIR/.harness-loop}"
 mkdir -p "$RESULTS_DIR"
 
 # ---------------------------------------------------------------- env: ICD ---
-DEFAULT_ICD="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit 2>/dev/null)"
+DEFAULT_ICD="/usr/share/vulkan/icd.d/lvp_icd.$(uname -m).json"
+if [[ ! -f "$DEFAULT_ICD" ]]; then
+    DEFAULT_ICD="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit 2>/dev/null)"
+fi
 HARNESS_ICD="${HARNESS_ICD:-$DEFAULT_ICD}"
 if [[ ! -f "$HARNESS_ICD" ]]; then
     echo "[harness-loop] FATAL: Vulkan ICD not found: $HARNESS_ICD" >&2
@@ -77,6 +80,7 @@ LAVAPIPE_SUITES=(
     test_buffer_ordering
     test_gb_objects
     test_dx_path
+    test_dx_pixels
     test_shader_translation
     test_real_vulkan
     test_svga3_vlkn

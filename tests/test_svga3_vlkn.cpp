@@ -1238,10 +1238,6 @@ static void TestRenderStatesExhaustive(Svga3VlknDevice *dev) {
                 TEST_CHECK(st == (valid ? SVGA3_VLKN_SUCCESS : SVGA3_VLKN_ERROR_INVALID_PARAM), "Point size must be finite and non-negative");
                 if (st != SVGA3_VLKN_SUCCESS) continue;
             }
-            if (rsi.id == SVGA3D_RS_POINTSPRITEENABLE && testVal) {
-                TEST_CHECK(st == SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND, "Unsupported point sprites rejected");
-                continue;
-            }
             TEST_CHECK(st == SVGA3_VLKN_SUCCESS, "Set RS " + std::string(rsi.name) + " s" + std::to_string(sweep));
 
             uint32_t readBack = 0;
