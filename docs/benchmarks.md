@@ -16,6 +16,19 @@ Medians of three rounds with glmark2 2023.01: Core i5-12400, 2 vCPUs, Ubuntu
 24.04 guest with Mesa 25.2.8, 800×600, one second per scene, vblank and Vulkan
 validation off.
 
+## glmark2 on HD Graphics 630, 27 December 2026
+
+| Renderer | Round 1 | Round 2 | Round 3 | Median |
+| --- | ---: | ---: | ---: | ---: |
+| vlkn4svga3d, VGPU10 | 742 | 748 | 749 | **748** |
+| Mesa llvmpipe | 201 | 201 | 206 | 201 |
+
+Commit `72decd3`, Core i5-7500T, Proxmox VE 9.1 (kernel 6.17.2-2-pve, host Mesa
+25.0.7), 2 vCPUs, Ubuntu 24.04 guest with Mesa 25.2.8 and kernel 6.8.0-147,
+glmark2 2023.01, 800×600, one second per scene, vblank and Vulkan validation
+off. QEMU and the guest image were built in containers on another machine, and
+the benchmark mode of `integrations/qemu/linux-smoke/run.py` ran on the host.
+
 ## glmark2 on older hardware, 25 December 2026
 
 | Renderer | Score |
@@ -42,7 +55,7 @@ v0.1.0, which were measured without a connected display.
 These are selected cases, not a full OpenGL conformance run. The two guests use
 different Piglit versions, so do not compare their totals directly.
 
-**VGPU10:** an RTX 3090 and a UHD 730 host gave the same results. Guest llvmpipe
+**VGPU10:** RTX 3090, UHD 730 and HD 630 hosts gave the same totals. Guest llvmpipe
 got 139 / 1 / 8 with the same skips. See the
 [full results](piglit-vgpu10-20261226.md).
 
