@@ -8,6 +8,7 @@
 #include "svga3_vlkn.h"
 #include "svga3_dx_shader.h"
 #include <array>
+#include <list>
 #include <unordered_map>
 #define SVGA_3D_CMD_DX_BASE 1143
 #define SVGA_3D_CMD_DX_DEFINE_CONTEXT 1143
@@ -206,13 +207,48 @@ struct DxSampler {
     uint64_t serial = 0;
 };
 
-struct DxCachedPipeline {
-    std::vector<uint64_t> key;
-    VkPipeline pipeline{};
-    VkPipelineLayout layout{};
-    VkRenderPass renderPass{};
-    VkDescriptorSetLayout pushLayout{};
-    uint64_t serial = 0;
+/* Pipelines of all contexts, unreachable ones first, then least recently used.
+ * The bounds are device-wide, so more contexts do not hold more host memory. */
+class DxPipelineCache {
+public:
+    // Starts with the context address, then the generations of its three shaders.
+    using Key = std::vector<uint64_t>;
+    struct Entry {
+        const Key *key;  // owned by the index
+        VkPipeline pipeline{};
+        VkPipelineLayout layout{};
+        VkRenderPass renderPass{};
+        VkDescriptorSetLayout pushLayout{};
+        size_t shaderBytes = 0;
+        uint64_t serial = 0;  // last submission that uses the entry
+        bool unreachable = false;
+    };
+    // A typical pipeline takes 15 to 80 KiB of host memory on hardware drivers and 250 KiB
+    // on lavapipe. Long shaders take 2 to 4 times their SPIR-V size, 16 times on lavapipe.
+    static constexpr size_t maxPipelines = 1024;
+    static constexpr size_t maxShaderBytes = 32 * 1024 * 1024;
+    // Drivers reuse code of live pipelines, so a few help when a program is compiled again.
+    static constexpr size_t maxUnreachable = 16;
+
+    /* Marks the entry as most recently used. The next call can invalidate the result. */
+    Entry *find(const Key &key);
+    /* Takes the handles unless it throws. */
+    Entry &insert(VlknBackend &backend, const Key &key, Entry entry);
+    /* Retires all pipelines of a context. */
+    void release(VlknBackend &backend, const struct DxContext &context);
+    /* Generations are not reused, so pipelines of a replaced shader cannot be found again. */
+    void releaseShader(VlknBackend &backend, const struct DxContext &context, uint64_t generation);
+    const std::list<Entry> &entries() const { return m_entries; }
+
+private:
+    struct Hash {
+        size_t operator()(const Key &key) const;
+    };
+    std::list<Entry>::iterator erase(VlknBackend &backend, std::list<Entry>::iterator entry);
+
+    std::list<Entry> m_entries;
+    std::unordered_map<Key, std::list<Entry>::iterator, Hash> m_index;
+    size_t m_shaderBytes = 0, m_unreachable = 0;
 };
 
 /* Object tables have 16-bit ids. Objects that own more memory are also counted. */
@@ -223,7 +259,6 @@ struct DxContext {
     std::array<uint32_t, 11> cotableMobs{};
     // Table entries of blend, depth/stencil, rasterizer and stream-output objects.
     std::array<std::unordered_map<uint32_t, std::vector<uint8_t>>, 11> definitions;
-    std::vector<DxCachedPipeline> drawPipelines;
     uint64_t shaderGeneration = 0;
 
     std::unordered_map<uint32_t, DxQuery> queries;

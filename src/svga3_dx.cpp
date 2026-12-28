@@ -1055,6 +1055,7 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
         const auto shader = context.shaders.find(bind[1]);
         if (shader == context.shaders.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
         if (bind[2] == SVGA3D_INVALID_ID) {
+            dev->dxPipelines.releaseShader(*dev->backend, context, shader->second.generation);
             shader->second.code = {};
             shader->second.words.clear();
             shader->second.geometry = {};
@@ -1101,6 +1102,7 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
         }
         status = compileDxShader(words.data(), words.size(), shader->second.type, shader->second.code);
         if (status == SVGA3_VLKN_SUCCESS) {
+            dev->dxPipelines.releaseShader(*dev->backend, context, shader->second.generation);
             shader->second.words = std::move(words);
             shader->second.geometry = geometry;
             shader->second.generation = ++context.shaderGeneration;
@@ -1117,7 +1119,10 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
     memcpy(fields, data, size);
     const uint32_t id = fields[0];
     if (cmd == SVGA_3D_CMD_DX_DESTROY_SHADER) {
-        if (!context.shaders.erase(id)) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        const auto shader = context.shaders.find(id);
+        if (shader == context.shaders.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        dev->dxPipelines.releaseShader(*dev->backend, context, shader->second.generation);
+        context.shaders.erase(shader);
         for (auto &active : context.activeShaders) {
             if (active == id) active = SVGA3D_INVALID_ID;
         }
@@ -1485,6 +1490,7 @@ static Svga3VlknStatus shaderCotableTransfer(::Svga3VlknDevice *dev, DxContext &
             if (status != SVGA3_VLKN_SUCCESS) return status;
         }
     }
+    dev->dxPipelines.release(*dev->backend, context);
     context.shaders.swap(restored.shaders);
     context.shaderGeneration = restored.shaderGeneration;
     for (auto &shader : context.activeShaders) {
@@ -1865,6 +1871,7 @@ static Svga3VlknStatus bindCotable(::Svga3VlknDevice *dev, uint32_t cmd, const u
         context.queryMob = context.predicate = SVGA3D_INVALID_ID;
         break;
     case 10:
+        dev->dxPipelines.release(*dev->backend, context);
         context.shaders.clear();
         context.activeShaders.fill(SVGA3D_INVALID_ID);
         break;
