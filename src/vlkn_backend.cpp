@@ -1145,6 +1145,11 @@ Svga3VlknStatus VlknBackend::initFallbackBuffer(size_t size) {
                                       &m_fallbackBuffer,
                                       &m_fallbackMemory);
     if (st != SVGA3_VLKN_SUCCESS) return st;
+    VkMemoryRequirements requirements{};
+    m_dispatch.vkGetBufferMemoryRequirements(m_device, m_fallbackBuffer, &requirements);
+    m_cachedBufferMemory = findMemoryType(requirements.memoryTypeBits,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+        VK_MEMORY_PROPERTY_HOST_CACHED_BIT) >= 0;
 
     void *mapped = nullptr;
     VkResult res = m_dispatch.vkMapMemory(m_device, m_fallbackMemory, 0, size, 0, &mapped);
