@@ -7,6 +7,7 @@
 
 #include "svga3_vlkn.h"
 #include "vlkn_backend.h"
+#include <algorithm>
 #include <map>
 #include <unordered_map>
 #include <vector>
@@ -34,6 +35,27 @@ struct SurfaceMipLevel {
     size_t rowPitch;
     size_t slicePitch;
     size_t totalBytes;
+};
+
+/* A rectangle of pixels, right and bottom exclusive. Starts out as every pixel. */
+struct PixelBounds {
+    uint32_t left = 0, top = 0, right = UINT32_MAX, bottom = UINT32_MAX;
+    static PixelBounds rect(uint64_t x, uint64_t y, uint64_t w, uint64_t h) {
+        const auto cap = [](uint64_t v) { return uint32_t(std::min<uint64_t>(v, UINT32_MAX)); };
+        return {cap(x), cap(y), cap(x + w), cap(y + h)};
+    }
+    bool empty() const { return right <= left || bottom <= top; }
+    bool contains(const PixelBounds &o) const {
+        return o.empty() || (left <= o.left && top <= o.top && right >= o.right && bottom >= o.bottom);
+    }
+    PixelBounds intersect(const PixelBounds &o) const {
+        return {std::max(left, o.left), std::max(top, o.top), std::min(right, o.right), std::min(bottom, o.bottom)};
+    }
+    PixelBounds unite(const PixelBounds &o) const {
+        if (empty()) return o;
+        if (o.empty()) return *this;
+        return {std::min(left, o.left), std::min(top, o.top), std::max(right, o.right), std::max(bottom, o.bottom)};
+    }
 };
 
 class VlknSurface {
@@ -79,9 +101,38 @@ public:
     void setSubresourceLayout(uint32_t mip, uint32_t face, VkImageLayout layout) {
         if (m_subresourceLayouts.empty()) m_subresourceLayouts.resize(m_mipLevels*m_arrayLayers,m_currentLayout);
         m_subresourceLayouts[face*m_mipLevels+mip]=layout;
+        if (layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) markWritten();
     }
     void transitionLayout(VkCommandBuffer cb, VkImageLayout layout);
-    void setLayout(VkImageLayout layout) { m_currentLayout = layout; m_subresourceLayouts.clear(); }
+    void setLayout(VkImageLayout layout) {
+        m_currentLayout = layout;
+        m_subresourceLayouts.clear();
+        if (layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL && layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+            markWritten();
+    }
+
+    /* Pixels that may differ from what the screen shows. A present leaves the
+     * image in a read-only layout, so whatever writes it next must record a
+     * new layout, and that counts every pixel as written. Only a writer that
+     * knows its bounds may narrow this: read unpresented() before recording
+     * the write, then call markWritten(earlier, bounds) after it. Writes that
+     * can keep the current layout (render passes) must always report. */
+    const PixelBounds &unpresented() const { return m_unpresented; }
+    void markWritten() { m_unpresented = PixelBounds{}; }
+    void markWritten(const PixelBounds &earlier, const PixelBounds &bounds) {
+        if (hasOneSubresource()) m_unpresented = earlier.unite(bounds);
+        else markWritten();
+    }
+    bool hasOneSubresource() const {
+        return m_image && !m_buffer && m_mipLevels == 1 && m_arrayLayers == 1 && m_multisampleCount == 1 &&
+               !isVolumeImage() && !m_isDepthStencil;
+    }
+    /* The screen now shows this surface, except for `remaining`. */
+    void setPresented(uint64_t screenGeneration, const PixelBounds &remaining) {
+        m_shownGeneration = screenGeneration;
+        m_unpresented = remaining;
+    }
+    uint64_t shownGeneration() const { return m_shownGeneration; }
 
     VkBuffer buffer() const { return m_buffer; }
     VkDeviceMemory bufferMemory() const { return m_bufferMemory; }
@@ -228,6 +279,8 @@ private:
     uint32_t m_viewMipLevels;
     VkImageLayout m_currentLayout;
     std::vector<VkImageLayout> m_subresourceLayouts;
+    PixelBounds m_unpresented;
+    uint64_t m_shownGeneration = 0;   /* 0: the screen never showed this surface */
 
     VkBuffer m_buffer;
     VkDeviceMemory m_bufferMemory;
@@ -375,6 +428,16 @@ public:
     void deliverPresents(GuestMemoryManager *guestMem);
     Svga3VlknStatus finishPresents(GuestMemoryManager *guestMem, size_t lo = 0, size_t hi = SIZE_MAX);
 
+    /* Presents copy only the pixels written since the screen last showed the
+     * same surface. Everything else that writes the screen, replaces its
+     * memory or drops display damage must call this; the next present is then
+     * a full copy. */
+    void forgetScreenContents() { ++m_screenGeneration; }
+    /* Debugging aid: after each partial present, compare the screen with the whole surface. */
+    void checkPartialPresents(bool enabled) { m_checkPartialPresents = enabled; }
+    uint64_t partialPresentsChecked() const { return m_partialPresentsChecked; }
+    uint64_t partialPresentMismatches() const { return m_partialPresentMismatches; }
+
 private:
     /* A GPU access to framebuffer bytes [lo, hi) in flight; when `notify`,
      * `rect` is shown once it completes. */
@@ -382,6 +445,12 @@ private:
     void notePendingPresent(size_t lo, size_t hi, const SVGA3dCopyRect &rect, bool notify);
     void notePendingPresent(const FramebufferInfo &fb, const SVGA3dCopyRect &rect);
     std::vector<PendingPresent> m_pendingPresents;
+    bool presentDirectly(VlknSurface &surface, uint32_t mip, uint32_t face, GuestMemoryManager &guestMem,
+                         SVGA3dCopyRect rect, Svga3VlknStatus &status);
+    void checkPartialPresent(VlknSurface &surface, const FramebufferInfo &fb);
+    uint64_t m_screenGeneration = 1;
+    bool m_checkPartialPresents = false;
+    uint64_t m_partialPresentsChecked = 0, m_partialPresentMismatches = 0;
     VlknBackend *m_backend;
     VlknContextManager *m_contextMgr = nullptr;
     bool m_batchImageTransfers = false;

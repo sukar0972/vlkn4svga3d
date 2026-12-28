@@ -6,6 +6,7 @@
 #include "svga3_gb.h"
 #include "validation_check.h"
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -747,6 +748,229 @@ int main() {
           SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF00FFFFu);
+    /* A full-screen update copies only what changed since the last one, and
+     * everything whenever something else may have written the screen. */
+    CHECK(svga3_vlkn_device_set_framebuffer_import(d, true) == SVGA3_VLKN_SUCCESS);
+    if (d->backend->framebufferImportAlignment()) {
+        constexpr size_t bytes = 65536;
+        constexpr uint32_t W = 16, whole = W * W;
+        const auto allocate = [&] {
+            return std::unique_ptr<uint32_t, decltype(&std::free)>(
+                static_cast<uint32_t *>(std::aligned_alloc(bytes, bytes)), &std::free);
+        };
+        const auto screen = allocate(), other = allocate();
+        std::vector<uint8_t> vram(4096);
+        auto *shown = screen.get();
+        const auto show = [&](uint32_t *memory) {
+            shown = memory;
+            return svga3_vlkn_device_set_framebuffer(d, memory, 0, bytes, W, W, W * 4, 32);
+        };
+        const auto bind = [&](uint32_t sid) { return packet(d, 1126, Svga3GbBindScreenTarget{0, {sid, 0, 0}}); };
+        /* Copied pixels; the screen must then match all of `sid`. */
+        const auto update = [&](uint32_t sid, uint32_t w = 16, uint32_t h = 16, bool complete = true) {
+            d->backend->resetPerformanceCounters();
+            CHECK(packet(d, 1127, Svga3GbUpdateScreenTarget{0, 0, 0, w, h}) == SVGA3_VLKN_SUCCESS);
+            const auto copied = d->backend->performanceCounters()->readbackBytes / 4;
+            CHECK(svga3_vlkn_device_wait_idle(d) == SVGA3_VLKN_SUCCESS);
+            std::vector<uint32_t> pixels(whole);
+            CHECK(svga3_vlkn_surface_dma_download(d, sid, 0, nullptr, pixels.data(), W * 4) == SVGA3_VLKN_SUCCESS);
+            CHECK(!complete || memcmp(pixels.data(), shown, whole * 4) == 0);
+            return copied;
+        };
+        const auto run = [&](const auto &commands) {
+            CHECK(svga3_vlkn_command_buffer_execute(d, 4, commands.data(), sizeof(commands), &badOffset) ==
+                  SVGA3_VLKN_SUCCESS);
+        };
+        uint32_t shade = 0;
+        const auto recolor = [&] {   /* the next draws use a color not seen before */
+            const float color[] = {float(++shade % 7) / 8, float(shade % 11) / 16, float(shade % 13) / 16, 1};
+            const SVGA3dBox box{0, 0, 0, sizeof(color), 1, 1};
+            CHECK(svga3_vlkn_surface_dma_upload(d, 23, 0, &box, color, sizeof(color)) == SVGA3_VLKN_SUCCESS);
+        };
+        const auto drawIn = [&](uint32_t l, uint32_t t, uint32_t r, uint32_t b) {
+            recolor();
+            run(std::array<uint32_t, 11>{1175, 20, 0, l, t, r, b, 1152, 8, 3, 0});
+        };
+        const auto clearTarget = [&] {
+            run(std::array<uint32_t, 7>{1176, 20, 5, (++shade % 2) * 0x3f800000, 0, 0x3f000000, 0x3f800000});
+        };
+        const auto upload = [&](uint32_t sid, SVGA3dBox box) {
+            std::vector<uint32_t> pixels(size_t(box.w) * box.h, 0xff000000u | ++shade * 0x10305u);
+            CHECK(svga3_vlkn_surface_dma_upload(d, sid, 0, &box, pixels.data(), box.w * 4) == SVGA3_VLKN_SUCCESS);
+        };
+        const SVGA3dBox everything{0, 0, 0, W, W, 1};
+        const Svga3GbDefineSurface second{28, 0, SVGA3D_A8R8G8B8, 1, 0, 0, {W, W, 1}};
+
+        d->backend->enablePerformanceCounters(true);
+        d->surfaceMgr->checkPartialPresents(true);
+        run(std::array<uint32_t, 13>{1197, 32, 5, 0x00000103, 0, 0, 0, 0x00000101, 0x3f800000, 0, 1164, 4, 5});
+        CHECK(show(screen.get()) == SVGA3_VLKN_SUCCESS);
+        CHECK(svga3_vlkn_device_set_vram(d, vram.data(), 0xE0000000ull, vram.size()) == SVGA3_VLKN_SUCCESS);
+        CHECK(packet(d, 1124, Svga3GbDefineScreenTarget{0, W, W, 0, 0, 0, 0}) == SVGA3_VLKN_SUCCESS);
+        CHECK(bind(18) == SVGA3_VLKN_SUCCESS);
+        memset(screen.get(), 0x5a, bytes);
+        CHECK(update(18) == whole);
+        CHECK(update(18) == 0);
+
+        /* Writers of the surface. */
+        drawIn(6, 7, 10, 12);
+        CHECK(update(18) == 4 * 5);
+        drawIn(6, 7, 8, 9);
+        drawIn(8, 8, 10, 12);
+        CHECK(update(18) == 4 * 5);
+        drawIn(6, 7, 7, 8);
+        run(std::array<uint32_t, 13>{1197, 32, 6, 0x00000103, 0, 0, 0, 1, 0x3f800000, 0, 1164, 4, 6});   /* no scissor */
+        run(std::array<uint32_t, 7>{1152, 8, 3, 0, 1164, 4, 5});
+        CHECK(update(18) == whole);
+        clearTarget();
+        CHECK(update(18) == whole);
+        drawIn(8, 8, 9, 9);
+        clearTarget();
+        CHECK(update(18) == whole);
+        upload(18, {3, 4, 0, 5, 2, 1});
+        CHECK(update(18) == 5 * 2);
+        upload(18, {0, 0, 0, 1, 1, 1});
+        drawIn(8, 8, 10, 9);
+        CHECK(update(18) == 10 * 9);
+        CHECK(packet(d, 1097, second) == SVGA3_VLKN_SUCCESS);
+        upload(28, everything);
+        const SVGA3dCopyBox boxes[] = {{1, 2, 0, 3, 4, 1, 0, 0, 0}, {5, 5, 0, 2, 2, 1, 0, 0, 0}};
+        CHECK(svga3_vlkn_surface_copy(d, 28, 18, boxes, 1) == SVGA3_VLKN_SUCCESS);
+        CHECK(update(18) == 3 * 4);
+        CHECK(svga3_vlkn_surface_copy(d, 28, 18, boxes, 2) == SVGA3_VLKN_SUCCESS);
+        CHECK(update(18) == 6 * 5);
+        const SVGA3dCopyBox within{9, 9, 0, 2, 3, 1, 0, 0, 0};
+        CHECK(svga3_vlkn_surface_copy(d, 18, 18, &within, 1) == SVGA3_VLKN_SUCCESS);
+        CHECK(update(18) == 2 * 3);
+        const SVGA3dBox from{0, 0, 0, 4, 4, 1}, to{4, 4, 0, 8, 8, 1};
+        upload(28, everything);
+        CHECK(svga3_vlkn_surface_stretch_blt(d, 28, 18, &from, &to, SVGA3D_STRETCH_BLT_POINT) == SVGA3_VLKN_SUCCESS);
+        CHECK(update(18) == whole);
+        /* A legacy context finds the image already in the layout a small draw left. */
+        CHECK(svga3_vlkn_context_create(d, 77) == SVGA3_VLKN_SUCCESS);
+        CHECK(svga3_vlkn_context_set_render_target(d, 77, SVGA3D_RT_COLOR0, 18, 0, 0) == SVGA3_VLKN_SUCCESS);
+        const SVGA3dRect all{0, 0, W, W};
+        CHECK(svga3_vlkn_context_set_viewport(d, 77, &all) == SVGA3_VLKN_SUCCESS);
+        drawIn(8, 8, 9, 9);
+        CHECK(svga3_vlkn_context_clear(d, 77, SVGA3D_CLEAR_COLOR, 0xff13579b, 1, 0, nullptr, 0) == SVGA3_VLKN_SUCCESS);
+        CHECK(update(18) == whole);
+        CHECK(svga3_vlkn_context_destroy(d, 77) == SVGA3_VLKN_SUCCESS);
+
+        /* An update that leaves changes out must not lose them. */
+        clearTarget();
+        CHECK(update(18, 8, 8, false) == 8 * 8);
+        CHECK(update(18) == whole);
+        upload(18, {12, 12, 0, 2, 2, 1});
+        CHECK(update(18, 4, 4, false) == 0);
+        CHECK(update(18, W, 13, false) == 2);
+        CHECK(update(18) == 4);
+
+        /* Writers and replacements of the screen: always a full copy. */
+        CHECK(svga3_vlkn_device_finish_presents(d) == SVGA3_VLKN_SUCCESS);
+        memset(screen.get(), 0x11, whole * 4);
+        CHECK(update(18) == whole);
+        memset(other.get(), 0x22, bytes);
+        CHECK(show(other.get()) == SVGA3_VLKN_SUCCESS);
+        CHECK(update(18) == whole);
+        clearTarget();
+        CHECK(update(18) == whole);
+        CHECK(show(screen.get()) == SVGA3_VLKN_SUCCESS);
+        CHECK(update(18) == whole);
+        CHECK(show(screen.get()) == SVGA3_VLKN_SUCCESS);   /* registering it again changes nothing */
+        CHECK(update(18) == 0);
+        CHECK(svga3_vlkn_device_set_framebuffer(d, screen.get(), 0, bytes, W, W, W * 8, 32) == SVGA3_VLKN_SUCCESS);
+        CHECK(update(18, W, W, false) == whole);
+        CHECK(show(screen.get()) == SVGA3_VLKN_SUCCESS);
+        CHECK(update(18) == whole);
+        CHECK(svga3_vlkn_device_set_scanout_offset(d, 4096) == SVGA3_VLKN_SUCCESS);
+        CHECK(update(18, W, W, false) == whole);
+        CHECK(memcmp(screen.get() + 1024, screen.get(), whole * 4) == 0);
+        memset(screen.get(), 0x33, whole * 4);
+        CHECK(show(screen.get()) == SVGA3_VLKN_SUCCESS);   /* also puts the offset back to 0 */
+        CHECK(update(18) == whole);
+        const uint32_t guestUpdate[] = {SVGA_CMD_UPDATE, 0, 0, W, W};
+        size_t used = 0;
+        CHECK(svga3_vlkn_fifo_execute(d, guestUpdate, sizeof(guestUpdate), &used) == SVGA3_VLKN_SUCCESS);
+        CHECK(update(18) == whole);
+        const uint32_t rectCopy[] = {SVGA_CMD_RECT_COPY, 0, 0, 4, 4, 2, 2};
+        CHECK(svga3_vlkn_fifo_execute(d, rectCopy, sizeof(rectCopy), &used) == SVGA3_VLKN_SUCCESS);
+        CHECK(update(18) == whole);
+
+        /* Another source, a blank screen and a reused surface ID. */
+        upload(28, everything);
+        CHECK(bind(28) == SVGA3_VLKN_SUCCESS);
+        CHECK(update(28) == whole);
+        CHECK(bind(18) == SVGA3_VLKN_SUCCESS);
+        CHECK(update(18) == whole);
+        CHECK(bind(SVGA3D_INVALID_ID) == SVGA3_VLKN_SUCCESS);
+        CHECK(packet(d, 1127, Svga3GbUpdateScreenTarget{0, 0, 0, 4, 4}) == SVGA3_VLKN_SUCCESS);
+        CHECK(bind(18) == SVGA3_VLKN_SUCCESS);
+        CHECK(update(18) == whole);
+        CHECK(bind(28) == SVGA3_VLKN_SUCCESS);
+        CHECK(update(28) == whole);
+        CHECK(packet(d, 1098, Svga3GbSid{28}) == SVGA3_VLKN_SUCCESS);
+        CHECK(packet(d, 1097, second) == SVGA3_VLKN_SUCCESS);
+        upload(28, {0, 0, 0, W, W, 1});
+        CHECK(bind(28) == SVGA3_VLKN_SUCCESS);
+        CHECK(update(28) == whole);
+        CHECK(packet(d, 1097, second) == SVGA3_VLKN_SUCCESS);   /* redefined while on screen */
+        upload(28, everything);
+        CHECK(bind(28) == SVGA3_VLKN_SUCCESS);
+        CHECK(update(28) == whole);
+        CHECK(bind(18) == SVGA3_VLKN_SUCCESS);
+        CHECK(update(18) == whole);
+
+        /* Other presentation commands write the screen without a bind. */
+        const SVGA3dSurfaceImageId source{28, 0, 0};
+        const SVGASignedRect small{0, 0, 4, 4}, large{2, 2, 10, 10}, clips[] = {{0, 0, 1, 1}, {2, 2, 4, 4}};
+        const auto blit = [&](const SVGASignedRect &to, uint32_t clipCount) {
+            CHECK(d->surfaceMgr->blitSurfaceToScreen(source, small, 0, to, clips, clipCount, d->guestMem.get()) ==
+                  SVGA3_VLKN_SUCCESS);
+            CHECK(update(18) == whole);
+        };
+        upload(28, everything);
+        blit(small, 0);
+        blit(large, 0);
+        blit(small, 2);
+        const SVGA3dCopyRect copied[] = {{1, 1, 3, 3, 0, 0}, {9, 9, 3, 3, 0, 0}};
+        for (uint32_t count = 1; count <= 2; ++count) {
+            CHECK(d->surfaceMgr->present(28, copied, count, d->guestMem.get()) == SVGA3_VLKN_SUCCESS);
+            CHECK(update(18) == whole);
+        }
+
+        /* The guest writes VRAM without telling us, so a screen inside it is never tracked. */
+        CHECK(svga3_vlkn_device_set_vram(d, nullptr, 0, 0) == SVGA3_VLKN_SUCCESS);
+        for (unsigned i = 0; i < 2; ++i) {
+            memset(screen.get(), 0x44, whole * 4);
+            CHECK(update(18) == whole);
+        }
+        CHECK(svga3_vlkn_device_set_vram(d, vram.data(), 0xE0000000ull, vram.size()) == SVGA3_VLKN_SUCCESS);
+        CHECK(update(18) == whole);
+        CHECK(svga3_vlkn_device_set_vram(d, nullptr, 0, 0) == SVGA3_VLKN_SUCCESS);
+        memset(screen.get(), 0x55, whole * 4);
+        CHECK(svga3_vlkn_device_set_vram(d, vram.data(), 0xE0000000ull, vram.size()) == SVGA3_VLKN_SUCCESS);
+        CHECK(update(18) == whole);
+
+        /* The comparison itself must notice a stale pixel. */
+        CHECK(d->surfaceMgr->partialPresentsChecked() > 0 && d->surfaceMgr->partialPresentMismatches() == 0);
+        screen.get()[5] ^= 1;
+        CHECK(update(18, W, W, false) == 0);
+        CHECK(d->surfaceMgr->partialPresentMismatches() == 1);
+
+        d->surfaceMgr->checkPartialPresents(false);
+        CHECK(packet(d, 1125, Svga3GbStid{0}) == SVGA3_VLKN_SUCCESS);
+        CHECK(packet(d, 1098, Svga3GbSid{28}) == SVGA3_VLKN_SUCCESS);
+        CHECK(svga3_vlkn_device_set_vram(d, nullptr, 0, 0) == SVGA3_VLKN_SUCCESS);
+        std::vector<uint32_t> plain(whole);
+        CHECK(svga3_vlkn_device_set_framebuffer(d, plain.data(), 0, whole * 4, W, W, W * 4, 32) == SVGA3_VLKN_SUCCESS);
+        CHECK(svga3_vlkn_device_set_framebuffer_import(d, false) == SVGA3_VLKN_SUCCESS);
+        run(std::array<uint32_t, 13>{1175, 20, 0, 0, 0, W, W, 1164, 4, SVGA3D_INVALID_ID, 1198, 4, 5});
+        d->backend->enablePerformanceCounters(false);
+        printf("partial presents: %llu compared with the whole surface\n",
+               static_cast<unsigned long long>(d->surfaceMgr->partialPresentsChecked()));
+    } else {
+        printf("partial presents: SKIPPED, no framebuffer import\n");
+    }
     CHECK(packet(d, 1098, Svga3GbSid{23}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{23}) == SVGA3_VLKN_SUCCESS);
 

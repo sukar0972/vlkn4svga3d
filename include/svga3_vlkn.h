@@ -439,7 +439,10 @@ Svga3VlknStatus svga3_vlkn_device_set_vram(Svga3VlknDevice *dev, void *hva, uint
  * update callback fires for a region only once its GPU copy has finished.
  * deliver_presents reports finished presents without blocking (call it
  * periodically, e.g. on display refresh); finish_presents waits for all in
- * flight first (call it before writing the framebuffer from the CPU). */
+ * flight first (call it before writing the framebuffer from the CPU).
+ * A framebuffer outside the VRAM registered with set_vram gets only the
+ * pixels that changed since the last present, so a CPU write to it that is
+ * not announced by finish_presents may stay on screen. */
 Svga3VlknStatus svga3_vlkn_device_finish_presents(Svga3VlknDevice *dev);
 Svga3VlknStatus svga3_vlkn_device_deliver_presents(Svga3VlknDevice *dev);
 
