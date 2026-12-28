@@ -302,6 +302,51 @@ Svga3VlknStatus svga3_vlkn_device_export_completion_fd(Svga3VlknDevice *dev, int
     return dev->backend->exportCompletionFd(fd, dev->guestBacked);
 }
 
+Svga3VlknStatus svga3_vlkn_device_set_deferred_queries(Svga3VlknDevice *dev,
+                                                       Svga3VlknCompareExchange compareExchange, void *opaque)
+{
+    if (!dev || !dev->backend || !dev->guestMem) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    std::lock_guard<std::mutex> lock(dev->mutex);
+    for (auto &[cid, context] : dev->dxContexts) {
+        const auto status = svga3_vlkn::svga3_dx_drain_queries(dev, context);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
+    dev->guestMem->setCompareExchange(compareExchange, opaque);
+    dev->deferredQueries = compareExchange != nullptr;
+    return SVGA3_VLKN_SUCCESS;
+}
+
+uint64_t svga3_vlkn_device_pending_query_serial(Svga3VlknDevice *dev)
+{
+    if (!dev || !dev->backend) return 0;
+    std::lock_guard<std::mutex> lock(dev->mutex);
+    for (const auto &[cid, context] : dev->dxContexts)
+        if (!context.occlusion.markers.empty()) return dev->backend->lastSubmittedSerial();
+    return 0;
+}
+
+Svga3VlknStatus svga3_vlkn_device_complete_queries(Svga3VlknDevice *dev, uint64_t serial)
+{
+    if (!dev || !dev->backend) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    std::lock_guard<std::mutex> lock(dev->mutex);
+    for (auto &[cid, context] : dev->dxContexts) {
+        if (context.occlusion.markers.empty()) continue;
+        auto status = dev->backend->waitSubmission(serial);
+        if (status == SVGA3_VLKN_SUCCESS) status = svga3_vlkn::svga3_dx_resolve_queries(dev, context);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
+    return SVGA3_VLKN_SUCCESS;
+}
+
+bool svga3_vlkn_device_finishes_within(Svga3VlknDevice *dev, uint64_t timeoutNs)
+{
+    if (!dev || !dev->backend) return false;
+    std::lock_guard<std::mutex> lock(dev->mutex);
+    auto &backend = *dev->backend;
+    return backend.submitCommandBuffer() == SVGA3_VLKN_SUCCESS &&
+           backend.submissionCompletesWithin(backend.lastSubmittedSerial(), timeoutNs);
+}
+
 Svga3VlknStatus svga3_vlkn_device_wait_idle(Svga3VlknDevice *dev)
 {
     if (!dev || !dev->backend) return SVGA3_VLKN_ERROR_INVALID_PARAM;

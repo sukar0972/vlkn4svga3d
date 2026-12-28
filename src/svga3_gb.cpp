@@ -400,15 +400,21 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
 
     case SVGA_3D_CMD_DEFINE_GB_MOB: {
         READ(Svga3GbDefineMob, c);
+        const auto status = svga3_dx_drain_mob_queries(dev, c.mobid);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
         return mem.defineMob(c.mobid, c.ptDepth, c.base, c.sizeInBytes);
     }
     case SVGA_3D_CMD_DEFINE_GB_MOB64: {
         READ(Svga3GbDefineMob64, c);
+        const auto status = svga3_dx_drain_mob_queries(dev, c.mobid);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
         return mem.defineMob(c.mobid, c.ptDepth, c.base, c.sizeInBytes);
     }
     case SVGA_3D_CMD_DESTROY_GB_MOB: {
         READ(Svga3GbMobId, c);
         if (dev->backend) dev->backend->waitIdle();   /* pending transfers may still read it */
+        /* On failure the loop below unbinds the queries, so nothing is written later. */
+        svga3_dx_drain_mob_queries(dev, c.mobid);
         for (auto &[sid, s] : dev->gbSurfaces)
             if (s.mobid == c.mobid) s.mobid = SVGA3D_MOBID_INVALID;
         for (auto it = dev->gbContextMob.begin(); it != dev->gbContextMob.end();)

@@ -448,6 +448,41 @@ Svga3VlknStatus VlknBackend::prepareSubmissionSlot() {
     return SVGA3_VLKN_SUCCESS;
 }
 
+const VlknBackend::SubmissionSlot *VlknBackend::pendingSubmission(uint64_t serial) const {
+    // Queue order: any later submission implies this one.
+    const SubmissionSlot *found = nullptr;
+    for (const auto &slot : m_submissions) {
+        if (slot.pending && slot.serial >= serial && (!found || slot.serial < found->serial)) found = &slot;
+    }
+    return found;
+}
+
+bool VlknBackend::submissionCompletesWithin(uint64_t serial, uint64_t timeoutNs) {
+    if (m_deviceLost || serial > m_lastSubmittedSerial) return false;
+    if (submissionComplete(serial)) return true;
+    const SubmissionSlot *found = pendingSubmission(serial);
+    if (!found) return false;
+    const auto wait = m_waitSubmissionFence ? m_waitSubmissionFence : m_dispatch.vkWaitForFences;
+    const VkResult result = wait(m_device, 1, &found->fence, VK_TRUE, timeoutNs);
+    observeDeviceResult(result);
+    if (result != VK_SUCCESS) return false;
+    advanceCompletedSerial(found->serial);
+    return true;
+}
+
+Svga3VlknStatus VlknBackend::waitSubmission(uint64_t serial) {
+    if (m_deviceLost) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    if (serial > m_lastSubmittedSerial) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    if (submissionComplete(serial)) return SVGA3_VLKN_SUCCESS;
+    const SubmissionSlot *found = pendingSubmission(serial);
+    if (!found) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    const VkResult result = waitForSubmission(found->fence);
+    observeDeviceResult(result);
+    if (result != VK_SUCCESS) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    advanceCompletedSerial(found->serial);
+    return SVGA3_VLKN_SUCCESS;
+}
+
 Svga3VlknStatus VlknBackend::drainSubmissions() {
     if (m_deviceLost) return SVGA3_VLKN_ERROR_DEVICE_LOST;
     const auto start = std::chrono::steady_clock::now();

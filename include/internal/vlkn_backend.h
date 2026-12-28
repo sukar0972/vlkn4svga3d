@@ -71,6 +71,10 @@ public:
     uint64_t newestWorkSerial() const { return m_cmdBufferRecording ? m_recordingSerial : m_lastSubmittedSerial; }
     /* Non-blocking: has the submission with this serial (and all before it)
      * finished on the GPU? */
+    /* Wait for that submission only. The serial must have been submitted. */
+    Svga3VlknStatus waitSubmission(uint64_t serial);
+    /* The same with a deadline that is not an error to miss. */
+    bool submissionCompletesWithin(uint64_t serial, uint64_t timeoutNs);
     bool submissionComplete(uint64_t serial) { pollCompletedSubmissions(); return m_completedSubmissionSerial >= serial; }
 
     /* Memory allocation helpers */
@@ -333,6 +337,7 @@ private:
     void advanceCompletedSerial(uint64_t serial);
     PFN_vkGetFenceStatus m_getFenceStatus = nullptr;
     Svga3VlknStatus drainSubmissions();
+    const SubmissionSlot *pendingSubmission(uint64_t serial) const;
     VkResult waitForSubmission(VkFence fence);
     VkCommandPool m_cmdPool;
     VkCommandBuffer m_cmdBuffer;

@@ -127,6 +127,10 @@ public:
     /* Scatter-gather transfer across page boundaries & noncontiguous physical pages */
     Svga3VlknStatus readGuest(const SVGAGuestPtr &ptr, void *dstHost, size_t size);
     Svga3VlknStatus writeGuest(const SVGAGuestPtr &ptr, const void *srcHost, size_t size);
+    /* Atomically replace an aligned word of a MOB if it still holds `expected`.
+     * Returns false if it did not, or if the word is not guest RAM. */
+    bool compareExchangeMob(uint32_t mobid, uint32_t offset, uint32_t expected, uint32_t desired);
+    void setCompareExchange(Svga3VlknCompareExchange callback, void *opaque);
 
     /* Direct Physical Memory Access (GPA to HVA) */
     bool readPhysical(uint64_t gpa, void *dstHost, size_t size);
@@ -149,6 +153,8 @@ private:
 
     Svga3HostAdapter m_adapter{};
     bool m_hasAdapter = false;
+    Svga3VlknCompareExchange m_compareExchange = nullptr;
+    void *m_compareExchangeOpaque = nullptr;
 };
 
 } // namespace svga3_vlkn
