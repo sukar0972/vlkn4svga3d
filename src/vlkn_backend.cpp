@@ -170,6 +170,8 @@ void VlknBackend::shutdown() {
     }
     m_fallbackSize = 0;
 
+    if (m_idleFence) m_dispatch.vkDestroyFence(m_device, m_idleFence, nullptr);
+    m_idleFence = VK_NULL_HANDLE;
     if (m_completionFence) m_dispatch.vkDestroyFence(m_device, m_completionFence, nullptr);
     m_completionFence = VK_NULL_HANDLE;
     m_getFenceFd = nullptr;
@@ -228,22 +230,20 @@ Svga3VlknStatus VlknBackend::waitIdle() {
     if (m_boundedWaits) {
         // The marker covers command buffers and any pending empty export
         // submissions. vkDeviceWaitIdle has no deadline.
-        VkFence marker = VK_NULL_HANDLE;
-        VkFenceCreateInfo info{};
-        info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        result = m_dispatch.vkCreateFence(m_device, &info, nullptr, &marker);
+        if (m_idleFence) {
+            result = m_dispatch.vkResetFences(m_device, 1, &m_idleFence);
+        } else {
+            VkFenceCreateInfo info{};
+            info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+            result = m_dispatch.vkCreateFence(m_device, &info, nullptr, &m_idleFence);
+        }
+        if (result == VK_SUCCESS)
+            result = m_dispatch.vkQueueSubmit(m_queue, 0, nullptr, m_idleFence);
         if (result == VK_SUCCESS) {
-            result = m_dispatch.vkQueueSubmit(m_queue, 0, nullptr, marker);
-            if (result == VK_SUCCESS) {
-                result = waitForSubmission(marker);
-                // Keep a potentially in-flight marker alive on failure.
-                if (result == VK_SUCCESS)
-                    m_dispatch.vkDestroyFence(m_device, marker, nullptr);
-                else
-                    observeDeviceResult(VK_ERROR_DEVICE_LOST);
-            } else {
-                m_dispatch.vkDestroyFence(m_device, marker, nullptr);
-            }
+            result = waitForSubmission(m_idleFence);
+            // The marker may still be in flight after a failed wait. Losing
+            // the device keeps it from ever being reset or submitted again.
+            if (result != VK_SUCCESS) observeDeviceResult(VK_ERROR_DEVICE_LOST);
         }
     } else {
         result = m_dispatch.vkDeviceWaitIdle(m_device);
@@ -1661,6 +1661,11 @@ void VlknBackend::retireImage(VkImage image, VkDeviceMemory memory, std::vector<
     }
     // Unused by any pending command: free now rather than at the next advance.
     if (m_recordingSerial <= m_completedSubmissionSerial) cleanupRetiredImages();
+}
+
+bool VlknBackend::hasRetiredMemory() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return !m_retiredImages.empty() || !m_retiredBuffers.empty();
 }
 
 bool VlknBackend::reclaimRetired() {

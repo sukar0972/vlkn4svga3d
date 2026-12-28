@@ -1211,6 +1211,23 @@ Svga3VlknStatus VlknSurface::dmaPackedDepth(bool upload, uint32_t mipLevel,
     const bool dxDepth24 = m_svgaFormat == SVGA3D_R24G8_TYPELESS || m_svgaFormat == SVGA3D_D24_UNORM_S8_UINT;
     const size_t texelBytes = depth32Stencil ? 8 : 4;
     const size_t stride = guestStride ? guestStride : size_t(area.w) * texelBytes;
+    /* New depth buffers are bound to zeroed pages. Zero is depth 0, stencil 0
+     * in every packed format, so a clear stores the same texels without the
+     * conversion and without waiting for a temporary buffer. */
+    const size_t guestBytes = pixels * texelBytes;
+    const auto *texels = static_cast<const uint8_t*>(guestData);
+    if (upload && pixels && m_mipLevels == 1 && m_arrayLayers == 1 && !isVolumeImage() &&
+        area.w == mip.width && area.h == mip.height && stride == size_t(area.w) * texelBytes &&
+        !texels[0] && !memcmp(texels, texels + 1, guestBytes - 1)) {
+        const VkCommandBuffer cb = m_backend->getActiveCommandBuffer();
+        if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+        transitionLayout(cb, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        const VkClearDepthStencilValue zero{};
+        const VkImageSubresourceRange range{nativeAspectMask(), 0, 1, 0, 1};
+        m_backend->dispatch().vkCmdClearDepthStencilImage(cb, m_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                                          &zero, 1, &range);
+        return SVGA3_VLKN_SUCCESS;
+    }
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     auto st = m_backend->createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
@@ -2173,6 +2190,12 @@ VlknSurfaceManager::~VlknSurfaceManager() {
     clear();
 }
 
+/* Destroyed surfaces keep their memory until the GPU is done with it. Wait for
+ * that before refusing a new surface; false if there is nothing to wait for. */
+bool VlknSurfaceManager::waitForRetiredMemory() {
+    return m_backend->hasRetiredMemory() && m_backend->waitIdle() == SVGA3_VLKN_SUCCESS;
+}
+
 Svga3VlknStatus VlknSurfaceManager::defineSurface(uint32_t sid,
                                                  uint32_t surfaceFlags,
                                                  SVGA3dSurfaceFormat format,
@@ -2191,12 +2214,17 @@ Svga3VlknStatus VlknSurfaceManager::defineSurface(uint32_t sid,
      * surfaces. */
     size_t needBytes = surf->budgetedBytes();
     const size_t extraBytes = needBytes > oldBytes ? needBytes - oldBytes : 0;
-    if (!m_backend->resourceBudgets().tryReserveSurfaceBytes(extraBytes)) {
+    if (!m_backend->resourceBudgets().tryReserveSurfaceBytes(extraBytes) &&
+        !(waitForRetiredMemory() && m_backend->resourceBudgets().tryReserveSurfaceBytes(extraBytes))) {
         log_msg("[libqemu_svga3d] defineSurface error: aggregate surface budget exhausted (%zu bytes, sid=%u)\n",
                 needBytes, sid);
         return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
     }
     Svga3VlknStatus st = surf->allocate();
+    if (st == SVGA3_VLKN_ERROR_OUT_OF_MEMORY && waitForRetiredMemory()) {
+        surf = std::make_unique<VlknSurface>(m_backend, sid, surfaceFlags, format, sizes, numSizes);
+        st = surf->allocate();
+    }
     if (st != SVGA3_VLKN_SUCCESS) {
         m_backend->resourceBudgets().releaseSurfaceBytes(extraBytes);
         return st;
@@ -2537,12 +2565,17 @@ Svga3VlknStatus VlknSurfaceManager::defineSurfaceV2(uint32_t sid,
     auto surf = std::make_unique<VlknSurface>(m_backend, sid, surfaceFlags, format, sizes, numSizes, multisampleCount, autogenFilter, arrayLayers);
     size_t needBytes = surf->budgetedBytes();
     const size_t extraBytes = needBytes > oldBytes ? needBytes - oldBytes : 0;
-    if (!m_backend->resourceBudgets().tryReserveSurfaceBytes(extraBytes)) {
+    if (!m_backend->resourceBudgets().tryReserveSurfaceBytes(extraBytes) &&
+        !(waitForRetiredMemory() && m_backend->resourceBudgets().tryReserveSurfaceBytes(extraBytes))) {
         log_msg("[libqemu_svga3d] defineSurfaceV2 error: aggregate surface budget exhausted (%zu bytes, sid=%u)\n",
                 needBytes, sid);
         return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
     }
     Svga3VlknStatus st = surf->allocate();
+    if (st == SVGA3_VLKN_ERROR_OUT_OF_MEMORY && waitForRetiredMemory()) {
+        surf = std::make_unique<VlknSurface>(m_backend, sid, surfaceFlags, format, sizes, numSizes, multisampleCount, autogenFilter, arrayLayers);
+        st = surf->allocate();
+    }
     if (st != SVGA3_VLKN_SUCCESS) {
         m_backend->resourceBudgets().releaseSurfaceBytes(extraBytes);
         return st;

@@ -140,6 +140,8 @@ public:
                      size_t budgetBytes = 0);
     /* Frees retirements whose work has completed; true if any were freed. */
     bool reclaimRetired();
+    /* Destroyed images or buffers whose memory the GPU may still use. */
+    bool hasRetiredMemory();
     void cleanupRetiredImages();
     /* Destroyed once the command buffer currently being recorded (or, when
      * none is, the last submitted one) completes; at once if that has. */
@@ -336,6 +338,9 @@ private:
     VkResult waitForSubmission(VkFence fence);
     VkCommandPool m_cmdPool;
     VkCommandBuffer m_cmdBuffer;
+    // Marker for waitIdle. Reused: NVIDIA needs about 0.5 ms to create and
+    // destroy a fence.
+    VkFence m_idleFence = VK_NULL_HANDLE;
     // Exportable fence signalled by an empty submission after earlier work.
     VkFence m_completionFence = VK_NULL_HANDLE;
     PFN_vkGetFenceFdKHR m_getFenceFd = nullptr;

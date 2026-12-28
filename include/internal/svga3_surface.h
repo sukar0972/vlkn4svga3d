@@ -376,6 +376,7 @@ public:
     Svga3VlknStatus finishPresents(GuestMemoryManager *guestMem, size_t lo = 0, size_t hi = SIZE_MAX);
 
 private:
+    bool waitForRetiredMemory();
     /* A GPU access to framebuffer bytes [lo, hi) in flight; when `notify`,
      * `rect` is shown once it completes. */
     struct PendingPresent { uint64_t serial; SVGA3dCopyRect rect; size_t lo, hi; bool notify; };
