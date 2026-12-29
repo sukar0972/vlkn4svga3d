@@ -37,6 +37,7 @@ struct PerformanceCounters {
     uint64_t queueWaitNanoseconds = 0;
     uint64_t identicalShaderDefinitions = 0;
     uint64_t dxFramebufferCreations = 0;
+    uint64_t dxPipelineCreations = 0;
 };
 
 struct GraphicsDrawState {
@@ -147,7 +148,9 @@ public:
      * none is, the last submitted one) completes; at once if that has. */
     void retireFramebuffer(VkFramebuffer framebuffer);
     Svga3VlknStatus prepareDxDraw();
-    VkFramebuffer getDxFramebuffer(const VkFramebufferCreateInfo &info);
+    /* Views are in attachment slot order, with depth last. They determine the formats
+     * of a compatible render pass, so pipelines with other passes share the result. */
+    VkFramebuffer getDxFramebuffer(const VkFramebufferCreateInfo &info, const std::array<VkImageView, 9> &views);
     void invalidateDxFramebufferViews(const std::vector<VkImageView> &views);
     void retireCachedPipeline(VkPipeline pipeline, VkPipelineLayout layout,
                               VkRenderPass renderPass, uint64_t serial, VkDescriptorSetLayout pushLayout);
@@ -163,6 +166,11 @@ public:
     bool isRenderPassActive() const { return m_renderPassActive; }
     void cmdBeginRenderPass(VkCommandBuffer cb, const VkRenderPassBeginInfo *pBegin, VkSubpassContents contents);
     void cmdEndRenderPass(VkCommandBuffer cb);
+    /* Close any open pass, through its owner, so a transfer can be recorded. */
+    void endActiveRenderPass() {
+        if (m_renderPassActive && m_preFlushHook) m_preFlushHook();
+        if (m_renderPassActive) cmdEndRenderPass(m_cmdBuffer);
+    }
 
     /* Active query tracking on the currently recording command buffer */
     VkQueryPool activeQueryPool() const { return m_activeQueryPool; }
@@ -271,6 +279,16 @@ public:
     /* Fallback Buffer Accessors (always-valid dummy buffer for missing vertex/index inputs) */
     VkBuffer fallbackBuffer() const { return m_fallbackBuffer; }
     size_t fallbackSize() const { return m_fallbackSize; }
+    /* Whether the CPU can read vertex/index/constant buffers at full speed. */
+    bool hasCachedBufferMemory() const { return m_cachedBufferMemory; }
+    /* Whether a queued buffer of this size should move to a new allocation
+     * rather than be patched on the GPU. Allocation is cheap on integrated
+     * GPUs, so patching small buffers gains little there. It also sped up the
+     * guest's X server enough to flood the GPU with full-screen copies, which
+     * lowered frame rates and stalled the display. */
+    bool prefersBufferRename(size_t size) const {
+        return m_props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && size <= 512 * 1024;
+    }
 
     /* Pre-flush hook (e.g. to end any active render passes before ending command buffer) */
     void setPreFlushHook(std::function<void()> hook) { m_preFlushHook = std::move(hook); }
@@ -419,6 +437,7 @@ private:
     VkBuffer m_fallbackBuffer;
     VkDeviceMemory m_fallbackMemory;
     size_t m_fallbackSize;
+    bool m_cachedBufferMemory = false;
 
     /* Default RenderPass cache */
     struct RenderPassEntry {
@@ -429,7 +448,6 @@ private:
     };
     std::vector<RenderPassEntry> m_renderPasses;
     struct DxFramebuffer {
-        VkRenderPass renderPass;
         std::array<VkImageView, 9> views;
         uint32_t width, height;
         VkFramebuffer handle;
