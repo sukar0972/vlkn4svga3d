@@ -37,6 +37,7 @@ struct PerformanceCounters {
     uint64_t queueWaitNanoseconds = 0;
     uint64_t identicalShaderDefinitions = 0;
     uint64_t dxFramebufferCreations = 0;
+    uint64_t dxPipelineCreations = 0;
 };
 
 struct GraphicsDrawState {
@@ -145,7 +146,9 @@ public:
      * none is, the last submitted one) completes; at once if that has. */
     void retireFramebuffer(VkFramebuffer framebuffer);
     Svga3VlknStatus prepareDxDraw();
-    VkFramebuffer getDxFramebuffer(const VkFramebufferCreateInfo &info);
+    /* Views are in attachment slot order, with depth last. They determine the formats
+     * of a compatible render pass, so pipelines with other passes share the result. */
+    VkFramebuffer getDxFramebuffer(const VkFramebufferCreateInfo &info, const std::array<VkImageView, 9> &views);
     void invalidateDxFramebufferViews(const std::vector<VkImageView> &views);
     void retireCachedPipeline(VkPipeline pipeline, VkPipelineLayout layout,
                               VkRenderPass renderPass, uint64_t serial, VkDescriptorSetLayout pushLayout);
@@ -440,7 +443,6 @@ private:
     };
     std::vector<RenderPassEntry> m_renderPasses;
     struct DxFramebuffer {
-        VkRenderPass renderPass;
         std::array<VkImageView, 9> views;
         uint32_t width, height;
         VkFramebuffer handle;
