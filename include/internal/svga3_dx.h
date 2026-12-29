@@ -8,6 +8,7 @@
 #include "svga3_vlkn.h"
 #include "svga3_dx_shader.h"
 #include <array>
+#include <deque>
 #include <list>
 #include <unordered_map>
 #define SVGA_3D_CMD_DX_BASE 1143
@@ -196,7 +197,33 @@ struct DxQuery {
     uint32_t mobid = SVGA3D_INVALID_ID, offset = 0;
     uint64_t value = 0, streamPrimitivesNeeded = 0;
     bool active = false, finished = false;
+    bool pending = false;       // ended, but its draws may still be running
+    uint64_t generation = 0;    // changes on every BEGIN
     std::array<uint64_t, 11> pipelineCounts{};
+};
+
+/* Occlusion queries share one Vulkan query per draw. The Vulkan queries form a
+ * ring in submission order, and `samples` is the running total of every draw
+ * resolved so far, so a query's result is the difference between the totals at
+ * its BEGIN and END markers. */
+struct DxOcclusionStream {
+    static constexpr uint32_t slots = 1024;
+    static constexpr size_t maxMarkers = 4096;
+    struct Marker {
+        uint64_t slot;          // applies once all earlier slots are resolved
+        uint64_t generation;    // stale if the query was restarted or destroyed
+        uint32_t id;
+        bool end;
+    };
+    uint64_t head = 0, tail = 0, samples = 0, generation = 0;
+    std::array<uint64_t, slots> serials{};   // submission of each unresolved draw
+    std::deque<Marker> markers;
+};
+
+/* Vulkan queries used by one draw: occlusion, then pipeline statistics. */
+struct DxDrawQueries {
+    std::array<VkQueryPool, 2> pools{};
+    std::array<uint32_t, 2> slots{};
 };
 
 struct DxSampler {
@@ -266,7 +293,8 @@ struct DxContext {
     VkQueryPool streamOutputPool = VK_NULL_HANDLE;
     VkQueryPool timestampPool = VK_NULL_HANDLE;
     uint64_t lastTimestamp = 0, timestampEpoch = 0;
-    uint32_t querySlots = 0, queryMob = SVGA3D_INVALID_ID;
+    DxOcclusionStream occlusion;
+    uint32_t statisticsSlots = 0, queryMob = SVGA3D_INVALID_ID;
     uint32_t predicate = SVGA3D_INVALID_ID;
     bool predicateValue = false;
 
@@ -334,7 +362,14 @@ Svga3VlknStatus svga3_dx_query_cotable_transfer(::Svga3VlknDevice *dev, DxContex
 Svga3VlknStatus svga3_dx_query_command(::Svga3VlknDevice *dev, DxContext &context,
                                       uint32_t cmd, const uint8_t *payload, size_t size);
 void svga3_dx_accumulate_stream_output(DxContext &context, uint64_t written, uint64_t needed);
-Svga3VlknStatus svga3_dx_prepare_query_draw(::Svga3VlknDevice *dev, DxContext &context, std::array<VkQueryPool, 2> &pools);
+Svga3VlknStatus svga3_dx_prepare_query_draw(::Svga3VlknDevice *dev, DxContext &context, DxDrawQueries &draw);
+void svga3_dx_finish_query_draw(::Svga3VlknDevice *dev, DxContext &context, const DxDrawQueries &draw);
+/* Deliver the results whose draws have finished, without waiting. */
+Svga3VlknStatus svga3_dx_resolve_queries(::Svga3VlknDevice *dev, DxContext &context);
+/* Submit, wait for every query draw of the context and deliver all results. */
+Svga3VlknStatus svga3_dx_drain_queries(::Svga3VlknDevice *dev, DxContext &context);
+/* Deliver results bound for a MOB before the MOB changes. */
+Svga3VlknStatus svga3_dx_drain_mob_queries(::Svga3VlknDevice *dev, uint32_t mobid);
 bool svga3_dx_should_render(const DxContext &context);
 void svga3_dx_release_queries(::Svga3VlknDevice *dev, DxContext &context);
 void svga3_dx_release_draw_resources(::Svga3VlknDevice *dev, DxContext &context);

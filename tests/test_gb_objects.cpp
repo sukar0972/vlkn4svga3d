@@ -1903,6 +1903,38 @@ int main() {
         CHECK(counts[3] == 0 && counts[4] == 0 && counts[8] == 0 && counts[9] == 0 && counts[10] == 0);
     }
 
+    // The same counts must arrive when the host collects them after the GPU has
+    // finished. Statistics queries still finish at END, and may overlap.
+    CHECK(svga3_vlkn_device_set_deferred_queries(d, [](void *, uint64_t, uint32_t, uint32_t) { return false; },
+                                                 nullptr) == SVGA3_VLKN_SUCCESS);
+    const bool statistics = d->backend->features().pipelineStatisticsQuery;
+    std::vector<uint32_t> deferredDraw = {
+        1165, 12, 1, 0, 0, 1165, 12, 2, 4, 1, 1168, 8, 1, 2048, 1168, 8, 2, 2060,
+        1169, 4, 1, 1152, 8, 3, 0, 1169, 4, 2,
+    };
+    if (statistics)
+        deferredDraw.insert(deferredDraw.end(), {1165, 12, 6, 3, 0, 1168, 8, 6, 2112, 1169, 4, 6});
+    deferredDraw.insert(deferredDraw.end(), {1152, 8, 3, 0});
+    if (statistics) deferredDraw.insert(deferredDraw.end(), {1170, 4, 6});
+    deferredDraw.insert(deferredDraw.end(), {1170, 4, 2, 1170, 4, 1});
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, deferredDraw.data(), deferredDraw.size() * 4, &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    const auto resultWord = [&](size_t offset) {
+        uint32_t value = 0;
+        memcpy(&value, page(ppnOf(60)) + offset, sizeof(value));
+        return value;
+    };
+    CHECK(resultWord(2048) == SVGA3D_QUERYSTATE_PENDING && resultWord(2060) == SVGA3D_QUERYSTATE_PENDING);
+    if (statistics) CHECK(resultWord(2112) == SVGA3D_QUERYSTATE_SUCCEEDED && resultWord(2116) == 3);
+    CHECK(svga3_vlkn_device_submit(d) == SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_device_complete_queries(d, svga3_vlkn_device_pending_query_serial(d)) == SVGA3_VLKN_SUCCESS);
+    CHECK(resultWord(2048) == SVGA3D_QUERYSTATE_SUCCEEDED && resultWord(2052) == 2 * sampleCount[1]);
+    CHECK(resultWord(2060) == SVGA3D_QUERYSTATE_SUCCEEDED && resultWord(2064) == 1);
+    CHECK(svga3_vlkn_device_set_deferred_queries(d, nullptr, nullptr) == SVGA3_VLKN_SUCCESS);
+    const uint32_t forgetQueries[] = {1166, 4, 1, 1166, 4, 2, 1166, 4, 6};
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, forgetQueries, statistics ? 36 : 24, &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+
     if (d->backend->timestampValidBits()) {
         const uint32_t timestampQueries[] = {
             1165, 12, 3, 1, 0, 1165, 12, 4, 2, 0, 1165, 12, 5, 1, 0,

@@ -1876,16 +1876,19 @@ static Svga3VlknStatus bindCotable(::Svga3VlknDevice *dev, uint32_t cmd, const u
         context.streamOutputs.clear();
         context.streamOutput = SVGA3D_INVALID_ID;
         break;
-    case 9:
-        if (context.querySlots) {
-            const auto status = dev->backend->flushCommandBuffer();
+    case 9: {
+        auto status = svga3_dx_drain_queries(dev, context);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+        if (context.statisticsSlots) {
+            status = dev->backend->flushCommandBuffer();
             if (status != SVGA3_VLKN_SUCCESS) return status;
         }
         svga3_dx_release_queries(dev, context);
         context.queries.clear();
-        context.querySlots = 0;
+        context.statisticsSlots = 0;
         context.queryMob = context.predicate = SVGA3D_INVALID_ID;
         break;
+    }
     case 10:
         dev->dxPipelines.release(*dev->backend, context);
         context.shaders.clear();
@@ -2191,8 +2194,10 @@ Svga3VlknStatus svga3_dx_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
     } else {
         auto context = dev->dxContexts.find(cid);
         if (context == dev->dxContexts.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
-        if (context->second.querySlots) {
-            const auto status = dev->backend->flushCommandBuffer();
+        auto status = svga3_dx_drain_queries(dev, context->second);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+        if (context->second.statisticsSlots) {
+            status = dev->backend->flushCommandBuffer();
             if (status != SVGA3_VLKN_SUCCESS) return status;
         }
         svga3_dx_release_draw_resources(dev, context->second);

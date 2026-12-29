@@ -93,7 +93,7 @@ LIB_QEMU_SVGA3D = $(LIB_DIR)/libqemu_svga3d.so
 
 .PHONY: preload-lab preload-lab-release all clean test test-oracle test-vlkn test-real-vulkan test-shader-translation test-shader test-guest-mem test-verified-rendering test-presentation test-qemu test-piglit harness-loop acceptance dump
 
-build-tests: $(BIN_DIR)/test_dx_pipeline_cache $(BIN_DIR)/test_resource_limits $(BIN_DIR)/test_atomic_commands $(BIN_DIR)/test_query_state $(BIN_DIR)/test_fifo_framing $(DX_TEST_TARGET) $(BIN_DIR)/test_preload_fifo $(BIN_DIR)/test_preload_fence $(BIN_DIR)/test_buffer_ordering $(BIN_DIR)/test_gb_objects $(VLKN_LIB) $(QEMU_ADAPTER_LIB) $(VLKN_TEST_TARGET) $(REAL_VULKAN_TEST_TARGET) $(SHADER_TRANSLATION_TEST_TARGET) $(TRANSLATOR_NOVULKAN_TEST_TARGET) $(SHADER_TEST_TARGET) $(GUEST_MEM_TEST_TARGET) $(VERIFIED_RENDERING_TEST_TARGET) $(PRESENTATION_TEST_TARGET) $(QEMU_TEST_TARGET) $(MALFORMED_INPUT_TEST_TARGET) $(BIN_DIR)/test_dx_pixels
+build-tests: $(BIN_DIR)/test_dx_pipeline_cache $(BIN_DIR)/test_resource_limits $(BIN_DIR)/test_atomic_commands $(BIN_DIR)/test_query_state $(BIN_DIR)/test_dx_queries $(BIN_DIR)/test_fifo_framing $(DX_TEST_TARGET) $(BIN_DIR)/test_preload_fifo $(BIN_DIR)/test_preload_fence $(BIN_DIR)/test_buffer_ordering $(BIN_DIR)/test_gb_objects $(VLKN_LIB) $(QEMU_ADAPTER_LIB) $(VLKN_TEST_TARGET) $(REAL_VULKAN_TEST_TARGET) $(SHADER_TRANSLATION_TEST_TARGET) $(TRANSLATOR_NOVULKAN_TEST_TARGET) $(SHADER_TEST_TARGET) $(GUEST_MEM_TEST_TARGET) $(VERIFIED_RENDERING_TEST_TARGET) $(PRESENTATION_TEST_TARGET) $(QEMU_TEST_TARGET) $(MALFORMED_INPUT_TEST_TARGET) $(BIN_DIR)/test_dx_pixels
 
 .PHONY: all production build-tests oracle
 all: production
@@ -274,7 +274,7 @@ $(LIB_DIR):
 $(DATA_DIR):
 	mkdir -p $(DATA_DIR)
 
-test: $(BIN_DIR)/test_dx_pipeline_cache $(BIN_DIR)/test_resource_limits $(BIN_DIR)/test_atomic_commands $(BIN_DIR)/test_query_state $(BIN_DIR)/test_fifo_framing $(DX_TEST_TARGET) $(ORACLE_TARGET) $(VLKN_TEST_TARGET) $(BIN_DIR)/test_preload_fifo $(BIN_DIR)/test_preload_fence
+test: $(BIN_DIR)/test_dx_pipeline_cache $(BIN_DIR)/test_resource_limits $(BIN_DIR)/test_atomic_commands $(BIN_DIR)/test_query_state $(BIN_DIR)/test_dx_queries $(BIN_DIR)/test_fifo_framing $(DX_TEST_TARGET) $(ORACLE_TARGET) $(VLKN_TEST_TARGET) $(BIN_DIR)/test_preload_fifo $(BIN_DIR)/test_preload_fence
 	@echo "=== Running Oracle Reference Verification ==="
 	./$(ORACLE_TARGET) --test
 	@echo "\n=== Running SVGA3=VLKN Product Verification ==="
@@ -284,6 +284,7 @@ test: $(BIN_DIR)/test_dx_pipeline_cache $(BIN_DIR)/test_resource_limits $(BIN_DI
 	./$(DX_TEST_TARGET)
 	./$(BIN_DIR)/test_fifo_framing
 	./$(BIN_DIR)/test_query_state
+	./$(BIN_DIR)/test_dx_queries
 	./$(BIN_DIR)/test_atomic_commands
 	./$(BIN_DIR)/test_resource_limits
 	./$(BIN_DIR)/test_dx_pipeline_cache
@@ -340,6 +341,9 @@ $(BIN_DIR)/test_fifo_framing: tests/test_fifo_framing.cpp $(BUILD_DIR)/guest_vms
 	$(CXX) $(CXXFLAGS) $(INCLUDES_VLKN) $< $(BUILD_DIR)/guest_vmsvga_driver.o -L$(LIB_DIR) -lsvga3_qemu_adapter -lsvga3_vlkn -ldl -o $@
 
 $(BIN_DIR)/test_query_state: tests/test_query_state.cpp $(VLKN_LIB) | $(BIN_DIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES_VLKN) $< -L$(LIB_DIR) -lsvga3_vlkn -ldl -o $@
+
+$(BIN_DIR)/test_dx_queries: tests/test_dx_queries.cpp $(VLKN_LIB) | $(BIN_DIR)
 	$(CXX) $(CXXFLAGS) $(INCLUDES_VLKN) $< -L$(LIB_DIR) -lsvga3_vlkn -ldl -o $@
 
 $(BIN_DIR)/test_atomic_commands: tests/test_atomic_commands.cpp $(VLKN_LIB) | $(BIN_DIR)
