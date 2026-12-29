@@ -423,6 +423,16 @@ test-volume-barriers: $(BIN_DIR)/test_volume_barriers
 
 test: test-volume-barriers
 
+$(BIN_DIR)/test_resize_churn: tests/test_resize_churn.cpp $(VLKN_LIB) | $(BIN_DIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES_VLKN) $< -L$(LIB_DIR) -lsvga3_vlkn -ldl -o $@
+build-tests: $(BIN_DIR)/test_resize_churn
+
+.PHONY: test-resize-churn
+test-resize-churn: $(BIN_DIR)/test_resize_churn
+	./$(BIN_DIR)/test_resize_churn
+
+test: test-resize-churn
+
 $(BIN_DIR)/test_dx_pixels: tests/test_dx_pixels.cpp $(VLKN_LIB) | $(BIN_DIR)
 	$(CXX) $(CXXFLAGS) $(INCLUDES_VLKN) $< -L$(LIB_DIR) -lsvga3_vlkn -ldl -o $@
 

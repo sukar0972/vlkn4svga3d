@@ -50,6 +50,9 @@ struct Svga3VlknDevice {
     bool asyncFences = false;  // FENCE submits; the host reports completion
     bool guestBacked = false;  // GB commands are rejected unless advertised
     std::unordered_map<uint32_t, svga3_vlkn::GbSurface> gbSurfaces;
+    /* Render targets whose bound MOB has not been uploaded yet, in bind order.
+     * See svga3_gb_finish_uploads. */
+    std::vector<uint32_t> pendingUploads;
     size_t gbShaderBytes = 0;  // bytecode held by gbShaders
     std::unordered_map<uint32_t, svga3_vlkn::GbShader> gbShaders;
     /* (cid << 32 | shid) -> shader generation defined in that context */

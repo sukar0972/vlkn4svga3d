@@ -114,7 +114,7 @@ namespace svga3_vlkn {
 /* Returns SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND for commands it does not own. */
 Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd,
                                 const uint8_t *payload, size_t payloadSize,
-                                size_t *bytesRead, bool deferPresent = false);
+                                size_t *bytesRead, bool commandBuffer = false);
 /* Defines a guest-backed shader in a context before SET_SHADER uses it. */
 Svga3VlknStatus svga3_gb_prepare_shader(::Svga3VlknDevice *dev, uint32_t cid,
                                       uint32_t type, uint32_t shid);
@@ -123,6 +123,23 @@ bool svga3_gb_is_command(uint32_t cmd);
  * destroyed or redefined by any path. */
 Svga3VlknStatus svga3_gb_detach_scanout(::Svga3VlknDevice *dev);
 void svga3_gb_forget_surface(::Svga3VlknDevice *dev, uint32_t sid);
+/* Binding a render target adopts its MOB's contents, but guests nearly always
+ * clear or copy over them next. So the upload waits for the next command that
+ * could observe it. It never waits past a fence, any other access to a
+ * surface, or a change to the MOB: until the fence the guest may not touch the
+ * pages, so the upload still reads what was there at the bind.
+ *
+ * processFifoPacket finishes every pending upload unless the command is one
+ * for which svga3_gb_allows_pending_uploads is true. Those either do not
+ * depend on surface contents or finish the surfaces they name themselves. */
+bool svga3_gb_allows_pending_uploads(uint32_t cmd);
+Svga3VlknStatus svga3_gb_finish_uploads(::Svga3VlknDevice *dev);
+Svga3VlknStatus svga3_gb_finish_upload(::Svga3VlknDevice *dev, uint32_t sid);
+bool svga3_gb_upload_pending(const ::Svga3VlknDevice *dev, uint32_t sid);
+/* A recorded command has overwritten this area of the surface: upload only
+ * what lies outside it. */
+Svga3VlknStatus svga3_gb_finish_upload_outside(::Svga3VlknDevice *dev, uint32_t sid,
+                                             uint32_t x, uint32_t y, uint32_t w, uint32_t h);
 /* Drop per-context shader bookkeeping when a context is destroyed. */
 void svga3_gb_forget_context(::Svga3VlknDevice *dev, uint32_t cid);
 }
