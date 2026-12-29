@@ -914,6 +914,8 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
             }
             const auto *pCmd = reinterpret_cast<const SVGAFifoCmdUpdate*>(payload);
             if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
+            /* The guest reports pixels it wrote itself. */
+            if (dev->surfaceMgr) dev->surfaceMgr->forgetScreenContents();
             if (dev->guestMem) {
                 dev->guestMem->notifyDisplayUpdate(pCmd->x, pCmd->y, pCmd->width, pCmd->height);
             }
@@ -957,6 +959,7 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
             }
             const auto *pCmd = reinterpret_cast<const SVGAFifoCmdRectCopy*>(payload);
             if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
+            if (dev->surfaceMgr) dev->surfaceMgr->forgetScreenContents();
             if (dev->guestMem) {
                 dev->guestMem->notifyDisplayUpdate(pCmd->destX, pCmd->destY, pCmd->width, pCmd->height);
             }

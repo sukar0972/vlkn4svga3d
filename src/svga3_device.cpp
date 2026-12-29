@@ -1184,6 +1184,8 @@ Svga3VlknStatus svga3_vlkn_device_set_framebuffer(
         const auto status = dev->backend->releaseFramebufferImport();
         if (status != SVGA3_VLKN_SUCCESS) return status;
     }
+    /* Registering also resets the scanout offset. */
+    if (dev->surfaceMgr && current.scanoutOffset) dev->surfaceMgr->forgetScreenContents();
     return dev->guestMem->setFramebuffer(fbHva, fbGpa, fbSize, width, height, pitch, bpp);
 }
 
@@ -1194,7 +1196,12 @@ Svga3VlknStatus svga3_vlkn_device_set_vram(Svga3VlknDevice *dev, void *hva, uint
     const auto &current = dev->guestMem->getVram();
     if (current.hva != hva || current.gpa != gpa || current.size != size)
         svga3_vlkn::svga3_gb_finish_uploads(dev);   // MOB pages may lie in it
-    return dev->guestMem->setVram(hva, gpa, size);
+    const uint8_t *previous = dev->guestMem->getVram().hva;
+    const size_t previousSize = dev->guestMem->getVram().size;
+    const auto status = dev->guestMem->setVram(hva, gpa, size);
+    const auto &vram = dev->guestMem->getVram();
+    if (dev->surfaceMgr && (vram.hva != previous || vram.size != previousSize)) dev->surfaceMgr->forgetScreenContents();
+    return status;
 }
 
 Svga3VlknStatus svga3_vlkn_device_finish_presents(Svga3VlknDevice *dev)

@@ -1824,6 +1824,7 @@ Svga3VlknStatus VlknSurface::dmaUpload(uint32_t mipLevel,
     region.imageExtent.height = bh;
     region.imageExtent.depth = bd;
 
+    const PixelBounds unpresented = m_unpresented;
     m_backend->dispatch().vkCmdCopyBufferToImage(
         cb, stagingBuf, m_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region
     );
@@ -1842,6 +1843,7 @@ Svga3VlknStatus VlknSurface::dmaUpload(uint32_t mipLevel,
     );
 
     setSubresourceLayout(mipLevel,face,barrier.newLayout);
+    markWritten(unpresented, PixelBounds::rect(bx, by, bw, bh));
     if (!usingPersistentStaging) {
         /* Temporary buffer: must complete before it can be destroyed. */
         const uint64_t serial = m_backend->recordingSerial();
@@ -2345,7 +2347,8 @@ Svga3VlknStatus VlknSurface::dmaDownload(uint32_t mipLevel,
 }
 
 VlknSurfaceManager::VlknSurfaceManager(VlknBackend *backend, uint32_t capacity)
-    : m_backend(backend), m_capacity(std::min(capacity, SVGA3_MAX_SURFACES))
+    : m_checkPartialPresents(std::getenv("SVGA3_VLKN_CHECK_PRESENTS") != nullptr),
+      m_backend(backend), m_capacity(std::min(capacity, SVGA3_MAX_SURFACES))
 {}
 
 VlknSurfaceManager::~VlknSurfaceManager() {
@@ -2450,6 +2453,7 @@ void VlknSurfaceManager::clear() {
     if (m_backend) m_backend->waitIdle();
     m_pendingPresents.clear();
     m_presentsHeldSince.reset();
+    forgetScreenContents();
     if (m_contextMgr) {
         for (const auto &pair : m_surfaces) {
             if (m_contextMgr->invalidateSurface(pair.first) != SVGA3_VLKN_SUCCESS) return;
@@ -2584,6 +2588,7 @@ Svga3VlknStatus VlknSurfaceManager::copy(uint32_t srcSid,
     }
     VkCommandBuffer cb = m_backend->getActiveCommandBuffer();
     if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    PixelBounds unpresented = dst->unpresented();
     const VkImageLayout srcLayout = (src == dst && !snapshot) ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     const VkImageLayout dstLayout = (src == dst && !snapshot) || dst->isScanoutImage() ?
         VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -2702,6 +2707,11 @@ Svga3VlknStatus VlknSurfaceManager::copy(uint32_t srcSid,
             }
         }
     }
+
+    /* Image copies only write their boxes; buffers have nothing to present. */
+    for (uint32_t i = 0; i < numBoxes; ++i)
+        unpresented = unpresented.unite(PixelBounds::rect(boxes[i].x, boxes[i].y, boxes[i].w, boxes[i].h));
+    dst->markWritten(unpresented, PixelBounds{0, 0, 0, 0});
 
     /* The destination's contents changed: invalidate its readback cache. */
     if ((m_batchImageTransfers || dxImageCopy) && numBoxes == 1 && src != dst && src->image() && dst->image() &&
@@ -3402,6 +3412,81 @@ bool copyPresentationRect(uint8_t *dst, size_t dstSize, size_t dstPitch,
 }
 }
 
+void VlknSurfaceManager::checkPartialPresent(VlknSurface &surface, const FramebufferInfo &fb) {
+    const uint32_t w = std::min(surface.width(), fb.width), h = std::min(surface.height(), fb.height);
+    const PixelBounds unpresented = surface.unpresented();
+    const uint64_t shown = surface.shownGeneration();
+    const SVGA3dBox box{0, 0, 0, w, h, 1};
+    const void *pixels = nullptr;
+    size_t pitch = 0;
+    std::unique_lock<std::mutex> lock;
+    if (m_backend->waitIdle() != SVGA3_VLKN_SUCCESS ||
+        surface.dmaDownloadToStaging(0, &box, &pixels, &pitch, lock, 0) != SVGA3_VLKN_SUCCESS) return;
+    uint64_t wrong = 0;
+    for (uint32_t y = 0; y < h; ++y) {
+        const uint8_t *want = static_cast<const uint8_t *>(pixels) + size_t(y) * pitch;
+        const uint8_t *have = fb.scanoutHva() + size_t(y) * fb.pitch;
+        if (!memcmp(want, have, size_t(w) * 4)) continue;
+        /* Pixels outside the requested rectangle may still wait for a present. */
+        for (uint32_t x = 0; x < w; ++x)
+            if (memcmp(want + size_t(x) * 4, have + size_t(x) * 4, 4) != 0 &&
+                !unpresented.contains(PixelBounds::rect(x, y, 1, 1))) ++wrong;
+    }
+    /* Reading the image back recorded a layout; it wrote nothing. */
+    surface.setPresented(shown, unpresented);
+    ++m_partialPresentsChecked;
+    if (wrong) ++m_partialPresentMismatches;
+    if (wrong || !(m_partialPresentsChecked & (m_partialPresentsChecked - 1)))
+        log_msg("[libqemu_svga3d] Partial present check %llu: %llu stale pixels%s\n",
+                static_cast<unsigned long long>(m_partialPresentsChecked), static_cast<unsigned long long>(wrong),
+                wrong ? ", PRESENT MISMATCH" : "");
+}
+
+/* Copy one rectangle to the screen on the GPU. The guest usually asks for the
+ * whole screen, so copy only what changed when the screen is known to show an
+ * older version of this same surface. */
+bool VlknSurfaceManager::presentDirectly(VlknSurface &surface, uint32_t mip, uint32_t face,
+                                         GuestMemoryManager &guestMem, SVGA3dCopyRect rect,
+                                         Svga3VlknStatus &status) {
+    const auto &fb = guestMem.getFramebuffer();
+    const auto &vram = guestMem.getVram();
+    /* The guest writes VRAM behind our back; only a screen outside it can be tracked. */
+    const uintptr_t screen = reinterpret_cast<uintptr_t>(fb.hva), video = reinterpret_cast<uintptr_t>(vram.hva);
+    const bool privateScreen = screen >= video ? screen - video >= vram.size : video - screen >= fb.size;
+    const bool trackable = privateScreen && surface.hasOneSubresource() && !mip && !face &&
+                           rect.x == rect.srcx && rect.y == rect.srcy;
+    const auto requested = PixelBounds::rect(rect.x, rect.y, rect.w, rect.h);
+    const bool partial = trackable && surface.shownGeneration() == m_screenGeneration;
+    if (partial) {
+        const auto changed = requested.intersect(surface.unpresented());
+        if (changed.empty()) {
+            status = m_backend->submitCommandBuffer();
+            if (m_checkPartialPresents && status == SVGA3_VLKN_SUCCESS) checkPartialPresent(surface, fb);
+            return true;
+        }
+        rect = SVGA3dCopyRect{changed.left, changed.top, changed.right - changed.left, changed.bottom - changed.top,
+                              changed.left, changed.top};
+    }
+    const PixelBounds unpresented = surface.unpresented();
+    if (!directPresentation(m_backend, &surface, mip, face, fb, rect, status)) return false;
+    if (status != SVGA3_VLKN_SUCCESS) {
+        forgetScreenContents();
+        return true;
+    }
+    notePendingPresent(fb, rect);   /* shown on completion */
+    const auto visible = PixelBounds::rect(0, 0, std::min(surface.width(), fb.width),
+                                           std::min(surface.height(), fb.height));
+    const PixelBounds nothing{0, 0, 0, 0};
+    if (partial) {
+        surface.setPresented(m_screenGeneration, requested.contains(unpresented.intersect(visible)) ? nothing : unpresented);
+        if (m_checkPartialPresents) checkPartialPresent(surface, fb);
+    } else {
+        forgetScreenContents();
+        if (trackable && requested.contains(visible)) surface.setPresented(m_screenGeneration, nothing);
+    }
+    return true;
+}
+
 Svga3VlknStatus VlknSurfaceManager::blitSurfaceToScreen(const SVGA3dSurfaceImageId &guestImage,
                                                       const SVGASignedRect &srcRect,
                                                       uint32_t destScreenId,
@@ -3455,6 +3540,7 @@ Svga3VlknStatus VlknSurfaceManager::blitSurfaceToScreen(const SVGA3dSurfaceImage
             auto st=surf->dmaDownloadToStaging(srcImage.mipmap,&box,&mapped,&pitch,lock,srcImage.face);
             if (st!=SVGA3_VLKN_SUCCESS) return st;
             if (counters) counters->readbackBytes += size_t(sw)*sh*bpp;
+            forgetScreenContents();
             std::vector<size_t> columns; std::vector<uint8_t> row;
             auto copy=[&](int64_t l,int64_t t,int64_t r,int64_t b) {
                 l=std::max({l,dx,int64_t(0)}); t=std::max({t,dy,int64_t(0)});
@@ -3532,13 +3618,11 @@ Svga3VlknStatus VlknSurfaceManager::blitSurfaceToScreen(const SVGA3dSurfaceImage
         if (right <= left || bottom <= top) return SVGA3_VLKN_SUCCESS;
 
         if (mergeClips && m_presentationRects.size() == 1) {
-            const auto &rect = m_presentationRects.front();
             Svga3VlknStatus directStatus;
-            if (directPresentation(m_backend, surf, srcImage.mipmap, srcImage.face, fb, rect, directStatus)) {
-                if (directStatus == SVGA3_VLKN_SUCCESS) notePendingPresent(fb, rect);   /* shown on completion */
-                return directStatus;
-            }
+            if (presentDirectly(*surf, srcImage.mipmap, srcImage.face, *guestMem,
+                                m_presentationRects.front(), directStatus)) return directStatus;
         }
+        forgetScreenContents();
 
         SVGA3dBox readbackBox = {static_cast<uint32_t>(sx + left - dx),
             static_cast<uint32_t>(sy + top - dy), 0,
@@ -3621,6 +3705,7 @@ Svga3VlknStatus VlknSurfaceManager::present(uint32_t sid,
     const auto conversion = scanoutConversion(*surf, bpp);
     if (conversion == ScanoutConversion::Unsupported) return SVGA3_VLKN_ERROR_UNSUPPORTED_FORMAT;
     const size_t dstPitch = fb.pitch ? fb.pitch : size_t(dstW) * bpp;
+    forgetScreenContents();
 
     // Stream clipped rectangles without allocations. Only neighboring writes
     // with identical mappings may merge; different source mappings retain order.

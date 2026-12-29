@@ -1244,9 +1244,14 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     begin.renderPass = std::exchange(objects.renderPass, VK_NULL_HANDLE);
     begin.framebuffer = std::exchange(objects.framebuffer, VK_NULL_HANDLE);
     for (auto *surface : colors.surfaces) {
-        if (surface) prepareAttachment(backend, cb, *surface, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        if (!surface) continue;
+        const PixelBounds unpresented = surface->unpresented();
+        prepareAttachment(backend, cb, *surface, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
             VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+        /* A draw never writes outside its scissor. */
+        surface->markWritten(unpresented, PixelBounds::rect(uint32_t(scissor.offset.x), uint32_t(scissor.offset.y),
+                                                            scissor.extent.width, scissor.extent.height));
     }
     if (depth.surface) prepareAttachment(backend, cb, *depth.surface, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,

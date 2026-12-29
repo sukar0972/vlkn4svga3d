@@ -224,6 +224,12 @@ scores or predictions of guest FPS. Performance counters are disabled by default
 `SVGA3_VLKN_PERF_COUNTERS` enables them at backend startup and logs totals on
 shutdown. Queue timing covers submission-fence waits, including command-buffer reuse; it excludes explicit device-idle waits.
 
+A full-screen update copies only the pixels that changed since the last one.
+Set `SVGA3_VLKN_CHECK_PRESENTS=1` in the QEMU process environment to compare the
+whole screen with the presented surface after every such update. This is slow.
+The log reports `Partial present check N: 0 stale pixels` now and then, and
+`PRESENT MISMATCH` for any difference.
+
 See [the presentation efficiency report](presentation-efficiency-20261005.md)
 for the audit, measurement conditions, and accuracy results.
 

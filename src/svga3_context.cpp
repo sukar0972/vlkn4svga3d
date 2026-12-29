@@ -2014,8 +2014,10 @@ Svga3VlknStatus VlknContext::ensureRenderPassActive(uint32_t clearFlags, uint32_
     if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
 
     for (auto surface : colorSurfs) {
-        if (surface && surface->currentLayout() != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+        if (!surface) continue;
+        if (surface->currentLayout() != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
             surface->transitionLayout(cb, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        surface->markWritten();   /* also when the layout was already right */
     }
 
     if (depthSurf && depthSurf->currentLayout() != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL) {

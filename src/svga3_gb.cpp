@@ -296,6 +296,7 @@ Svga3VlknStatus updateScreenTarget(::Svga3VlknDevice *dev, const Svga3GbUpdateSc
             Svga3VlknStatus wait = dev->backend->waitIdle();
             if (wait != SVGA3_VLKN_SUCCESS) return wait;
         }
+        dev->surfaceMgr->forgetScreenContents();
         for (int64_t y = y0; y < cy1; ++y)
             memset(fb.scanoutHva() + size_t(y) * pitch + size_t(x0) * 4, 0, size_t(cx1 - x0) * 4);
         dev->guestMem->notifyDisplayUpdate(int32_t(x0), int32_t(y0), int32_t(cx1 - x0), int32_t(cy1 - y0));
@@ -309,6 +310,7 @@ Svga3VlknStatus updateScreenTarget(::Svga3VlknDevice *dev, const Svga3GbUpdateSc
     auto *surface = dev->surfaceMgr->getSurface(t.sid);
     if (surface && surface->isScanoutImage()) {
         const auto &fb = dev->guestMem->getFramebuffer();
+        dev->surfaceMgr->forgetScreenContents();   /* drawn straight into the screen */
         const SVGA3dCopyRect region{uint32_t(x0), uint32_t(y0), uint32_t(x1 - x0), uint32_t(y1 - y0),
                                     uint32_t(x0), uint32_t(y0)};
         return dev->surfaceMgr->presentScanoutImage(*surface, fb, region, deferPresent);
@@ -398,6 +400,8 @@ Svga3VlknStatus svga3_gb_finish_uploads(::Svga3VlknDevice *dev) {
 
 Svga3VlknStatus svga3_gb_detach_scanout(::Svga3VlknDevice *dev)
 {
+    /* Every caller is about to change the screen, its memory or its source. */
+    if (dev->surfaceMgr) dev->surfaceMgr->forgetScreenContents();
     auto target = dev->screenTargets.find(0);
     if (target == dev->screenTargets.end() || !target->second.bound) return SVGA3_VLKN_SUCCESS;
     auto *surface = dev->surfaceMgr->getSurface(target->second.sid);
