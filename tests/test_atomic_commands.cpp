@@ -5,7 +5,9 @@
 #include "vlkn_backend.h"
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
+#include <thread>
 #include <unordered_map>
 
 #define CHECK(c) do { if (!(c)) { std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); return 1; } } while (0)
@@ -303,6 +305,38 @@ static int checkPresentDamageAndLinearReadback() {
     surfaces.deliverPresents(dev->guestMem.get());
     CHECK(updates == 2);
 
+    /* Always one more present in flight, far more of them than the pending
+     * list holds: the display must still get an update every refresh or so. */
+    const auto start = std::chrono::steady_clock::now();
+    unsigned presents = 0;
+    CHECK(surfaces.presentScanoutImage(image, fb, first, true) == SVGA3_VLKN_SUCCESS);
+    while (presents < 1000 || std::chrono::steady_clock::now() - start < std::chrono::milliseconds(100)) {
+        CHECK(dev->backend->flushCommandBuffer() == SVGA3_VLKN_SUCCESS);
+        CHECK(surfaces.presentScanoutImage(image, fb, first, true) == SVGA3_VLKN_SUCCESS);
+        surfaces.deliverPresents(dev->guestMem.get());
+        ++presents;
+    }
+    CHECK(updates > 2);
+    CHECK(dev->backend->flushCommandBuffer() == SVGA3_VLKN_SUCCESS);
+    surfaces.deliverPresents(dev->guestMem.get());
+
+    /* The time limit releases finished damage only, never the present that is still running. */
+    updates = 0;
+    CHECK(surfaces.presentScanoutImage(image, fb, first, true) == SVGA3_VLKN_SUCCESS);
+    CHECK(dev->backend->flushCommandBuffer() == SVGA3_VLKN_SUCCESS);
+    CHECK(surfaces.presentScanoutImage(image, fb, overlap, true) == SVGA3_VLKN_SUCCESS);
+    surfaces.deliverPresents(dev->guestMem.get());
+    CHECK(updates == 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    surfaces.deliverPresents(dev->guestMem.get());
+    CHECK(updates == 1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    surfaces.deliverPresents(dev->guestMem.get());
+    CHECK(updates == 1);
+    CHECK(dev->backend->flushCommandBuffer() == SVGA3_VLKN_SUCCESS);
+    surfaces.deliverPresents(dev->guestMem.get());
+    CHECK(updates == 2);
+
     const SVGA3dSize row{16, 1, 1};
     CHECK(surfaces.defineSurface(2, 0, SVGA3D_A8R8G8B8, &row, 1) == SVGA3_VLKN_SUCCESS);
     auto &linear = *surfaces.getSurface(2);
@@ -337,7 +371,7 @@ static int checkPresentDamageAndLinearReadback() {
     surfaces.deliverPresents(dev->guestMem.get());
     CHECK(updates == beforeReset);
     svga3_vlkn_device_destroy(dev);
-    std::puts("Overlapping presents, reset damage and linear scanout readback: PASS");
+    std::puts("Overlapping and continuous presents, reset damage and linear scanout readback: PASS");
     return 0;
 }
 

@@ -2449,6 +2449,7 @@ void VlknSurfaceManager::clear() {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_backend) m_backend->waitIdle();
     m_pendingPresents.clear();
+    m_presentsHeldSince.reset();
     if (m_contextMgr) {
         for (const auto &pair : m_surfaces) {
             if (m_contextMgr->invalidateSurface(pair.first) != SVGA3_VLKN_SUCCESS) return;
@@ -3124,6 +3125,8 @@ void VlknSurfaceManager::notePendingPresent(size_t lo, size_t hi, const SVGA3dCo
 }
 
 void VlknSurfaceManager::deliverPresents(GuestMemoryManager *guestMem) {
+    /* About one refresh. Holding longer trades a possible tear for a frozen screen. */
+    constexpr auto maxHold = std::chrono::milliseconds(16);
     std::vector<SVGA3dCopyRect> done;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -3131,9 +3134,12 @@ void VlknSurfaceManager::deliverPresents(GuestMemoryManager *guestMem) {
         // All decisions in this delivery use the same completed serial.
         m_backend->submissionComplete(m_pendingPresents.back().serial);
         const uint64_t completed = m_backend->completedSubmissionSerial();
+        const auto now = std::chrono::steady_clock::now();
+        const bool heldTooLong = m_presentsHeldSince && now - *m_presentsHeldSince >= maxHold;
         size_t kept = 0;
+        bool holding = false;
         for (const auto &p : m_pendingPresents) {
-            const bool blocked = p.notify && p.serial <= completed &&
+            const bool overwritten = p.notify && p.serial <= completed && !heldTooLong &&
                 std::any_of(m_pendingPresents.begin(), m_pendingPresents.end(),
                     [&](const PendingPresent &pending) {
                         if (pending.serial <= completed || p.lo >= pending.hi || pending.lo >= p.hi)
@@ -3144,13 +3150,21 @@ void VlknSurfaceManager::deliverPresents(GuestMemoryManager *guestMem) {
                         return a.x < uint64_t(b.x) + b.w && b.x < uint64_t(a.x) + a.w &&
                                a.y < uint64_t(b.y) + b.h && b.y < uint64_t(a.y) + a.h;
                     });
-            if (p.serial > completed || blocked) {
+            holding |= overwritten;
+            if (p.serial > completed || overwritten) {
                 m_pendingPresents[kept++] = p;
             } else if (p.notify) {
                 done.push_back(p.rect);
             }
         }
         m_pendingPresents.resize(kept);
+        /* Keep the start time if nothing was held or reported: folding the list
+         * may have merged held damage into a present that is still running. */
+        if (holding) {
+            if (!m_presentsHeldSince) m_presentsHeldSince = now;
+        } else if (!done.empty() || m_pendingPresents.empty()) {
+            m_presentsHeldSince.reset();
+        }
     }
     if (guestMem)
         for (const auto &r : done) guestMem->notifyDisplayUpdate(r.x, r.y, r.w, r.h);

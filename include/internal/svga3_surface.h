@@ -10,7 +10,9 @@
 #include <array>
 #include <deque>
 #include <functional>
+#include <chrono>
 #include <map>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 #include <memory>
@@ -388,7 +390,10 @@ public:
 
     /* Direct presents write the framebuffer asynchronously, and the display
      * learns about a region only once its present has finished on the GPU.
-     * deliverPresents reports finished ones without blocking; finishPresents
+     * deliverPresents reports finished ones without blocking. While a later
+     * present is still writing the same pixels it holds them back, but only
+     * briefly: a guest that always has the next frame queued must not stop
+     * the display from updating. finishPresents
      * waits for any in flight that overlap framebuffer bytes [lo, hi) before
      * the CPU touches them, then reports them. */
     void deliverPresents(GuestMemoryManager *guestMem);
@@ -402,6 +407,8 @@ private:
     void notePendingPresent(size_t lo, size_t hi, const SVGA3dCopyRect &rect, bool notify);
     void notePendingPresent(const FramebufferInfo &fb, const SVGA3dCopyRect &rect);
     std::vector<PendingPresent> m_pendingPresents;
+    /* When finished damage was first held back; empty once it is reported. */
+    std::optional<std::chrono::steady_clock::time_point> m_presentsHeldSince;
     VlknBackend *m_backend;
     VlknContextManager *m_contextMgr = nullptr;
     bool m_batchImageTransfers = false;
