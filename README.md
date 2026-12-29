@@ -16,6 +16,7 @@ An experimental Vulkan renderer for QEMU's VMware SVGA3D graphics device. It giv
 | --- | ---: | ---: | ---: |
 | NVIDIA GeForce RTX 3090 | **3741** | 416 | 9.0× |
 | Intel UHD Graphics 730 | **2602** | 384 | 6.8× |
+| Intel HD Graphics 630 | **748** | 201 | 3.7× |
 
 glmark2 scores in the same guest at 800×600. In a selection of 148 Piglit OpenGL tests, 135 pass, 5 fail and 8 skip. Run `make benchmark-vm` to reproduce the scores after the [guest setup](docs/testing.md#local-linux-guest-on-kvm). See [benchmarks and accuracy](docs/benchmarks.md) for conditions, older hardware and failures.
 
