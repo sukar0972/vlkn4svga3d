@@ -8,6 +8,8 @@
 #include "svga3_vlkn.h"
 #include "svga3_dx_shader.h"
 #include <array>
+#include <deque>
+#include <list>
 #include <unordered_map>
 #define SVGA_3D_CMD_DX_BASE 1143
 #define SVGA_3D_CMD_DX_DEFINE_CONTEXT 1143
@@ -195,7 +197,33 @@ struct DxQuery {
     uint32_t mobid = SVGA3D_INVALID_ID, offset = 0;
     uint64_t value = 0, streamPrimitivesNeeded = 0;
     bool active = false, finished = false;
+    bool pending = false;       // ended, but its draws may still be running
+    uint64_t generation = 0;    // changes on every BEGIN
     std::array<uint64_t, 11> pipelineCounts{};
+};
+
+/* Occlusion queries share one Vulkan query per draw. The Vulkan queries form a
+ * ring in submission order, and `samples` is the running total of every draw
+ * resolved so far, so a query's result is the difference between the totals at
+ * its BEGIN and END markers. */
+struct DxOcclusionStream {
+    static constexpr uint32_t slots = 1024;
+    static constexpr size_t maxMarkers = 4096;
+    struct Marker {
+        uint64_t slot;          // applies once all earlier slots are resolved
+        uint64_t generation;    // stale if the query was restarted or destroyed
+        uint32_t id;
+        bool end;
+    };
+    uint64_t head = 0, tail = 0, samples = 0, generation = 0;
+    std::array<uint64_t, slots> serials{};   // submission of each unresolved draw
+    std::deque<Marker> markers;
+};
+
+/* Vulkan queries used by one draw: occlusion, then pipeline statistics. */
+struct DxDrawQueries {
+    std::array<VkQueryPool, 2> pools{};
+    std::array<uint32_t, 2> slots{};
 };
 
 struct DxSampler {
@@ -206,13 +234,48 @@ struct DxSampler {
     uint64_t serial = 0;
 };
 
-struct DxCachedPipeline {
-    std::vector<uint64_t> key;
-    VkPipeline pipeline{};
-    VkPipelineLayout layout{};
-    VkRenderPass renderPass{};
-    VkDescriptorSetLayout pushLayout{};
-    uint64_t serial = 0;
+/* Pipelines of all contexts, unreachable ones first, then least recently used.
+ * The bounds are device-wide, so more contexts do not hold more host memory. */
+class DxPipelineCache {
+public:
+    // Starts with the context address, then the generations of its three shaders.
+    using Key = std::vector<uint64_t>;
+    struct Entry {
+        const Key *key;  // owned by the index
+        VkPipeline pipeline{};
+        VkPipelineLayout layout{};
+        VkRenderPass renderPass{};
+        VkDescriptorSetLayout pushLayout{};
+        size_t shaderBytes = 0;
+        uint64_t serial = 0;  // last submission that uses the entry
+        bool unreachable = false;
+    };
+    // A typical pipeline takes 15 to 80 KiB of host memory on hardware drivers and 250 KiB
+    // on lavapipe. Long shaders take 2 to 4 times their SPIR-V size, 16 times on lavapipe.
+    static constexpr size_t maxPipelines = 1024;
+    static constexpr size_t maxShaderBytes = 32 * 1024 * 1024;
+    // Drivers reuse code of live pipelines, so a few help when a program is compiled again.
+    static constexpr size_t maxUnreachable = 16;
+
+    /* Marks the entry as most recently used. The next call can invalidate the result. */
+    Entry *find(const Key &key);
+    /* Takes the handles unless it throws. */
+    Entry &insert(VlknBackend &backend, const Key &key, Entry entry);
+    /* Retires all pipelines of a context. */
+    void release(VlknBackend &backend, const struct DxContext &context);
+    /* Generations are not reused, so pipelines of a replaced shader cannot be found again. */
+    void releaseShader(VlknBackend &backend, const struct DxContext &context, uint64_t generation);
+    const std::list<Entry> &entries() const { return m_entries; }
+
+private:
+    struct Hash {
+        size_t operator()(const Key &key) const;
+    };
+    std::list<Entry>::iterator erase(VlknBackend &backend, std::list<Entry>::iterator entry);
+
+    std::list<Entry> m_entries;
+    std::unordered_map<Key, std::list<Entry>::iterator, Hash> m_index;
+    size_t m_shaderBytes = 0, m_unreachable = 0;
 };
 
 /* Object tables have 16-bit ids. Objects that own more memory are also counted. */
@@ -223,7 +286,6 @@ struct DxContext {
     std::array<uint32_t, 11> cotableMobs{};
     // Table entries of blend, depth/stencil, rasterizer and stream-output objects.
     std::array<std::unordered_map<uint32_t, std::vector<uint8_t>>, 11> definitions;
-    std::vector<DxCachedPipeline> drawPipelines;
     uint64_t shaderGeneration = 0;
 
     std::unordered_map<uint32_t, DxQuery> queries;
@@ -231,7 +293,8 @@ struct DxContext {
     VkQueryPool streamOutputPool = VK_NULL_HANDLE;
     VkQueryPool timestampPool = VK_NULL_HANDLE;
     uint64_t lastTimestamp = 0, timestampEpoch = 0;
-    uint32_t querySlots = 0, queryMob = SVGA3D_INVALID_ID;
+    DxOcclusionStream occlusion;
+    uint32_t statisticsSlots = 0, queryMob = SVGA3D_INVALID_ID;
     uint32_t predicate = SVGA3D_INVALID_ID;
     bool predicateValue = false;
 
@@ -299,7 +362,14 @@ Svga3VlknStatus svga3_dx_query_cotable_transfer(::Svga3VlknDevice *dev, DxContex
 Svga3VlknStatus svga3_dx_query_command(::Svga3VlknDevice *dev, DxContext &context,
                                       uint32_t cmd, const uint8_t *payload, size_t size);
 void svga3_dx_accumulate_stream_output(DxContext &context, uint64_t written, uint64_t needed);
-Svga3VlknStatus svga3_dx_prepare_query_draw(::Svga3VlknDevice *dev, DxContext &context, std::array<VkQueryPool, 2> &pools);
+Svga3VlknStatus svga3_dx_prepare_query_draw(::Svga3VlknDevice *dev, DxContext &context, DxDrawQueries &draw);
+void svga3_dx_finish_query_draw(::Svga3VlknDevice *dev, DxContext &context, const DxDrawQueries &draw);
+/* Deliver the results whose draws have finished, without waiting. */
+Svga3VlknStatus svga3_dx_resolve_queries(::Svga3VlknDevice *dev, DxContext &context);
+/* Submit, wait for every query draw of the context and deliver all results. */
+Svga3VlknStatus svga3_dx_drain_queries(::Svga3VlknDevice *dev, DxContext &context);
+/* Deliver results bound for a MOB before the MOB changes. */
+Svga3VlknStatus svga3_dx_drain_mob_queries(::Svga3VlknDevice *dev, uint32_t mobid);
 bool svga3_dx_should_render(const DxContext &context);
 void svga3_dx_release_queries(::Svga3VlknDevice *dev, DxContext &context);
 void svga3_dx_release_draw_resources(::Svga3VlknDevice *dev, DxContext &context);

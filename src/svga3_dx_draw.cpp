@@ -36,6 +36,7 @@ struct DrawObjects {
     bool ownsFramebuffer = true;
     VkDescriptorSetLayout descriptorLayout{};
     VkDescriptorSet descriptors{};
+    size_t shaderBytes = 0;
 
     explicit DrawObjects(VlknBackend &deviceBackend) : backend(deviceBackend) {}
 
@@ -672,7 +673,7 @@ Svga3VlknStatus prepareCapture(::Svga3VlknDevice *dev, const DxContext &context,
     return compileDxShader(producer.words.data(), producer.words.size(), producer.type, shader, variant);
 }
 
-std::vector<uint64_t> pipelineKey(const DxContext &context, bool ps, bool gs,
+DxPipelineCache::Key pipelineKey(const DxContext &context, bool ps, bool gs,
                                     const ColorAttachments &colors, VkPrimitiveTopology topology,
                                     bool restart, const InputState &input, const DepthAttachment &depth,
                                     const OutputState &output)
@@ -681,7 +682,10 @@ std::vector<uint64_t> pipelineKey(const DxContext &context, bool ps, bool gs,
     uint32_t lineWidth;
     memcpy(&lineWidth, &raster.lineWidth, sizeof(lineWidth));
     const auto &zs = depth.state;
-    std::vector<uint64_t> key{
+    DxPipelineCache::Key key;
+    key.reserve(128);  // enough for most draws
+    key.insert(key.end(), {
+        reinterpret_cast<uintptr_t>(&context),
         context.shaders.at(context.activeShaders[0]).generation,
         ps ? context.shaders.at(context.activeShaders[1]).generation : 0,
         gs ? context.shaders.at(context.activeShaders[2]).generation : 0,
@@ -693,7 +697,7 @@ std::vector<uint64_t> pipelineKey(const DxContext &context, bool ps, bool gs,
         zs.front.failOp, zs.front.passOp, zs.front.depthFailOp, zs.front.compareOp,
         zs.back.failOp, zs.back.passOp, zs.back.depthFailOp, zs.back.compareOp,
         input.bindings.size(), input.divisors.size(), input.attributes.size(),
-    };
+    });
     for (uint32_t slot = 0; slot < colors.count; ++slot) {
         const auto &blend = output.blends[slot];
         key.insert(key.end(), {colors.formats[slot], blend.blendEnable,
@@ -726,8 +730,11 @@ Svga3VlknStatus createFramebuffer(DrawObjects &objects, const ColorAttachments &
     info.height = colors.extent.height;
     info.layers = 1;
     if (!objects.ownsPipeline) {
+        std::array<VkImageView, 9> slots{};
+        std::copy(colors.views.begin(), colors.views.end(), slots.begin());
+        slots.back() = depth.view;
         objects.ownsFramebuffer = false;
-        objects.framebuffer = objects.backend.getDxFramebuffer(info);
+        objects.framebuffer = objects.backend.getDxFramebuffer(info, slots);
         return objects.framebuffer ? SVGA3_VLKN_SUCCESS : SVGA3_VLKN_ERROR_PIPELINE_CREATION;
     }
     return objects.backend.dispatch().vkCreateFramebuffer(objects.backend.device(), &info, nullptr,
@@ -745,6 +752,7 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
         info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
         info.codeSize = shader.spirv.size() * sizeof(uint32_t);
         info.pCode = shader.spirv.data();
+        objects.shaderBytes += info.codeSize;
         return vk.vkCreateShaderModule(device, &info, nullptr, &handle);
     };
     if (module(vs, objects.vertex) != VK_SUCCESS || (ps && module(*ps, objects.fragment) != VK_SUCCESS) ||
@@ -876,10 +884,70 @@ Svga3VlknStatus createPipeline(DrawObjects &objects, const DxShaderCode &vs, con
     pipeline.pDynamicState = &dynamic;
     pipeline.layout = objects.layout;
     pipeline.renderPass = objects.renderPass;
+    if (auto *counters = objects.backend.performanceCounters()) ++counters->dxPipelineCreations;
     return vk.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipeline, nullptr, &objects.pipeline) == VK_SUCCESS ?
         SVGA3_VLKN_SUCCESS : SVGA3_VLKN_ERROR_PIPELINE_CREATION;
 }
 
+}
+
+size_t DxPipelineCache::Hash::operator()(const Key &key) const
+{
+    uint64_t hash = key.size();
+    for (const auto word : key) hash = ((hash << 23 | hash >> 41) ^ word) * 0x9e3779b97f4a7c15u;
+    return size_t(hash ^ hash >> 32);
+}
+
+DxPipelineCache::Entry *DxPipelineCache::find(const Key &key)
+{
+    // Consecutive draws often use the same pipeline.
+    if (!m_entries.empty() && *m_entries.back().key == key) return &m_entries.back();
+    const auto found = m_index.find(key);
+    if (found == m_index.end()) return nullptr;
+    m_entries.splice(m_entries.end(), m_entries, found->second);
+    return &m_entries.back();
+}
+
+DxPipelineCache::Entry &DxPipelineCache::insert(VlknBackend &backend, const Key &key, Entry entry)
+{
+    while (!m_entries.empty() && (m_entries.size() >= maxPipelines ||
+                                  m_shaderBytes + entry.shaderBytes > maxShaderBytes))
+        erase(backend, m_entries.begin());
+    std::list<Entry> node{entry};
+    node.front().key = &m_index.emplace(key, node.begin()).first->first;
+    m_entries.splice(m_entries.end(), node);
+    m_shaderBytes += entry.shaderBytes;
+    return m_entries.back();
+}
+
+void DxPipelineCache::release(VlknBackend &backend, const DxContext &context)
+{
+    for (auto entry = m_entries.begin(); entry != m_entries.end();)
+        entry = entry->key->front() == reinterpret_cast<uintptr_t>(&context) ? erase(backend, entry) : std::next(entry);
+}
+
+void DxPipelineCache::releaseShader(VlknBackend &backend, const DxContext &context, uint64_t generation)
+{
+    if (!generation) return;  // the shader had no code
+    for (auto next = std::next(m_entries.begin(), m_unreachable); next != m_entries.end();) {
+        const auto entry = next++;
+        const auto &key = *entry->key;
+        if (key[0] != reinterpret_cast<uintptr_t>(&context) ||
+            std::find(&key[1], &key[4], generation) == &key[4]) continue;
+        entry->unreachable = true;
+        m_entries.splice(m_entries.begin(), m_entries, entry);
+        if (++m_unreachable > maxUnreachable) erase(backend, std::next(m_entries.begin(), maxUnreachable));
+    }
+}
+
+std::list<DxPipelineCache::Entry>::iterator DxPipelineCache::erase(VlknBackend &backend,
+                                                                   std::list<Entry>::iterator entry)
+{
+    backend.retireCachedPipeline(entry->pipeline, entry->layout, entry->renderPass, entry->serial, entry->pushLayout);
+    m_shaderBytes -= entry->shaderBytes;
+    m_unreachable -= entry->unreachable;
+    m_index.erase(m_index.find(*entry->key));
+    return m_entries.erase(entry);
 }
 
 DxComponentType svga3_dx_component_type(uint32_t format)
@@ -899,11 +967,8 @@ bool svga3_dx_supports_vertex_format(VlknBackend &backend, uint32_t format)
 void svga3_dx_release_draw_resources(::Svga3VlknDevice *dev, DxContext &context)
 {
     if (dev->backend) {
-        for (const auto &entry : context.drawPipelines)
-            dev->backend->retireCachedPipeline(entry.pipeline, entry.layout, entry.renderPass,
-                                               entry.serial, entry.pushLayout);
+        dev->dxPipelines.release(*dev->backend, context);
     }
-    context.drawPipelines.clear();
     svga3_dx_release_samplers(dev, context);
 }
 
@@ -1078,13 +1143,10 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     // uncached path. The ordinary pipeline key excludes Vulkan dynamic state.
     const bool feedback = capture.query || capture.primitivesWritten;
     const bool cacheable = !feedback;
-    auto key = cacheable ? pipelineKey(context, ps != nullptr, gs != nullptr, colors, topology,
-                                       restart, input, depth, output) : std::vector<uint64_t>{};
-    auto &cache = context.drawPipelines;
-    auto cached = cacheable ? std::find_if(cache.begin(), cache.end(), [&](const auto &entry) {
-        return entry.key == key;
-    }) : cache.end();
-    if (cached != cache.end()) {
+    const auto key = cacheable ? pipelineKey(context, ps != nullptr, gs != nullptr, colors, topology,
+                                       restart, input, depth, output) : DxPipelineCache::Key{};
+    auto *cached = cacheable ? dev->dxPipelines.find(key) : nullptr;
+    if (cached) {
         objects.pipeline = cached->pipeline;
         objects.layout = cached->layout;
         objects.renderPass = cached->renderPass;
@@ -1138,8 +1200,8 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     if (status != SVGA3_VLKN_SUCCESS) return status;
 
     dev->contextMgr->endAllRenderPasses();
-    std::array<VkQueryPool, 2> queryPools{};
-    status = svga3_dx_prepare_query_draw(dev, context, queryPools);
+    DxDrawQueries queries;
+    status = svga3_dx_prepare_query_draw(dev, context, queries);
     if (status != SVGA3_VLKN_SUCCESS) return status;
     const auto &vk = backend.dispatch();
     if (capture.query && !context.streamOutputPool) {
@@ -1155,22 +1217,14 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     const VkCommandBuffer cb = backend.getActiveCommandBuffer();
     if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
     if (cacheable) {
-        if (cached == cache.end()) {
-            constexpr size_t maxPipelines = 16;
-            if (cache.size() == maxPipelines) {
-                const auto &evicted = cache.front();
-                backend.retireCachedPipeline(evicted.pipeline, evicted.layout, evicted.renderPass,
-                                             evicted.serial, evicted.pushLayout);
-                cache.erase(cache.begin());
-            }
-            const auto pushLayout = descriptors.push ? std::exchange(objects.descriptorLayout, VK_NULL_HANDLE) :
-                                                       VK_NULL_HANDLE;
-            cache.push_back({std::move(key), objects.pipeline, objects.layout, objects.renderPass, pushLayout, 0});
+        if (!cached) {
+            const auto pushLayout = descriptors.push ? objects.descriptorLayout : VK_NULL_HANDLE;
+            cached = &dev->dxPipelines.insert(backend, key,
+                {nullptr, objects.pipeline, objects.layout, objects.renderPass, pushLayout, objects.shaderBytes});
+            if (pushLayout) objects.descriptorLayout = VK_NULL_HANDLE;
             objects.ownsPipeline = false;
-        } else {
-            std::rotate(cached, std::next(cached), cache.end());
         }
-        cache.back().serial = backend.recordingSerial();
+        cached->serial = backend.recordingSerial();
     }
     // Transient objects and cached pipelines are retired against submission serials.
     const auto pushLayout = descriptors.push ? std::exchange(objects.descriptorLayout, VK_NULL_HANDLE) :
@@ -1228,15 +1282,15 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
                                               capture.offsets.data(), capture.sizes.data());
     }
     if (capture.query) vk.vkCmdResetQueryPool(cb, context.streamOutputPool, 0, 1);
-    for (auto pool : queryPools) {
-        if (pool) vk.vkCmdResetQueryPool(cb, pool, context.querySlots, 1);
+    for (size_t i = 0; i < queries.pools.size(); ++i) {
+        if (queries.pools[i]) vk.vkCmdResetQueryPool(cb, queries.pools[i], queries.slots[i], 1);
     }
     begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     begin.renderArea = {{0, 0}, extent};
     backend.cmdBeginRenderPass(cb, &begin, VK_SUBPASS_CONTENTS_INLINE);
-    for (size_t i = 0; i < queryPools.size(); ++i) {
+    for (size_t i = 0; i < queries.pools.size(); ++i) {
         const auto flags = i == 0 && backend.features().occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0;
-        if (queryPools[i]) vk.vkCmdBeginQuery(cb, queryPools[i], context.querySlots, flags);
+        if (queries.pools[i]) vk.vkCmdBeginQuery(cb, queries.pools[i], queries.slots[i], flags);
     }
     backend.bindGraphicsPipeline(cb, pipeline, rasterize);
     GraphicsDrawState state{};
@@ -1279,10 +1333,10 @@ Svga3VlknStatus svga3_dx_draw(::Svga3VlknDevice *dev, DxContext &context,
     }
     if (feedback) backend.endTransformFeedback(cb, 0, 0, nullptr, nullptr);
     if (capture.query) vk.vkCmdEndQuery(cb, context.streamOutputPool, 0);
-    for (auto pool : queryPools) {
-        if (pool) vk.vkCmdEndQuery(cb, pool, context.querySlots);
+    for (size_t i = 0; i < queries.pools.size(); ++i) {
+        if (queries.pools[i]) vk.vkCmdEndQuery(cb, queries.pools[i], queries.slots[i]);
     }
-    if (queryPools[0] || queryPools[1]) ++context.querySlots;
+    svga3_dx_finish_query_draw(dev, context, queries);
     backend.cmdEndRenderPass(cb);
     const auto serial = backend.recordingSerial();
     if (feedback) {

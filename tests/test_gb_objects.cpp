@@ -37,6 +37,14 @@ static Svga3VlknStatus packet(Svga3VlknDevice *d, uint32_t cmd, const T &body, s
     return st;
 }
 
+static PFN_vkAllocateMemory realAllocateMemory;
+static unsigned allocationCount;
+static VkResult VKAPI_CALL countAllocateMemory(VkDevice device, const VkMemoryAllocateInfo *info,
+                                              const VkAllocationCallbacks *callbacks, VkDeviceMemory *memory) {
+    ++allocationCount;
+    return realAllocateMemory(device, info, callbacks, memory);
+}
+
 int main() {
     Svga3VlknConfig cfg{};
     cfg.enableValidationLayers = true;
@@ -323,20 +331,20 @@ int main() {
     d->backend->enablePerformanceCounters(true);
     d->backend->resetPerformanceCounters();
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, draw, sizeof(draw), &badOffset) == SVGA3_VLKN_SUCCESS);
-    const auto pipeline = d->dxContexts.at(4).drawPipelines.back().pipeline;
+    const auto pipeline = d->dxPipelines.entries().back().pipeline;
     CHECK(pipeline != VK_NULL_HANDLE);
     const uint32_t rebind[] = {1203, 16, 4, 1, 18, 0, 1203, 16, 4, 2, 18, 256};
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, rebind, sizeof(rebind), &badOffset) == SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, draw, sizeof(draw), &badOffset) == SVGA3_VLKN_SUCCESS);
-    CHECK(d->dxContexts.at(4).drawPipelines.back().pipeline == pipeline);
+    CHECK(d->dxPipelines.entries().back().pipeline == pipeline);
     const uint32_t alternatePipeline[] = {1160, 4, SVGA3D_PRIMITIVE_TRIANGLEFAN, 1152, 8, 3, 0};
     const uint32_t originalPipeline[] = {1160, 4, SVGA3D_PRIMITIVE_TRIANGLELIST, 1152, 8, 3, 0};
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, alternatePipeline, sizeof(alternatePipeline), &badOffset) ==
           SVGA3_VLKN_SUCCESS);
-    CHECK(d->dxContexts.at(4).drawPipelines.back().pipeline != pipeline);
+    CHECK(d->dxPipelines.entries().back().pipeline != pipeline);
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, originalPipeline, sizeof(originalPipeline), &badOffset) ==
           SVGA3_VLKN_SUCCESS);
-    CHECK(d->dxContexts.at(4).drawPipelines.back().pipeline == pipeline);
+    CHECK(d->dxPipelines.entries().back().pipeline == pipeline);
 
     CHECK(d->backend->performanceCounters()->queueSubmissions == 0);
     CHECK(d->backend->performanceCounters()->dxFramebufferCreations == 1);
@@ -748,6 +756,26 @@ int main() {
           SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF00FFFFu);
+    // Mesa resends a whole buffer to change part of it. Each queued draw must
+    // read the constants it was issued with, without a new allocation each time.
+    const uint32_t scissored[] = {1221, 8, 0, 0, 1197, 32, 9, 0x00000103, 0, 0, 0, 0x00000101, 0x3f800000, 0, 1164, 4, 9};
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, scissored, sizeof(scissored), &badOffset) == SVGA3_VLKN_SUCCESS);
+    realAllocateMemory = d->backend->dispatch().vkAllocateMemory;
+    d->backend->dispatch().vkAllocateMemory = countAllocateMemory;
+    const auto columnColor = [](uint32_t x) { return x % 7 * 40 << 16 | x % 5 * 60 << 8 | x % 3 * 120 | 0xFF000000u; };
+    for (uint32_t x = 0; x < 16; ++x) {
+        const float color[] = {x % 7 * 40 / 255.0f, x % 5 * 60 / 255.0f, x % 3 * 120 / 255.0f, 1};
+        memcpy(page(ppnOf(62)), color, sizeof(color));
+        CHECK(packet(d, 1101, Svga3GbImageBox{{23, 0, 0}, {0, 0, 0, 256 + sizeof(cyan), 1, 1}}) == SVGA3_VLKN_SUCCESS);
+        const uint32_t column[] = {1175, 20, 0, x, 0, x + 1, 16, 1152, 8, 3, 0};
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, column, sizeof(column), &badOffset) == SVGA3_VLKN_SUCCESS);
+    }
+    d->backend->dispatch().vkAllocateMemory = realAllocateMemory;
+    CHECK(allocationCount == 0 || d->backend->prefersBufferRename(256 + sizeof(cyan)));
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    for (uint32_t x = 6; x < 10; ++x) CHECK(host1[8 * 16 + x] == columnColor(x));
+    const uint32_t unscissored[] = {1198, 4, 9, 1175, 20, 0, 0, 0, 16, 16};
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, unscissored, sizeof(unscissored), &badOffset) == SVGA3_VLKN_SUCCESS);
     /* A full-screen update copies only what changed since the last one, and
      * everything whenever something else may have written the screen. */
     CHECK(svga3_vlkn_device_set_framebuffer_import(d, true) == SVGA3_VLKN_SUCCESS);
@@ -2098,6 +2126,38 @@ int main() {
         CHECK(counts[0] == 6 && counts[1] == 2 && counts[2] == 6 && counts[7] > 0);
         CHECK(counts[3] == 0 && counts[4] == 0 && counts[8] == 0 && counts[9] == 0 && counts[10] == 0);
     }
+
+    // The same counts must arrive when the host collects them after the GPU has
+    // finished. Statistics queries still finish at END, and may overlap.
+    CHECK(svga3_vlkn_device_set_deferred_queries(d, [](void *, uint64_t, uint32_t, uint32_t) { return false; },
+                                                 nullptr) == SVGA3_VLKN_SUCCESS);
+    const bool statistics = d->backend->features().pipelineStatisticsQuery;
+    std::vector<uint32_t> deferredDraw = {
+        1165, 12, 1, 0, 0, 1165, 12, 2, 4, 1, 1168, 8, 1, 2048, 1168, 8, 2, 2060,
+        1169, 4, 1, 1152, 8, 3, 0, 1169, 4, 2,
+    };
+    if (statistics)
+        deferredDraw.insert(deferredDraw.end(), {1165, 12, 6, 3, 0, 1168, 8, 6, 2112, 1169, 4, 6});
+    deferredDraw.insert(deferredDraw.end(), {1152, 8, 3, 0});
+    if (statistics) deferredDraw.insert(deferredDraw.end(), {1170, 4, 6});
+    deferredDraw.insert(deferredDraw.end(), {1170, 4, 2, 1170, 4, 1});
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, deferredDraw.data(), deferredDraw.size() * 4, &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
+    const auto resultWord = [&](size_t offset) {
+        uint32_t value = 0;
+        memcpy(&value, page(ppnOf(60)) + offset, sizeof(value));
+        return value;
+    };
+    CHECK(resultWord(2048) == SVGA3D_QUERYSTATE_PENDING && resultWord(2060) == SVGA3D_QUERYSTATE_PENDING);
+    if (statistics) CHECK(resultWord(2112) == SVGA3D_QUERYSTATE_SUCCEEDED && resultWord(2116) == 3);
+    CHECK(svga3_vlkn_device_submit(d) == SVGA3_VLKN_SUCCESS);
+    CHECK(svga3_vlkn_device_complete_queries(d, svga3_vlkn_device_pending_query_serial(d)) == SVGA3_VLKN_SUCCESS);
+    CHECK(resultWord(2048) == SVGA3D_QUERYSTATE_SUCCEEDED && resultWord(2052) == 2 * sampleCount[1]);
+    CHECK(resultWord(2060) == SVGA3D_QUERYSTATE_SUCCEEDED && resultWord(2064) == 1);
+    CHECK(svga3_vlkn_device_set_deferred_queries(d, nullptr, nullptr) == SVGA3_VLKN_SUCCESS);
+    const uint32_t forgetQueries[] = {1166, 4, 1, 1166, 4, 2, 1166, 4, 6};
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, forgetQueries, statistics ? 36 : 24, &badOffset) ==
+          SVGA3_VLKN_SUCCESS);
 
     if (d->backend->timestampValidBits()) {
         const uint32_t timestampQueries[] = {

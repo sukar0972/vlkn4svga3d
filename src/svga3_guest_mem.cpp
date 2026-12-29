@@ -807,6 +807,39 @@ Svga3VlknStatus GuestMemoryManager::writeGuest(const SVGAGuestPtr &ptr, const vo
     return SVGA3_VLKN_SUCCESS;
 }
 
+void GuestMemoryManager::setCompareExchange(Svga3VlknCompareExchange callback, void *opaque) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_compareExchange = callback;
+    m_compareExchangeOpaque = opaque;
+}
+
+bool GuestMemoryManager::compareExchangeMob(uint32_t mobid, uint32_t offset, uint32_t expected, uint32_t desired) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto it = m_gmrs.find(SVGA3_MOB_GMR_TAG | mobid);
+    if (mobid > SVGA3_MAX_MOB_ID || it == m_gmrs.end() || offset % sizeof(uint32_t)) return false;
+    const auto &region = it->second;
+    const size_t pageIndex = offset / SVGA3_PAGE_SIZE;
+    if (uint64_t(offset) + sizeof(uint32_t) > regionBytesLocked(it->first, region) ||
+        pageIndex >= region.ppns.size()) return false;
+    const uint64_t gpa = (region.ppns[pageIndex] << SVGA3_PAGE_SHIFT) + offset % SVGA3_PAGE_SIZE;
+
+    // The same lookup order as writePhysicalLocked.
+    uint8_t *host = nullptr;
+    for (const auto &block : m_ramBlocks) {
+        if (rangeWithin(gpa, sizeof(uint32_t), block.gpaBase, block.size)) {
+            host = block.hvaBase + (gpa - block.gpaBase);
+            break;
+        }
+    }
+    const FramebufferInfo &vram = getVram();
+    if (!host && vram.hva && rangeWithin(gpa, sizeof(uint32_t), vram.gpa, vram.size))
+        host = vram.hva + (gpa - vram.gpa);
+    if (!host) return m_compareExchange && m_compareExchange(m_compareExchangeOpaque, gpa, expected, desired);
+    if (reinterpret_cast<uintptr_t>(host) % sizeof(uint32_t)) return false;
+    return __atomic_compare_exchange_n(reinterpret_cast<uint32_t *>(host), &expected, desired, false,
+                                       __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+}
+
 bool GuestMemoryManager::readPhysical(uint64_t gpa, void *dstHost, size_t size) {
     std::lock_guard<std::mutex> lock(m_mutex);
     return readPhysicalLocked(gpa, dstHost, size);

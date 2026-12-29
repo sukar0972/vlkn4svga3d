@@ -255,6 +255,7 @@ Svga3VlknStatus svga3_vlkn_device_reset(Svga3VlknDevice *dev)
     }
     dev->dxContexts.clear();
     dev->gbSurfaces.clear();
+    dev->pendingUploads.clear();
     dev->gbShaders.clear();
     dev->gbShaderBytes = 0;
     dev->gbShadersLoaded.clear();
@@ -298,14 +299,61 @@ Svga3VlknStatus svga3_vlkn_device_export_completion_fd(Svga3VlknDevice *dev, int
     if (fd) *fd = -1;
     if (!dev || !dev->backend || !fd) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
+    if (const auto pending = svga3_vlkn::svga3_gb_finish_uploads(dev); pending != SVGA3_VLKN_SUCCESS) return pending;
     if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
     return dev->backend->exportCompletionFd(fd, dev->guestBacked);
+}
+
+Svga3VlknStatus svga3_vlkn_device_set_deferred_queries(Svga3VlknDevice *dev,
+                                                       Svga3VlknCompareExchange compareExchange, void *opaque)
+{
+    if (!dev || !dev->backend || !dev->guestMem) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    std::lock_guard<std::mutex> lock(dev->mutex);
+    for (auto &[cid, context] : dev->dxContexts) {
+        const auto status = svga3_vlkn::svga3_dx_drain_queries(dev, context);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
+    dev->guestMem->setCompareExchange(compareExchange, opaque);
+    dev->deferredQueries = compareExchange != nullptr;
+    return SVGA3_VLKN_SUCCESS;
+}
+
+uint64_t svga3_vlkn_device_pending_query_serial(Svga3VlknDevice *dev)
+{
+    if (!dev || !dev->backend) return 0;
+    std::lock_guard<std::mutex> lock(dev->mutex);
+    for (const auto &[cid, context] : dev->dxContexts)
+        if (!context.occlusion.markers.empty()) return dev->backend->lastSubmittedSerial();
+    return 0;
+}
+
+Svga3VlknStatus svga3_vlkn_device_complete_queries(Svga3VlknDevice *dev, uint64_t serial)
+{
+    if (!dev || !dev->backend) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    std::lock_guard<std::mutex> lock(dev->mutex);
+    for (auto &[cid, context] : dev->dxContexts) {
+        if (context.occlusion.markers.empty()) continue;
+        auto status = dev->backend->waitSubmission(serial);
+        if (status == SVGA3_VLKN_SUCCESS) status = svga3_vlkn::svga3_dx_resolve_queries(dev, context);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
+    return SVGA3_VLKN_SUCCESS;
+}
+
+bool svga3_vlkn_device_finishes_within(Svga3VlknDevice *dev, uint64_t timeoutNs)
+{
+    if (!dev || !dev->backend) return false;
+    std::lock_guard<std::mutex> lock(dev->mutex);
+    auto &backend = *dev->backend;
+    return backend.submitCommandBuffer() == SVGA3_VLKN_SUCCESS &&
+           backend.submissionCompletesWithin(backend.lastSubmittedSerial(), timeoutNs);
 }
 
 Svga3VlknStatus svga3_vlkn_device_wait_idle(Svga3VlknDevice *dev)
 {
     if (!dev || !dev->backend) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
+    if (const auto pending = svga3_vlkn::svga3_gb_finish_uploads(dev); pending != SVGA3_VLKN_SUCCESS) return pending;
     return dev->backend->waitIdle();
 }
 
@@ -572,6 +620,7 @@ Svga3VlknStatus svga3_vlkn_surface_dma_upload(Svga3VlknDevice *dev,
     if (!dev || !dev->surfaceMgr) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
     if (dev->backend->isDeviceLost()) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    if (const auto pending = svga3_vlkn::svga3_gb_finish_uploads(dev); pending != SVGA3_VLKN_SUCCESS) return pending;
     if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
     svga3_vlkn::VlknSurface *surf = dev->surfaceMgr->getSurface(sid);
     if (!surf) return SVGA3_VLKN_ERROR_NOT_FOUND;
@@ -597,6 +646,7 @@ Svga3VlknStatus svga3_vlkn_surface_dma_download(Svga3VlknDevice *dev,
     if (!dev || !dev->surfaceMgr) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
     if (dev->backend->isDeviceLost()) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    if (const auto pending = svga3_vlkn::svga3_gb_finish_uploads(dev); pending != SVGA3_VLKN_SUCCESS) return pending;
     if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
     svga3_vlkn::VlknSurface *surf = dev->surfaceMgr->getSurface(sid);
     if (!surf) return SVGA3_VLKN_ERROR_NOT_FOUND;
@@ -651,6 +701,7 @@ Svga3VlknStatus svga3_vlkn_surface_copy(Svga3VlknDevice *dev,
     if (!dev || !dev->surfaceMgr) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
     if (dev->backend->isDeviceLost()) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    if (const auto pending = svga3_vlkn::svga3_gb_finish_uploads(dev); pending != SVGA3_VLKN_SUCCESS) return pending;
     if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
     return dev->surfaceMgr->copy(srcSid, dstSid, boxes, numBoxes);
 }
@@ -665,6 +716,7 @@ Svga3VlknStatus svga3_vlkn_surface_stretch_blt(Svga3VlknDevice *dev,
     if (!dev || !dev->surfaceMgr || !boxSrc || !boxDest) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
     if (dev->backend->isDeviceLost()) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    if (const auto pending = svga3_vlkn::svga3_gb_finish_uploads(dev); pending != SVGA3_VLKN_SUCCESS) return pending;
     if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
     return dev->surfaceMgr->stretchBlt(srcSid, dstSid, *boxSrc, *boxDest, mode);
 }
@@ -676,6 +728,7 @@ Svga3VlknStatus svga3_vlkn_surface_generate_mipmaps(Svga3VlknDevice *dev,
     if (!dev || !dev->surfaceMgr) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
     if (dev->backend->isDeviceLost()) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    if (const auto pending = svga3_vlkn::svga3_gb_finish_uploads(dev); pending != SVGA3_VLKN_SUCCESS) return pending;
     return dev->surfaceMgr->generateMipmaps(sid, filter);
 }
 
@@ -690,6 +743,7 @@ Svga3VlknStatus svga3_vlkn_surface_blit_to_screen(Svga3VlknDevice *dev,
     if (!dev || !dev->surfaceMgr || !srcImage || !srcRect || !destRect) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
     if (dev->backend->isDeviceLost()) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    if (const auto pending = svga3_vlkn::svga3_gb_finish_uploads(dev); pending != SVGA3_VLKN_SUCCESS) return pending;
     const auto scanout = svga3_vlkn::svga3_gb_detach_scanout(dev);
     if (scanout != SVGA3_VLKN_SUCCESS) return scanout;
     if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
@@ -704,6 +758,7 @@ Svga3VlknStatus svga3_vlkn_surface_present(Svga3VlknDevice *dev,
     if (!dev || !dev->surfaceMgr) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
     if (dev->backend->isDeviceLost()) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    if (const auto pending = svga3_vlkn::svga3_gb_finish_uploads(dev); pending != SVGA3_VLKN_SUCCESS) return pending;
     const auto scanout = svga3_vlkn::svga3_gb_detach_scanout(dev);
     if (scanout != SVGA3_VLKN_SUCCESS) return scanout;
     if (dev->contextMgr) dev->contextMgr->endAllRenderPasses();
@@ -988,6 +1043,7 @@ Svga3VlknStatus svga3_vlkn_context_clear(Svga3VlknDevice *dev,
     if (!dev || !dev->contextMgr) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
     if (dev->backend->isDeviceLost()) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    if (const auto pending = svga3_vlkn::svga3_gb_finish_uploads(dev); pending != SVGA3_VLKN_SUCCESS) return pending;
     dev->contextMgr->endAllRenderPassesExcept(cid);
     svga3_vlkn::VlknContext *ctx = dev->contextMgr->getContext(cid);
     if (!ctx) return SVGA3_VLKN_ERROR_NOT_FOUND;
@@ -1009,6 +1065,7 @@ Svga3VlknStatus svga3_vlkn_context_draw(Svga3VlknDevice *dev,
     if (!dev || !dev->contextMgr) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
     if (dev->backend->isDeviceLost()) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    if (const auto pending = svga3_vlkn::svga3_gb_finish_uploads(dev); pending != SVGA3_VLKN_SUCCESS) return pending;
     dev->contextMgr->endAllRenderPassesExcept(cid);
     svga3_vlkn::VlknContext *ctx = dev->contextMgr->getContext(cid);
     if (!ctx) return SVGA3_VLKN_ERROR_NOT_FOUND;
@@ -1070,6 +1127,7 @@ Svga3VlknStatus svga3_vlkn_device_set_host_adapter(
 {
     if (!dev || !dev->guestMem) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
+    svga3_vlkn::svga3_gb_finish_uploads(dev);   // through the old adapter
     dev->guestMem->setAdapter(adapter);
     return SVGA3_VLKN_SUCCESS;
 }
@@ -1091,6 +1149,8 @@ Svga3VlknStatus svga3_vlkn_device_unmap_guest_ram(
 {
     if (!dev || !dev->guestMem) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
+    // The caller frees or replaces this memory whatever happens to the uploads.
+    svga3_vlkn::svga3_gb_finish_uploads(dev);
     return dev->guestMem->unregisterRamBlock(gpaBase);
 }
 
@@ -1119,6 +1179,7 @@ Svga3VlknStatus svga3_vlkn_device_set_framebuffer(
             if (status != SVGA3_VLKN_SUCCESS) return status;
         }
     }
+    if (memoryChanged) svga3_vlkn::svga3_gb_finish_uploads(dev);   // MOB pages may lie in it
     if (dev->backend && memoryChanged) {
         const auto status = dev->backend->releaseFramebufferImport();
         if (status != SVGA3_VLKN_SUCCESS) return status;
@@ -1132,6 +1193,9 @@ Svga3VlknStatus svga3_vlkn_device_set_vram(Svga3VlknDevice *dev, void *hva, uint
 {
     if (!dev || !dev->guestMem) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
+    const auto &current = dev->guestMem->getVram();
+    if (current.hva != hva || current.gpa != gpa || current.size != size)
+        svga3_vlkn::svga3_gb_finish_uploads(dev);   // MOB pages may lie in it
     const uint8_t *previous = dev->guestMem->getVram().hva;
     const size_t previousSize = dev->guestMem->getVram().size;
     const auto status = dev->guestMem->setVram(hva, gpa, size);
@@ -1260,6 +1324,7 @@ Svga3VlknStatus svga3_vlkn_guest_write(
 {
     if (!dev || !dev->guestMem) return SVGA3_VLKN_ERROR_INVALID_PARAM;
     std::lock_guard<std::mutex> lock(dev->mutex);
+    if (const auto pending = svga3_vlkn::svga3_gb_finish_uploads(dev); pending != SVGA3_VLKN_SUCCESS) return pending;
     return dev->guestMem->writeGuest(ptr, srcHost, size);
 }
 

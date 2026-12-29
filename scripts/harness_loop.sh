@@ -77,6 +77,7 @@ ICD_FREE_SUITES=( test_translator_novulkan test_preload_fifo test_preload_fence 
 LAVAPIPE_SUITES=(
     test_draw_submissions
     test_submissions
+    test_resize_churn
     test_buffer_ordering
     test_gb_objects
     test_dx_path
