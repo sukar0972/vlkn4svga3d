@@ -122,11 +122,12 @@ void VlknBackend::shutdown() {
     cleanupRetiredImages();
     if (m_device && m_measurePerformance) {
         const auto &c = m_performanceCounters;
-        log_msg("[libqemu_svga3d] Performance totals: presents=%llu readback_bytes=%llu copy_bytes=%llu copy_calls=%llu submissions=%llu queue_wait_ns=%llu identical_shaders=%llu\n",
+        log_msg("[libqemu_svga3d] Performance totals: presents=%llu readback_bytes=%llu copy_bytes=%llu copy_calls=%llu submissions=%llu queue_wait_ns=%llu identical_shaders=%llu dx_pipelines=%llu dx_framebuffers=%llu\n",
                 (unsigned long long)c.presentationCalls, (unsigned long long)c.readbackBytes,
                 (unsigned long long)c.framebufferCopyBytes, (unsigned long long)c.framebufferCopyCalls,
                 (unsigned long long)c.queueSubmissions, (unsigned long long)c.queueWaitNanoseconds,
-                (unsigned long long)c.identicalShaderDefinitions);
+                (unsigned long long)c.identicalShaderDefinitions,
+                (unsigned long long)c.dxPipelineCreations, (unsigned long long)c.dxFramebufferCreations);
     }
     cleanupRetiredBuffers(true);
     cleanupRetiredObjects(true);
@@ -312,14 +313,11 @@ Svga3VlknStatus VlknBackend::prepareDxDraw()
     return SVGA3_VLKN_SUCCESS;
 }
 
-VkFramebuffer VlknBackend::getDxFramebuffer(const VkFramebufferCreateInfo &info)
+VkFramebuffer VlknBackend::getDxFramebuffer(const VkFramebufferCreateInfo &info,
+                                            const std::array<VkImageView, 9> &views)
 {
-    std::array<VkImageView, 9> views{};
-    if (info.attachmentCount > views.size()) return VK_NULL_HANDLE;
-    std::copy_n(info.pAttachments, info.attachmentCount, views.begin());
     auto found = std::find_if(m_dxFramebuffers.begin(), m_dxFramebuffers.end(), [&](const auto &entry) {
-        return entry.renderPass == info.renderPass && entry.views == views &&
-               entry.width == info.width && entry.height == info.height;
+        return entry.views == views && entry.width == info.width && entry.height == info.height;
     });
     if (found != m_dxFramebuffers.end()) {
         const auto handle = found->handle;
@@ -335,7 +333,7 @@ VkFramebuffer VlknBackend::getDxFramebuffer(const VkFramebufferCreateInfo &info)
         retireFramebuffer(m_dxFramebuffers.front().handle);
         m_dxFramebuffers.erase(m_dxFramebuffers.begin());
     }
-    m_dxFramebuffers.push_back({info.renderPass, views, info.width, info.height, handle});
+    m_dxFramebuffers.push_back({views, info.width, info.height, handle});
     if (m_measurePerformance) ++m_performanceCounters.dxFramebufferCreations;
     return handle;
 }
@@ -358,12 +356,6 @@ void VlknBackend::retireCachedPipeline(VkPipeline pipeline, VkPipelineLayout lay
                                        VkRenderPass renderPass, uint64_t serial, VkDescriptorSetLayout pushLayout)
 {
     if (!pipeline) return;
-    auto first = std::remove_if(m_dxFramebuffers.begin(), m_dxFramebuffers.end(), [&](const auto &entry) {
-        if (entry.renderPass != renderPass) return false;
-        retireFramebuffer(entry.handle);
-        return true;
-    });
-    m_dxFramebuffers.erase(first, m_dxFramebuffers.end());
     if (serial <= m_completedSubmissionSerial) {
         m_dispatch.vkDestroyPipeline(m_device, pipeline, nullptr);
         m_dispatch.vkDestroyPipelineLayout(m_device, layout, nullptr);
