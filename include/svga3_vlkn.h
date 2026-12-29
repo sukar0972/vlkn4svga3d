@@ -116,6 +116,27 @@ Svga3VlknStatus svga3_vlkn_device_set_async_fences(Svga3VlknDevice *dev, bool en
  * once everything submitted so far has completed, or -1 when it already has.
  * The caller owns and closes fd. Its status is negative on GPU error. */
 Svga3VlknStatus svga3_vlkn_device_export_completion_fd(Svga3VlknDevice *dev, int *fd);
+/* Deferred DX occlusion queries, for hosts with asynchronous guest fences.
+ * END_QUERY then marks the guest's result PENDING instead of waiting for the
+ * GPU. The host must call complete_queries for the work behind a guest fence
+ * before it signals that fence, and should also poll (serial 0) while results
+ * are pending that no fence covers.
+ *
+ * The callback atomically replaces an aligned guest word if it still holds
+ * `expected`, so a late result cannot overwrite a query the guest has already
+ * restarted. It returns false if the word differs or is not RAM. It runs under
+ * core locks and must not reenter the device API. Registered RAM ranges do not
+ * use it. NULL turns deferral off, which is the default. */
+typedef bool (*Svga3VlknCompareExchange)(void *opaque, uint64_t gpa, uint32_t expected, uint32_t desired);
+Svga3VlknStatus svga3_vlkn_device_set_deferred_queries(Svga3VlknDevice *dev,
+                                                       Svga3VlknCompareExchange compareExchange, void *opaque);
+/* Serial of the last submission if any query result is still pending, else 0. */
+uint64_t svga3_vlkn_device_pending_query_serial(Svga3VlknDevice *dev);
+/* Waits for that submission, then writes every finished result to guest memory. */
+Svga3VlknStatus svga3_vlkn_device_complete_queries(Svga3VlknDevice *dev, uint64_t serial);
+/* Submits recorded work and waits up to timeoutNs for it. Returns true if all
+ * work has finished. For guests that read a result as soon as they submit. */
+bool svga3_vlkn_device_finishes_within(Svga3VlknDevice *dev, uint64_t timeoutNs);
 void             svga3_vlkn_get_stats(Svga3VlknDevice *dev, Svga3VlknStats *outStats);
 
 /*

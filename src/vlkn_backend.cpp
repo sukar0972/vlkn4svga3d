@@ -122,11 +122,12 @@ void VlknBackend::shutdown() {
     cleanupRetiredImages();
     if (m_device && m_measurePerformance) {
         const auto &c = m_performanceCounters;
-        log_msg("[libqemu_svga3d] Performance totals: presents=%llu readback_bytes=%llu copy_bytes=%llu copy_calls=%llu submissions=%llu queue_wait_ns=%llu identical_shaders=%llu\n",
+        log_msg("[libqemu_svga3d] Performance totals: presents=%llu readback_bytes=%llu copy_bytes=%llu copy_calls=%llu submissions=%llu queue_wait_ns=%llu identical_shaders=%llu dx_pipelines=%llu dx_framebuffers=%llu\n",
                 (unsigned long long)c.presentationCalls, (unsigned long long)c.readbackBytes,
                 (unsigned long long)c.framebufferCopyBytes, (unsigned long long)c.framebufferCopyCalls,
                 (unsigned long long)c.queueSubmissions, (unsigned long long)c.queueWaitNanoseconds,
-                (unsigned long long)c.identicalShaderDefinitions);
+                (unsigned long long)c.identicalShaderDefinitions,
+                (unsigned long long)c.dxPipelineCreations, (unsigned long long)c.dxFramebufferCreations);
     }
     cleanupRetiredBuffers(true);
     cleanupRetiredObjects(true);
@@ -170,6 +171,8 @@ void VlknBackend::shutdown() {
     }
     m_fallbackSize = 0;
 
+    if (m_idleFence) m_dispatch.vkDestroyFence(m_device, m_idleFence, nullptr);
+    m_idleFence = VK_NULL_HANDLE;
     if (m_completionFence) m_dispatch.vkDestroyFence(m_device, m_completionFence, nullptr);
     m_completionFence = VK_NULL_HANDLE;
     m_getFenceFd = nullptr;
@@ -228,22 +231,20 @@ Svga3VlknStatus VlknBackend::waitIdle() {
     if (m_boundedWaits) {
         // The marker covers command buffers and any pending empty export
         // submissions. vkDeviceWaitIdle has no deadline.
-        VkFence marker = VK_NULL_HANDLE;
-        VkFenceCreateInfo info{};
-        info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        result = m_dispatch.vkCreateFence(m_device, &info, nullptr, &marker);
+        if (m_idleFence) {
+            result = m_dispatch.vkResetFences(m_device, 1, &m_idleFence);
+        } else {
+            VkFenceCreateInfo info{};
+            info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+            result = m_dispatch.vkCreateFence(m_device, &info, nullptr, &m_idleFence);
+        }
+        if (result == VK_SUCCESS)
+            result = m_dispatch.vkQueueSubmit(m_queue, 0, nullptr, m_idleFence);
         if (result == VK_SUCCESS) {
-            result = m_dispatch.vkQueueSubmit(m_queue, 0, nullptr, marker);
-            if (result == VK_SUCCESS) {
-                result = waitForSubmission(marker);
-                // Keep a potentially in-flight marker alive on failure.
-                if (result == VK_SUCCESS)
-                    m_dispatch.vkDestroyFence(m_device, marker, nullptr);
-                else
-                    observeDeviceResult(VK_ERROR_DEVICE_LOST);
-            } else {
-                m_dispatch.vkDestroyFence(m_device, marker, nullptr);
-            }
+            result = waitForSubmission(m_idleFence);
+            // The marker may still be in flight after a failed wait. Losing
+            // the device keeps it from ever being reset or submitted again.
+            if (result != VK_SUCCESS) observeDeviceResult(VK_ERROR_DEVICE_LOST);
         }
     } else {
         result = m_dispatch.vkDeviceWaitIdle(m_device);
@@ -312,14 +313,11 @@ Svga3VlknStatus VlknBackend::prepareDxDraw()
     return SVGA3_VLKN_SUCCESS;
 }
 
-VkFramebuffer VlknBackend::getDxFramebuffer(const VkFramebufferCreateInfo &info)
+VkFramebuffer VlknBackend::getDxFramebuffer(const VkFramebufferCreateInfo &info,
+                                            const std::array<VkImageView, 9> &views)
 {
-    std::array<VkImageView, 9> views{};
-    if (info.attachmentCount > views.size()) return VK_NULL_HANDLE;
-    std::copy_n(info.pAttachments, info.attachmentCount, views.begin());
     auto found = std::find_if(m_dxFramebuffers.begin(), m_dxFramebuffers.end(), [&](const auto &entry) {
-        return entry.renderPass == info.renderPass && entry.views == views &&
-               entry.width == info.width && entry.height == info.height;
+        return entry.views == views && entry.width == info.width && entry.height == info.height;
     });
     if (found != m_dxFramebuffers.end()) {
         const auto handle = found->handle;
@@ -335,7 +333,7 @@ VkFramebuffer VlknBackend::getDxFramebuffer(const VkFramebufferCreateInfo &info)
         retireFramebuffer(m_dxFramebuffers.front().handle);
         m_dxFramebuffers.erase(m_dxFramebuffers.begin());
     }
-    m_dxFramebuffers.push_back({info.renderPass, views, info.width, info.height, handle});
+    m_dxFramebuffers.push_back({views, info.width, info.height, handle});
     if (m_measurePerformance) ++m_performanceCounters.dxFramebufferCreations;
     return handle;
 }
@@ -358,12 +356,6 @@ void VlknBackend::retireCachedPipeline(VkPipeline pipeline, VkPipelineLayout lay
                                        VkRenderPass renderPass, uint64_t serial, VkDescriptorSetLayout pushLayout)
 {
     if (!pipeline) return;
-    auto first = std::remove_if(m_dxFramebuffers.begin(), m_dxFramebuffers.end(), [&](const auto &entry) {
-        if (entry.renderPass != renderPass) return false;
-        retireFramebuffer(entry.handle);
-        return true;
-    });
-    m_dxFramebuffers.erase(first, m_dxFramebuffers.end());
     if (serial <= m_completedSubmissionSerial) {
         m_dispatch.vkDestroyPipeline(m_device, pipeline, nullptr);
         m_dispatch.vkDestroyPipelineLayout(m_device, layout, nullptr);
@@ -445,6 +437,41 @@ Svga3VlknStatus VlknBackend::prepareSubmissionSlot() {
         if (result != VK_SUCCESS) return SVGA3_VLKN_ERROR_DEVICE_LOST;
         slot.needsReset = false;
     }
+    return SVGA3_VLKN_SUCCESS;
+}
+
+const VlknBackend::SubmissionSlot *VlknBackend::pendingSubmission(uint64_t serial) const {
+    // Queue order: any later submission implies this one.
+    const SubmissionSlot *found = nullptr;
+    for (const auto &slot : m_submissions) {
+        if (slot.pending && slot.serial >= serial && (!found || slot.serial < found->serial)) found = &slot;
+    }
+    return found;
+}
+
+bool VlknBackend::submissionCompletesWithin(uint64_t serial, uint64_t timeoutNs) {
+    if (m_deviceLost || serial > m_lastSubmittedSerial) return false;
+    if (submissionComplete(serial)) return true;
+    const SubmissionSlot *found = pendingSubmission(serial);
+    if (!found) return false;
+    const auto wait = m_waitSubmissionFence ? m_waitSubmissionFence : m_dispatch.vkWaitForFences;
+    const VkResult result = wait(m_device, 1, &found->fence, VK_TRUE, timeoutNs);
+    observeDeviceResult(result);
+    if (result != VK_SUCCESS) return false;
+    advanceCompletedSerial(found->serial);
+    return true;
+}
+
+Svga3VlknStatus VlknBackend::waitSubmission(uint64_t serial) {
+    if (m_deviceLost) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    if (serial > m_lastSubmittedSerial) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    if (submissionComplete(serial)) return SVGA3_VLKN_SUCCESS;
+    const SubmissionSlot *found = pendingSubmission(serial);
+    if (!found) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    const VkResult result = waitForSubmission(found->fence);
+    observeDeviceResult(result);
+    if (result != VK_SUCCESS) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    advanceCompletedSerial(found->serial);
     return SVGA3_VLKN_SUCCESS;
 }
 
@@ -1145,6 +1172,11 @@ Svga3VlknStatus VlknBackend::initFallbackBuffer(size_t size) {
                                       &m_fallbackBuffer,
                                       &m_fallbackMemory);
     if (st != SVGA3_VLKN_SUCCESS) return st;
+    VkMemoryRequirements requirements{};
+    m_dispatch.vkGetBufferMemoryRequirements(m_device, m_fallbackBuffer, &requirements);
+    m_cachedBufferMemory = findMemoryType(requirements.memoryTypeBits,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+        VK_MEMORY_PROPERTY_HOST_CACHED_BIT) >= 0;
 
     void *mapped = nullptr;
     VkResult res = m_dispatch.vkMapMemory(m_device, m_fallbackMemory, 0, size, 0, &mapped);
@@ -1661,6 +1693,11 @@ void VlknBackend::retireImage(VkImage image, VkDeviceMemory memory, std::vector<
     }
     // Unused by any pending command: free now rather than at the next advance.
     if (m_recordingSerial <= m_completedSubmissionSerial) cleanupRetiredImages();
+}
+
+bool VlknBackend::hasRetiredMemory() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return !m_retiredImages.empty() || !m_retiredBuffers.empty();
 }
 
 bool VlknBackend::reclaimRetired() {

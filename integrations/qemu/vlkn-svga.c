@@ -93,12 +93,19 @@ struct VlknSvga {
     uint32_t irq_mask, irq_status;
     uint32_t completed_fence;
     bool has_completed_fence;
-    struct { int fd; uint32_t value; } fences[VLKN_SVGA_MAX_PENDING_FENCES];
+    struct { int fd; uint32_t value; uint64_t queries; } fences[VLKN_SVGA_MAX_PENDING_FENCES];
     unsigned fence_head, fence_count;
     int watched_fd;
     /* vmwgfx re-reads FIFO_FENCE when a fence interrupt arrives. Re-arm
      * interrupts while an enabled waiter can use the completed value. */
     QEMUTimer *fence_rearm;
+    /* DX query results are written when their work finishes: before the next
+     * guest fence is signalled, or from this timer if no fence follows. */
+    QEMUTimer *query_poll;
+    /* Some guests sleep on each query result right after submitting it. An
+     * interrupt and wakeup then cost more than waiting here for a moment.
+     * Set when the guest does that; counts down so that it has to repeat it. */
+    unsigned query_waits;
     /* Guest-backed objects (vlkn-dx): the guest reads 3D caps through
      * SVGA_REG_DEV_CAP and scans out through screen targets. */
     bool guest_backed;
@@ -117,6 +124,9 @@ struct VlknSvga {
 
 #define VLKN_SVGA_FENCE_REARM_MS 20
 #define VLKN_FENCE_TIMEOUT_MS 2000
+#define VLKN_QUERY_POLL_NS (1 * SCALE_MS)
+#define VLKN_QUERY_WAIT_NS (500 * SCALE_US)
+#define VLKN_QUERY_WAITS 32
 
 /* Callbacks run under the BQL. Only ordinary RAM is accessible: routing a
  * guest-supplied GMR through MMIO could reenter this device under core locks.
@@ -158,6 +168,23 @@ static bool guest_read(void *opaque, uint64_t gpa, void *dst, size_t size)
 static bool guest_write(void *opaque, uint64_t gpa, const void *src, size_t size)
 {
     return guest_transfer(opaque, gpa, (void *)src, size, true);
+}
+
+/* Used for query results, which race with the guest restarting the query. */
+static bool guest_compare_exchange(void *opaque, uint64_t gpa, uint32_t expected, uint32_t desired)
+{
+    VlknSvga *s = opaque;
+    RCU_READ_LOCK_GUARD();
+    hwaddr offset, length = sizeof(uint32_t);
+    MemoryRegion *mr = address_space_translate(pci_get_address_space(s->pci),
+        gpa, &offset, &length, true, MEMTXATTRS_UNSPECIFIED);
+    if (length < sizeof(uint32_t) || !memory_region_is_ram(mr) || memory_region_is_rom(mr)) return false;
+    uint32_t *word = (uint32_t *)((uint8_t *)memory_region_get_ram_ptr(mr) + offset);
+    if (!QEMU_PTR_IS_ALIGNED(word, sizeof(*word))) return false;
+    const uint32_t old = cpu_to_le32(expected);
+    if (qatomic_cmpxchg(word, old, cpu_to_le32(desired)) != old) return false;
+    memory_region_set_dirty(mr, offset, sizeof(*word));
+    return true;
 }
 
 static void *guest_map_readonly(void *opaque, uint64_t gpa, size_t size, bool write)
@@ -277,6 +304,41 @@ static bool sync_file_completed(int fd)
 #endif
 }
 
+/* The guest reads query results once their fence has passed. */
+static bool complete_queries(VlknSvga *s, uint64_t serial)
+{
+    if (!serial || svga3_vlkn_device_complete_queries(s->device, serial) == SVGA3_VLKN_SUCCESS) return true;
+    fence_fault(s, "query results could not be read");
+    return false;
+}
+
+static bool queries_need_poll(VlknSvga *s)
+{
+    if (!s->query_poll || s->fence_fault) return false;
+    const uint64_t pending = svga3_vlkn_device_pending_query_serial(s->device);
+    if (!pending) return false;
+    const unsigned newest = (s->fence_head + s->fence_count - 1) % VLKN_SVGA_MAX_PENDING_FENCES;
+    return !s->fence_count || s->fences[newest].queries < pending;
+}
+
+static void poll_queries(void *opaque)
+{
+    VlknSvga *s = opaque;
+    if (!queries_need_poll(s)) return;
+    if (svga3_vlkn_device_complete_queries(s->device, 0) != SVGA3_VLKN_SUCCESS) {
+        fence_fault(s, "query results could not be read");
+        return;
+    }
+    if (queries_need_poll(s))
+        timer_mod(s->query_poll, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + VLKN_QUERY_POLL_NS);
+}
+
+static void watch_queries(VlknSvga *s)
+{
+    if (queries_need_poll(s) && !timer_pending(s->query_poll))
+        timer_mod(s->query_poll, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + VLKN_QUERY_POLL_NS);
+}
+
 typedef enum VlknFenceWait {
     VLKN_FENCE_POLL,
     VLKN_FENCE_WAIT_ONE,
@@ -311,9 +373,11 @@ static void retire_fences(VlknSvga *s, VlknFenceWait mode)
             s->watched_fd = -1;
         }
         close(fd);
+        const uint64_t queries = s->fences[s->fence_head].queries;
         value = s->fences[s->fence_head].value;
         s->fence_head = (s->fence_head + 1) % VLKN_SVGA_MAX_PENDING_FENCES;
         s->fence_count--;
+        if (!complete_queries(s, queries)) break;
         retired = true;
     }
     if (retired) signal_fence(s, value);
@@ -346,22 +410,28 @@ static bool queue_fence(VlknSvga *s, uint32_t value)
         retire_fences(s, VLKN_FENCE_WAIT_ONE);
         if (s->fence_fault) return false;
     }
+    if (s->query_waits && svga3_vlkn_device_pending_query_serial(s->device)) {
+        const bool finished = svga3_vlkn_device_finishes_within(s->device, VLKN_QUERY_WAIT_NS);
+        s->query_waits = finished ? s->query_waits - 1 : 0;
+    }
     int fd = -1;
     if (svga3_vlkn_device_export_completion_fd(s->device, &fd) != SVGA3_VLKN_SUCCESS) {
         fence_fault(s, "fence export failed");
         return false;
     }
+    const uint64_t queries = svga3_vlkn_device_pending_query_serial(s->device);
     if (fd < 0) {
         // Older empty export submissions may still be pending even after
         // all tracked rendering slots finish. Verify them under one deadline.
         retire_fences(s, VLKN_FENCE_WAIT_ALL);
-        if (s->fence_fault) return false;
+        if (s->fence_fault || !complete_queries(s, queries)) return false;
         signal_fence(s, value);
         return true;
     }
     unsigned tail = (s->fence_head + s->fence_count) % VLKN_SVGA_MAX_PENDING_FENCES;
     s->fences[tail].fd = fd;
     s->fences[tail].value = value;
+    s->fences[tail].queries = queries;
     s->fence_count++;
     watch_oldest_fence(s);
     return true;
@@ -377,6 +447,11 @@ void vlkn_svga_set_async_fences(VlknSvga *s, bool enabled)
     s->async_fences = enabled;
     if (enabled && !s->fence_rearm)
         s->fence_rearm = timer_new_ms(QEMU_CLOCK_VIRTUAL, fence_rearm, s);
+    if (enabled && !s->query_poll)
+        s->query_poll = timer_new_ns(QEMU_CLOCK_VIRTUAL, poll_queries, s);
+    if (svga3_vlkn_device_set_deferred_queries(s->device, enabled ? guest_compare_exchange : NULL, s) !=
+            SVGA3_VLKN_SUCCESS)
+        fence_fault(s, "could not change query completion");
 }
 
 uint32_t vlkn_svga_irq_status(VlknSvga *s)
@@ -409,6 +484,9 @@ void vlkn_svga_reg_write(VlknSvga *s, uint32_t reg, uint32_t value)
     }
     if (reg == SVGA_REG_IRQMASK) {
         uint32_t newly_enabled = value & ~s->irq_mask;
+        /* With one fence outstanding, that is the one the guest waits for. */
+        if ((newly_enabled & VLKN_SVGA_FENCE_IRQS) && s->fence_count == 1 && s->fences[s->fence_head].queries)
+            s->query_waits = VLKN_QUERY_WAITS;
         s->irq_mask = value;
         /* A fence can retire before vmwgfx acknowledges stale status and
          * enables its goal interrupt. Re-evaluate the goal on enable. */
@@ -499,6 +577,7 @@ void vlkn_svga_free(VlknSvga *s)
     }
     discard_fences(s);
     if (s->fence_rearm) timer_free(s->fence_rearm);
+    if (s->query_poll) timer_free(s->query_poll);
     migrate_del_blocker(&s->migration_blocker);
     if (!release_scanout(s, false)) {
         /* Keep the renderer's Pixman reference if a timed-out submission
@@ -521,8 +600,10 @@ void vlkn_svga_reset(VlknSvga *s)
     s->command_context_enabled = false;
     discard_fences(s);
     if (s->fence_rearm) timer_del(s->fence_rearm);
+    if (s->query_poll) timer_del(s->query_poll);
     s->irq_mask = s->irq_status = 0;
     s->has_completed_fence = false;
+    s->query_waits = 0;
     update_irq(s);
     if (svga3_vlkn_device_reset(s->device) == SVGA3_VLKN_SUCCESS &&
         release_scanout(s, true)) {
@@ -1113,6 +1194,7 @@ static void submit_command_buffer(VlknSvga *s, uint32_t low)
                             fence_fault(s, "Vulkan command buffer submission failed");
                             status = VLKN_CB_SUBMISSION_ERROR;
                         }
+                        watch_queries(s);
                         vlkn_svga_deliver_presents(s);
                     }
                 }

@@ -1211,6 +1211,23 @@ Svga3VlknStatus VlknSurface::dmaPackedDepth(bool upload, uint32_t mipLevel,
     const bool dxDepth24 = m_svgaFormat == SVGA3D_R24G8_TYPELESS || m_svgaFormat == SVGA3D_D24_UNORM_S8_UINT;
     const size_t texelBytes = depth32Stencil ? 8 : 4;
     const size_t stride = guestStride ? guestStride : size_t(area.w) * texelBytes;
+    /* New depth buffers are bound to zeroed pages. Zero is depth 0, stencil 0
+     * in every packed format, so a clear stores the same texels without the
+     * conversion and without waiting for a temporary buffer. */
+    const size_t guestBytes = pixels * texelBytes;
+    const auto *texels = static_cast<const uint8_t*>(guestData);
+    if (upload && pixels && m_mipLevels == 1 && m_arrayLayers == 1 && !isVolumeImage() &&
+        area.w == mip.width && area.h == mip.height && stride == size_t(area.w) * texelBytes &&
+        !texels[0] && !memcmp(texels, texels + 1, guestBytes - 1)) {
+        const VkCommandBuffer cb = m_backend->getActiveCommandBuffer();
+        if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+        transitionLayout(cb, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        const VkClearDepthStencilValue zero{};
+        const VkImageSubresourceRange range{nativeAspectMask(), 0, 1, 0, 1};
+        m_backend->dispatch().vkCmdClearDepthStencilImage(cb, m_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                                          &zero, 1, &range);
+        return SVGA3_VLKN_SUCCESS;
+    }
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     auto st = m_backend->createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
@@ -1315,6 +1332,241 @@ Svga3VlknStatus VlknSurface::dmaPackedDepth(bool upload, uint32_t mipLevel,
     return st;
 }
 
+void VlknSurface::dropCompletedPatches()
+{
+    const uint64_t completed = m_backend->completedSubmissionSerial();
+    while (!m_patches.empty() && m_patches.front().serial <= completed) m_patches.pop_front();
+}
+
+bool VlknSurface::overlapsPatch(size_t offset, size_t size) const
+{
+    return std::any_of(m_patches.begin(), m_patches.end(), [&](const BufferPatch &patch) {
+        return patch.offset < offset + size && offset < patch.offset + patch.size;
+    });
+}
+
+void VlknSurface::readCurrent(size_t offset, void *out, size_t size) const
+{
+    memcpy(out, static_cast<const uint8_t *>(m_bufferMapped) + offset, size);
+    /* The GPU may not have written these bytes yet. Oldest first, so the
+     * newest patch wins. */
+    for (const auto &patch : m_patches) {
+        const size_t begin = std::max(offset, patch.offset);
+        const size_t end = std::min(offset + size, patch.offset + patch.size);
+        if (begin < end)
+            memcpy(static_cast<uint8_t *>(out) + (begin - offset), patch.data + (begin - patch.offset), end - begin);
+    }
+}
+
+const uint8_t *VlknSurface::currentBytes(size_t offset, size_t size, std::vector<uint8_t> &scratch) const
+{
+    if (!overlapsPatch(offset, size)) return static_cast<const uint8_t *>(m_bufferMapped) + offset;
+    scratch.resize(size);
+    readCurrent(offset, scratch.data(), size);
+    return scratch.data();
+}
+
+/* Move to a new allocation, leaving the old one to recorded commands. The
+ * caller fills [begin, end); the rest keeps its contents when `preserve`.
+ * Both stay charged to the budget until the old one is retired. */
+bool VlknSurface::renameBuffer(size_t begin, size_t end, bool preserve)
+{
+    auto &budgets = m_backend->resourceBudgets();
+    if (!budgets.tryReserveSurfaceBytes(m_bufferSize)) return false;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    void *mapped = nullptr;
+    const auto status = m_backend->createBuffer(
+        m_bufferSize,
+        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+        VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+        (m_svgaFormat == SVGA3D_BUFFER ? VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT : 0) |
+        (supportsStreamOutput() ? VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT : 0),
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        &buffer, &memory);
+    if (status != SVGA3_VLKN_SUCCESS ||
+        m_backend->dispatch().vkMapMemory(m_backend->device(), memory, 0, m_bufferSize, 0, &mapped) != VK_SUCCESS) {
+        if (buffer || memory) m_backend->destroyBuffer(buffer, memory);
+        budgets.releaseSurfaceBytes(m_bufferSize);
+        return false;
+    }
+    if (preserve) {
+        readCurrent(0, mapped, begin);
+        readCurrent(end, static_cast<uint8_t *>(mapped) + end, m_bufferSize - end);
+    }
+    m_backend->retireBuffer(m_buffer, m_bufferMemory, m_bufferMapped, m_lastBoundDrawSerial, m_bufferSize);
+    m_buffer = buffer;
+    m_bufferMemory = memory;
+    m_bufferMapped = mapped;
+    m_lastBoundDrawSerial = 0;
+    m_patches.clear();
+    return true;
+}
+
+/* Change bytes that recorded commands may still read, by copying on the GPU
+ * in command order: earlier draws see the old bytes, later commands the new
+ * ones. Guests commonly resend a whole buffer to change a few bytes, so only
+ * what differs is copied. Returns OUT_OF_MEMORY, having changed nothing, when
+ * a new allocation suits the upload better. */
+Svga3VlknStatus VlknSurface::patchBuffer(size_t offset, size_t size, const BufferSource &read)
+{
+    if (m_backend->prefersBufferRename(m_bufferSize)) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+    constexpr size_t maxEdits = 16, maxPatches = 64;
+    constexpr size_t chunkBytes = 32 * 1024, pageBytes = 4096, lineBytes = 64;
+    const size_t maxBytes = std::clamp<size_t>(m_bufferSize / 4, 64 * 1024, 1024 * 1024);
+    /* Comparing against uncached memory costs more than it saves. */
+    const bool compare = m_backend->hasCachedBufferMemory();
+    if (!compare && size > maxBytes) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+
+    std::array<VkBufferCopy, maxEdits> edits;   /* srcOffset is relative to `bytes` */
+    size_t count = 0, kept = 0;
+    std::unique_ptr<uint8_t[]> bytes(new uint8_t[std::min(size, maxBytes + chunkBytes)]);
+    std::vector<uint8_t> scratch;
+    for (size_t done = 0, chunk; done < size; done += chunk) {
+        chunk = std::min(chunkBytes, size - done);
+        const uint8_t *incoming = bytes.get() + kept;
+        const auto status = read(done, bytes.get() + kept, chunk);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+        const uint8_t *current = compare ? currentBytes(offset + done, chunk, scratch) : nullptr;
+        for (size_t page = 0; page < chunk; page += pageBytes) {
+            size_t begin = page, end = std::min(page + pageBytes, chunk);
+            if (compare) {
+                const auto same = [&](size_t at, size_t length) { return !memcmp(incoming + at, current + at, length); };
+                if (same(begin, end - begin)) continue;
+                while (end - begin > lineBytes && same(begin, lineBytes)) begin += lineBytes;
+                while (end - begin > lineBytes && same(end - lineBytes, lineBytes)) end -= lineBytes;
+            }
+            const size_t length = end - begin, target = offset + done + begin;
+            if (kept + length > maxBytes) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+            if (count && edits[count - 1].dstOffset + edits[count - 1].size == target) {
+                edits[count - 1].size += length;
+            } else {
+                /* The limit on pending patches bounds what readers walk. */
+                if (count == maxEdits || m_patches.size() + count == maxPatches)
+                    return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+                edits[count++] = {kept, target, length};
+            }
+            memmove(bytes.get() + kept, incoming + begin, length);
+            kept += length;
+        }
+    }
+    if (!count) return SVGA3_VLKN_SUCCESS;
+
+    std::lock_guard<std::mutex> lock(m_backend->stagingMutex());
+    const VkDeviceSize staging = m_backend->stagingAlloc(kept);
+    if (staging == VlknBackend::kStagingAllocFailed) return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+    m_backend->endActiveRenderPass();
+    const VkCommandBuffer cb = m_backend->getActiveCommandBuffer();
+    if (!cb) return SVGA3_VLKN_ERROR_DEVICE_LOST;
+    const uint64_t serial = m_backend->recordingSerial();
+    const auto *data = static_cast<const uint8_t *>(memcpy(m_backend->stagingMappedAt(staging), bytes.get(), kept));
+    for (size_t i = 0; i < count; ++i) {
+        m_patches.push_back({serial, size_t(edits[i].dstOffset), size_t(edits[i].size), data + edits[i].srcOffset});
+        edits[i].srcOffset += staging;
+    }
+    const auto &vk = m_backend->dispatch();
+    VkBufferMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+    barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.buffer = m_buffer;
+    barrier.offset = edits[0].dstOffset;
+    barrier.size = edits[count - 1].dstOffset + edits[count - 1].size - barrier.offset;
+    vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            0, 0, nullptr, 1, &barrier, 0, nullptr);
+    vk.vkCmdCopyBuffer(cb, m_backend->stagingBuffer(), m_buffer, uint32_t(count), edits.data());
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT |
+                            VK_ACCESS_HOST_READ_BIT | VK_ACCESS_HOST_WRITE_BIT;
+    vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+                            0, 0, nullptr, 1, &barrier, 0, nullptr);
+    /* Until the copy completes, a direct CPU write here would race it. */
+    markBoundRangeForDraw(serial, barrier.offset, barrier.size);
+    invalidateIndexBounds();
+    return SVGA3_VLKN_SUCCESS;
+}
+
+Svga3VlknStatus VlknSurface::uploadBuffer(size_t offset, size_t size, const BufferSource &read)
+{
+    if (size > SVGA3_MAX_DMA_BYTES || offset > SVGA3_MAX_DMA_BYTES - size) {
+        log_msg("[libqemu_svga3d] uploadBuffer error: range %zu+%zu exceeds max %zu (sid=%u)\n",
+                offset, size, SVGA3_MAX_DMA_BYTES, m_sid);
+        return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    }
+    const size_t end = offset + size;
+    if (end > m_bufferSize) {
+        const auto status = ensureBufferSize(end);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
+    if (!m_buffer || !m_bufferMemory) return SVGA3_VLKN_ERROR_INVALID_PARAM;
+    /* Bytes written by copies and stream output are known only once done. */
+    if (m_lastGpuBufferWrite > m_backend->completedSubmissionSerial()) {
+        const auto status = m_backend->flushCommandBuffer();
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
+    dropCompletedPatches();
+    if (!m_bufferMapped &&
+        m_backend->dispatch().vkMapMemory(m_backend->device(), m_bufferMemory, 0, m_bufferSize, 0,
+                                          &m_bufferMapped) != VK_SUCCESS) {
+        m_bufferMapped = nullptr;
+        log_msg("[libqemu_svga3d] uploadBuffer error: vkMapMemory failed (sid=%u, bufSize=%zu)\n", m_sid, m_bufferSize);
+        return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
+    }
+
+    /* The part of the upload that pending commands use. An unsynchronized
+     * upload promises to avoid the guest's draws, but the guest does not
+     * know about our own pending patches. */
+    size_t usedBegin = end, usedEnd = end;
+    if (m_lastBoundDrawSerial > m_backend->completedSubmissionSerial()) {
+        size_t first = 0, last = m_bufferSize;
+        if (m_uploadUnsynchronized) {
+            first = m_bufferSize;
+            last = 0;
+            for (const auto &patch : m_patches) {
+                first = std::min(first, patch.offset);
+                last = std::max(last, patch.offset + patch.size);
+            }
+        } else if (m_boundRangeEnd) {
+            first = m_boundRangeStart;
+            last = m_boundRangeEnd;
+        }
+        first = std::max(first, offset);
+        last = std::min(last, end);
+        if (first < last) {
+            usedBegin = first;
+            usedEnd = last;
+        }
+    }
+    if (usedBegin < usedEnd) {
+        auto status = patchBuffer(usedBegin, usedEnd - usedBegin, [&](size_t at, void *out, size_t bytes) {
+            return read(usedBegin - offset + at, out, bytes);
+        });
+        if (status == SVGA3_VLKN_ERROR_OUT_OF_MEMORY) {
+            /* Without room for a new allocation, wait and write in place. */
+            if (!renameBuffer(offset, end, !m_uploadDiscard)) {
+                status = m_backend->flushCommandBuffer();
+                if (status != SVGA3_VLKN_SUCCESS) return status;
+                dropCompletedPatches();
+            }
+            usedBegin = usedEnd = end;
+        } else if (status != SVGA3_VLKN_SUCCESS) {
+            return status;
+        }
+    }
+
+    /* The CPU writes the rest directly. */
+    if (usedBegin == offset && usedEnd == end) return SVGA3_VLKN_SUCCESS;
+    invalidateIndexBounds();
+    auto *mapped = static_cast<uint8_t *>(m_bufferMapped);
+    if (offset < usedBegin) {
+        const auto status = read(0, mapped + offset, usedBegin - offset);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
+    return usedEnd < end ? read(usedEnd - offset, mapped + usedEnd, end - usedEnd) : SVGA3_VLKN_SUCCESS;
+}
+
 Svga3VlknStatus VlknSurface::dmaUpload(uint32_t mipLevel,
                                       const SVGA3dBox *box,
                                       const void *guestData,
@@ -1340,87 +1592,11 @@ Svga3VlknStatus VlknSurface::dmaUpload(uint32_t mipLevel,
                           (m_height <= 1 && m_depth <= 1 && (bw > mip.width || (bx + bw) > mip.width));
 
     if (isLinearBuffer) {
-        uint64_t offset64 = bx;
-        uint64_t len64 = bw;
-        uint64_t end64 = offset64 + len64;
-        if (end64 > m_bufferSize) {
-            if (end64 > SVGA3_MAX_DMA_BYTES) {
-                log_msg("[libqemu_svga3d] dmaUpload error: linear range %lu exceeds max %lu (sid=%u)\n",
-                        (unsigned long)end64, (unsigned long)SVGA3_MAX_DMA_BYTES, m_sid);
-                return SVGA3_VLKN_ERROR_INVALID_PARAM;
-            }
-            Svga3VlknStatus ensSt = ensureBufferSize((size_t)end64);
-            if (ensSt != SVGA3_VLKN_SUCCESS) return ensSt;
-        }
-        uint32_t offset = bx;
-        size_t len = bw;
-        if (!m_buffer || !m_bufferMemory) return SVGA3_VLKN_ERROR_INVALID_PARAM;
-
-        if (m_lastGpuBufferWrite > m_backend->completedSubmissionSerial()) {
-            const auto status = m_backend->flushCommandBuffer();
-            if (status != SVGA3_VLKN_SUCCESS) return status;
-        }
-        /* Preserve recorded vertices/indices without a queue-idle per upload.
-         * Charge both allocations until the retired one is completed. An
-         * unsynchronized upload promises not to touch data in use, so it is
-         * written in place; a discarding one needs no old contents. */
-        const bool overlapsDraw = !m_boundRangeEnd || (offset < m_boundRangeEnd &&
-                                                       offset + len > m_boundRangeStart);
-        if (m_lastBoundDrawSerial > m_backend->completedSubmissionSerial() &&
-            overlapsDraw && !m_uploadUnsynchronized) {
-            const bool reserved = m_backend->resourceBudgets().tryReserveSurfaceBytes(m_bufferSize);
-            VkBuffer newBuffer = VK_NULL_HANDLE;
-            VkDeviceMemory newMemory = VK_NULL_HANDLE;
-            void *newMapped = nullptr;
-            Svga3VlknStatus st = reserved ? m_backend->createBuffer(
-                m_bufferSize,
-                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-                VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                (m_svgaFormat == SVGA3D_BUFFER ? VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT : 0) |
-                (supportsStreamOutput() ? VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT : 0),
-                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                &newBuffer, &newMemory) : SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
-            if (st == SVGA3_VLKN_SUCCESS && m_bufferMapped &&
-                m_backend->dispatch().vkMapMemory(m_backend->device(), newMemory, 0, m_bufferSize, 0, &newMapped) == VK_SUCCESS) {
-                // The incoming CPU write replaces this interval. Preserve
-                // only its prefix and suffix in the new allocation; recorded
-                // draws continue to use the untouched old allocation.
-                const size_t begin = std::min(size_t(offset), m_bufferSize);
-                const size_t end = begin + std::min(len, m_bufferSize-begin);
-                if (begin && !m_uploadDiscard) memcpy(newMapped, m_bufferMapped, begin);
-                if (end < m_bufferSize && !m_uploadDiscard)
-                    memcpy(static_cast<uint8_t *>(newMapped)+end,
-                           static_cast<const uint8_t *>(m_bufferMapped)+end, m_bufferSize-end);
-                m_backend->retireBuffer(m_buffer, m_bufferMemory, m_bufferMapped,
-                                       m_lastBoundDrawSerial, m_bufferSize);
-                m_buffer = newBuffer;
-                m_bufferMemory = newMemory;
-                m_bufferMapped = newMapped;
-                m_lastBoundDrawSerial = 0;
-                invalidateIndexBounds();
-            } else {
-                if (newBuffer || newMemory) m_backend->destroyBuffer(newBuffer, newMemory);
-                if (reserved) m_backend->resourceBudgets().releaseSurfaceBytes(m_bufferSize);
-                st = m_backend->flushCommandBuffer();
-                if (st != SVGA3_VLKN_SUCCESS) return st;
-            }
-        }
-
-        if (offset < m_bufferSize) {
-            if (!m_bufferMapped) {
-                m_backend->dispatch().vkMapMemory(m_backend->device(), m_bufferMemory, 0, m_bufferSize, 0, &m_bufferMapped);
-            }
-            if (m_bufferMapped) {
-                size_t copyLen = std::min(static_cast<size_t>(len), m_bufferSize - offset);
-                memcpy(static_cast<uint8_t*>(m_bufferMapped) + offset, guestData, copyLen);
-                invalidateIndexBounds();
-            } else {
-                log_msg("[libqemu_svga3d] dmaUpload error: vkMapMemory failed (sid=%u, bufSize=%zu)\n",
-                        m_sid, m_bufferSize);
-                return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
-            }
-        }
-        return SVGA3_VLKN_SUCCESS;
+        const auto *bytes = static_cast<const uint8_t *>(guestData);
+        return uploadBuffer(bx, bw, [bytes](size_t at, void *out, size_t size) {
+            memcpy(out, bytes + at, size);
+            return SVGA3_VLKN_SUCCESS;
+        });
     }
 
     const bool compressed = svga3_format_is_compressed(m_svgaFormat);
@@ -1844,17 +2020,17 @@ void VlknSurface::markBoundRangeForDraw(uint64_t serial, size_t offset, size_t s
     m_lastBoundDrawSerial = serial;
 }
 
-/* Min/max over the non-restart values of indices [first, end), noting
+/* Min/max over the non-restart values of `count` indices, noting
  * whether the restart value and any other value occur. Branch-free so the
  * compiler can vectorize it. */
 template <typename T>
-static void scanIndexRange(const uint8_t *base, uint64_t first, uint64_t end, uint32_t &minimum,
+static void scanIndexRange(const uint8_t *base, uint64_t count, uint32_t &minimum,
                            uint32_t &maximum, bool &hasCut, bool &hasOther)
 {
     constexpr T cut = std::numeric_limits<T>::max();
     T low = cut, high = 0;
     bool cutSeen = false, otherSeen = false;
-    for (uint64_t i = first; i < end; ++i) {
+    for (uint64_t i = 0; i < count; ++i) {
         T value;
         memcpy(&value, base + i * sizeof(T), sizeof(T));
         const bool isCut = value == cut;
@@ -1890,7 +2066,8 @@ Svga3VlknStatus VlknSurface::indexBounds(uint32_t offset, uint32_t count, uint32
         m_backend->dispatch().vkMapMemory(m_backend->device(), m_bufferMemory, 0,
                                             m_bufferSize, 0, &m_bufferMapped) != VK_SUCCESS)
         return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
-    const auto *base = static_cast<const uint8_t *>(m_bufferMapped);
+    dropCompletedPatches();
+    std::vector<uint8_t> scratch;
     const uint32_t cut = elementBytes == 2 ? UINT16_MAX : UINT32_MAX;
     constexpr uint64_t blockElements = 256;
     /* Legacy draws can grow the buffer, so the block count is checked too. */
@@ -1908,10 +2085,11 @@ Svga3VlknStatus VlknSurface::indexBounds(uint32_t offset, uint32_t count, uint32
     };
     auto scan = [&](uint64_t first, uint64_t end) {
         IndexBlock b;
+        const auto *base = currentBytes(first * elementBytes, (end - first) * elementBytes, scratch);
         if (elementBytes == 2)
-            scanIndexRange<uint16_t>(base, first, end, b.minimum, b.maximum, b.hasCut, b.hasOther);
+            scanIndexRange<uint16_t>(base, end - first, b.minimum, b.maximum, b.hasCut, b.hasOther);
         else
-            scanIndexRange<uint32_t>(base, first, end, b.minimum, b.maximum, b.hasCut, b.hasOther);
+            scanIndexRange<uint32_t>(base, end - first, b.minimum, b.maximum, b.hasCut, b.hasOther);
         return b;
     };
     const uint64_t first = offset / elementBytes, end = first + count;
@@ -1985,7 +2163,8 @@ Svga3VlknStatus VlknSurface::dmaDownload(uint32_t mipLevel,
                                                    m_bufferSize, 0, &m_bufferMapped) != VK_SUCCESS)
                 return SVGA3_VLKN_ERROR_DEVICE_LOST;
             copied = std::min(size_t(bw), m_bufferSize - bx);
-            memcpy(outGuestData, static_cast<const uint8_t*>(m_bufferMapped) + bx, copied);
+            dropCompletedPatches();
+            readCurrent(bx, outGuestData, copied);
         }
         memset(static_cast<uint8_t*>(outGuestData) + copied, 0, bw - copied);
         return SVGA3_VLKN_SUCCESS;
@@ -2173,6 +2352,12 @@ VlknSurfaceManager::~VlknSurfaceManager() {
     clear();
 }
 
+/* Destroyed surfaces keep their memory until the GPU is done with it. Wait for
+ * that before refusing a new surface; false if there is nothing to wait for. */
+bool VlknSurfaceManager::waitForRetiredMemory() {
+    return m_backend->hasRetiredMemory() && m_backend->waitIdle() == SVGA3_VLKN_SUCCESS;
+}
+
 Svga3VlknStatus VlknSurfaceManager::defineSurface(uint32_t sid,
                                                  uint32_t surfaceFlags,
                                                  SVGA3dSurfaceFormat format,
@@ -2191,12 +2376,17 @@ Svga3VlknStatus VlknSurfaceManager::defineSurface(uint32_t sid,
      * surfaces. */
     size_t needBytes = surf->budgetedBytes();
     const size_t extraBytes = needBytes > oldBytes ? needBytes - oldBytes : 0;
-    if (!m_backend->resourceBudgets().tryReserveSurfaceBytes(extraBytes)) {
+    if (!m_backend->resourceBudgets().tryReserveSurfaceBytes(extraBytes) &&
+        !(waitForRetiredMemory() && m_backend->resourceBudgets().tryReserveSurfaceBytes(extraBytes))) {
         log_msg("[libqemu_svga3d] defineSurface error: aggregate surface budget exhausted (%zu bytes, sid=%u)\n",
                 needBytes, sid);
         return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
     }
     Svga3VlknStatus st = surf->allocate();
+    if (st == SVGA3_VLKN_ERROR_OUT_OF_MEMORY && waitForRetiredMemory()) {
+        surf = std::make_unique<VlknSurface>(m_backend, sid, surfaceFlags, format, sizes, numSizes);
+        st = surf->allocate();
+    }
     if (st != SVGA3_VLKN_SUCCESS) {
         m_backend->resourceBudgets().releaseSurfaceBytes(extraBytes);
         return st;
@@ -2538,12 +2728,17 @@ Svga3VlknStatus VlknSurfaceManager::defineSurfaceV2(uint32_t sid,
     auto surf = std::make_unique<VlknSurface>(m_backend, sid, surfaceFlags, format, sizes, numSizes, multisampleCount, autogenFilter, arrayLayers);
     size_t needBytes = surf->budgetedBytes();
     const size_t extraBytes = needBytes > oldBytes ? needBytes - oldBytes : 0;
-    if (!m_backend->resourceBudgets().tryReserveSurfaceBytes(extraBytes)) {
+    if (!m_backend->resourceBudgets().tryReserveSurfaceBytes(extraBytes) &&
+        !(waitForRetiredMemory() && m_backend->resourceBudgets().tryReserveSurfaceBytes(extraBytes))) {
         log_msg("[libqemu_svga3d] defineSurfaceV2 error: aggregate surface budget exhausted (%zu bytes, sid=%u)\n",
                 needBytes, sid);
         return SVGA3_VLKN_ERROR_OUT_OF_MEMORY;
     }
     Svga3VlknStatus st = surf->allocate();
+    if (st == SVGA3_VLKN_ERROR_OUT_OF_MEMORY && waitForRetiredMemory()) {
+        surf = std::make_unique<VlknSurface>(m_backend, sid, surfaceFlags, format, sizes, numSizes, multisampleCount, autogenFilter, arrayLayers);
+        st = surf->allocate();
+    }
     if (st != SVGA3_VLKN_SUCCESS) {
         m_backend->resourceBudgets().releaseSurfaceBytes(extraBytes);
         return st;
@@ -2774,12 +2969,22 @@ Svga3VlknStatus VlknSurfaceManager::surfaceDMA(const SVGA3dGuestImage &guest,
                         totalBytes, SVGA3_MAX_DMA_BYTES, surf->sid());
                 return SVGA3_VLKN_ERROR_INVALID_PARAM;
             }
-            std::vector<uint8_t> staging(totalBytes);
-
             const bool packedMob = guest.ptr.gmrId != SVGA_GMR_FRAMEBUFFER &&
                                    (guest.ptr.gmrId & SVGA3_MOB_GMR_TAG) && guestStride == rowBytes;
             if (packedMob && endOffset > uint64_t(UINT32_MAX) + 1)
                 return SVGA3_VLKN_ERROR_INVALID_PARAM;
+            /* Read buffers straight from the MOB. Checking it first keeps a
+             * failed upload from changing part of the buffer. */
+            if (transfer == SVGA3D_WRITE_HOST_VRAM && packedMob && isLinearBuffer && rows == 1 && bd == 1 &&
+                guestMem->mobReadable(guest.ptr.gmrId & ~SVGA3_MOB_GMR_TAG, endOffset)) {
+                const auto status = surf->uploadBuffer(box.x, bw, [&](size_t at, void *out, size_t size) {
+                    return guestMem->readGuest({guest.ptr.gmrId, uint32_t(guestOffset + at)}, out, size);
+                });
+                if (status != SVGA3_VLKN_SUCCESS) return status;
+                continue;
+            }
+            std::vector<uint8_t> staging(totalBytes);
+
             if (transfer == SVGA3D_WRITE_HOST_VRAM) {
                 if (packedMob) {
                     const SVGAGuestPtr start{guest.ptr.gmrId, uint32_t(guestOffset)};

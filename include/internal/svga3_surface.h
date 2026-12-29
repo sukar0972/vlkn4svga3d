@@ -7,6 +7,9 @@
 
 #include "svga3_vlkn.h"
 #include "vlkn_backend.h"
+#include <array>
+#include <deque>
+#include <functional>
 #include <chrono>
 #include <map>
 #include <optional>
@@ -161,6 +164,11 @@ public:
                               const void *guestData,
                               size_t guestStride,
                               bool isLinear, uint32_t face = 0);
+    /* Reads bytes [at, at + size) of an upload into `out`. */
+    using BufferSource = std::function<Svga3VlknStatus(size_t at, void *out, size_t size)>;
+    /* Write [offset, offset + size) of the backing buffer. Earlier recorded
+     * commands keep the old bytes; later ones see the new. */
+    Svga3VlknStatus uploadBuffer(size_t offset, size_t size, const BufferSource &read);
     /* SURFACE_DMA suffix hints for the next buffer uploads. discard: prior
      * contents may be dropped. unsynchronized: the guest does not overwrite
      * data pending commands read, so no copy-on-write is needed. Either
@@ -235,6 +243,17 @@ private:
     VkDeviceMemory m_bufferMemory;
     void *m_bufferMapped = nullptr;
     bool m_uploadDiscard = false, m_uploadUnsynchronized = false;
+    /* A GPU-side write of `data` (kept in the staging buffer) that may not
+     * have reached the mapped bytes yet. CPU readers of this buffer must go
+     * through readCurrent() or currentBytes(), which apply these. */
+    struct BufferPatch { uint64_t serial; size_t offset, size; const uint8_t *data; };
+    std::deque<BufferPatch> m_patches;
+    void dropCompletedPatches();
+    bool overlapsPatch(size_t offset, size_t size) const;
+    void readCurrent(size_t offset, void *out, size_t size) const;
+    const uint8_t *currentBytes(size_t offset, size_t size, std::vector<uint8_t> &scratch) const;
+    bool renameBuffer(size_t begin, size_t end, bool preserve);
+    Svga3VlknStatus patchBuffer(size_t offset, size_t size, const BufferSource &read);
     size_t m_bufferSize;
     uint64_t m_lastBoundDrawSerial = 0, m_lastGpuBufferWrite = 0;
     size_t m_boundRangeStart = 0, m_boundRangeEnd = 0;
@@ -381,6 +400,7 @@ public:
     Svga3VlknStatus finishPresents(GuestMemoryManager *guestMem, size_t lo = 0, size_t hi = SIZE_MAX);
 
 private:
+    bool waitForRetiredMemory();
     /* A GPU access to framebuffer bytes [lo, hi) in flight; when `notify`,
      * `rect` is shown once it completes. */
     struct PendingPresent { uint64_t serial; SVGA3dCopyRect rect; size_t lo, hi; bool notify; };

@@ -150,6 +150,14 @@ and failed END/WAIT publishes FAILED when a guest result pointer is provided.
 Invalid guest result pointers return an error. `test_query_state`, included in
 `make test`, covers this policy and mock Vulkan readiness/stride handling.
 
+DX occlusion queries may be deferred by a host with asynchronous fences. END then
+publishes PENDING without waiting for the GPU, and the result is written once its
+draws have finished: before the next guest fence is signalled, or from a timer if
+no fence follows. A result replaces only PENDING, so it cannot overwrite a query
+the guest has restarted. Moving or destroying the destination delivers the result
+first. `test_dx_queries`, also in `make test`, covers this. Without deferral, END
+still waits.
+
 ## Continuous integration
 
 Every push and pull request runs the oracle/mock, preload FIFO/fence, DX,

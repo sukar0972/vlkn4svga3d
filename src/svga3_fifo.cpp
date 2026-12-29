@@ -47,6 +47,10 @@ Svga3VlknStatus processFifoPacket(Svga3VlknDevice *dev,
     if (traceFifo) {
         fprintf(stderr, "[fifo-trace] cmd=%u payloadSize=%zu\n", cmd, payloadSize);
     }
+    if (!dev->pendingUploads.empty() && !svga3_gb_allows_pending_uploads(cmd)) {
+        const auto status = svga3_gb_finish_uploads(dev);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
 
     switch (cmd) {
         case SVGA_3D_CMD_SURFACE_DEFINE: {

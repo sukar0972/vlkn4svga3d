@@ -104,8 +104,9 @@ static bool constant_epoch_regression() {
       SVGA3dBox middleVertex{12,0,0,12,1,1};
       const float movedVertex[]{10,10,0};
       ok &= svga3_vlkn_surface_dma_upload(d,2,0,&middleVertex,movedVertex,12)==SVGA3_VLKN_SUCCESS;
-      auto *mapped = static_cast<const uint8_t *>(d->surfaceMgr->getSurface(2)->bufferMapped());
-      ok &= mapped && !memcmp(mapped,positions,12) && !memcmp(mapped+12,movedVertex,12) &&
+      uint8_t mapped[36]{};
+      ok &= svga3_vlkn_surface_dma_download(d,2,0,nullptr,mapped,36)==SVGA3_VLKN_SUCCESS;
+      ok &= !memcmp(mapped,positions,12) && !memcmp(mapped+12,movedVertex,12) &&
           !memcmp(mapped+24,positions+6,12);
     }
     if (epoch == 2) {
@@ -695,7 +696,185 @@ static bool index_bounds_regression(uint32_t eb) {
   printf("%u-byte index bounds follow uploads, copies, growth and ID reuse: %s\n",eb,ok?"PASS":"FAIL");
   return ok;
 }
+static PFN_vkAllocateMemory realAllocateMemory;
+static unsigned allocationCount;
+static VkResult VKAPI_CALL countAllocateMemory(VkDevice device, const VkMemoryAllocateInfo *info,
+                                              const VkAllocationCallbacks *callbacks, VkDeviceMemory *memory) {
+  ++allocationCount;
+  return realAllocateMemory(device, info, callbacks, memory);
+}
+static void countAllocations(Svga3VlknDevice *d) {
+  realAllocateMemory = d->backend->dispatch().vkAllocateMemory;
+  d->backend->dispatch().vkAllocateMemory = countAllocateMemory;
+  allocationCount = 0;
+}
+// Each draw reads the same vertices and indices from large buffers that are
+// changed between draws, by a small upload or by resending every byte. Every
+// draw must see its own contents, without a new allocation per update.
+static bool interleaved_update_regression() {
+  Svga3VlknConfig cfg{}; cfg.enableValidationLayers=true;
+  auto *d=svga3_vlkn_device_create(&cfg); if (!d) return false;
+  constexpr uint32_t columns=16, bytes=1024*1024; // too large for prefersBufferRename()
+  bool ok=svga3_vlkn_context_create(d,1)==SVGA3_VLKN_SUCCESS;
+  SVGA3dSize target{columns,4,1}, buffer{bytes,1,1};
+  ok &= svga3_vlkn_surface_define(d,1,SVGA3D_SURFACE_HINT_RENDERTARGET,SVGA3D_A8R8G8B8,&target,1)==SVGA3_VLKN_SUCCESS;
+  ok &= svga3_vlkn_surface_define(d,2,SVGA3D_SURFACE_HINT_VERTEXBUFFER,SVGA3D_BUFFER,&buffer,1)==SVGA3_VLKN_SUCCESS;
+  ok &= svga3_vlkn_surface_define(d,3,SVGA3D_SURFACE_HINT_INDEXBUFFER,SVGA3D_BUFFER,&buffer,1)==SVGA3_VLKN_SUCCESS;
+  ok &= svga3_vlkn_context_set_render_target(d,1,SVGA3D_RT_COLOR0,1,0,0)==SVGA3_VLKN_SUCCESS;
+  SVGA3dRect viewport{0,0,columns,4};
+  ok &= svga3_vlkn_context_set_viewport(d,1,&viewport)==SVGA3_VLKN_SUCCESS;
+  ok &= svga3_vlkn_context_set_render_state(d,1,SVGA3D_RS_CULLMODE,SVGA3D_FACE_NONE)==SVGA3_VLKN_SUCCESS;
+  const uint32_t vs[]{0xfffe0300,31u|(2u<<24),0x80000000,DST(1,0),
+    31u|(2u<<24),0x80000000,DST(6,0),1u|(2u<<24),DST(6,0),SRC(1,0),0xffff};
+  const uint32_t ps[]{0xffff0300,1u|(2u<<24),DST(8,0),SRC(2,0),0xffff};
+  ok &= svga3_vlkn_context_define_shader(d,1,1,SVGA3D_SHADERTYPE_VS,vs,sizeof(vs)/4)==SVGA3_VLKN_SUCCESS;
+  ok &= svga3_vlkn_context_define_shader(d,1,1,SVGA3D_SHADERTYPE_PS,ps,sizeof(ps)/4)==SVGA3_VLKN_SUCCESS;
+  ok &= svga3_vlkn_context_set_shader(d,1,SVGA3D_SHADERTYPE_VS,1)==SVGA3_VLKN_SUCCESS;
+  ok &= svga3_vlkn_context_set_shader(d,1,SVGA3D_SHADERTYPE_PS,1)==SVGA3_VLKN_SUCCESS;
+  SVGA3dVertexDecl decl{}; decl.identity.type=SVGA3D_DECLTYPE_FLOAT3; decl.identity.usage=SVGA3D_DECLUSAGE_POSITION; decl.array={2,0,12};
+  SVGA3dPrimitiveRange range{}; range.primType=SVGA3D_PRIMITIVE_TRIANGLELIST;
+  range.primitiveCount=2; range.indexArray={3,0,4}; range.indexWidth=4;
+  std::vector<uint8_t> vertices(bytes), indices(bytes);
+  for (uint32_t i=0;i<bytes;++i) { vertices[i]=uint8_t(i*31); indices[i]=uint8_t(i*17); }
+  SVGA3dBox all{0,0,0,bytes,1,1};
+  ok &= svga3_vlkn_surface_dma_upload(d,2,0,&all,vertices.data(),bytes)==SVGA3_VLKN_SUCCESS;
+  ok &= svga3_vlkn_surface_dma_upload(d,3,0,&all,indices.data(),bytes)==SVGA3_VLKN_SUCCESS;
+  for (const bool resendAll : {false,true}) {
+    ok &= svga3_vlkn_context_clear(d,1,SVGA3D_CLEAR_COLOR,0,1,0,nullptr,0)==SVGA3_VLKN_SUCCESS;
+    for (uint32_t i=0;i<columns;++i) {
+      const float left=-1+2.0f*i/columns, right=left+2.0f/columns;
+      const float corners[4][3]{{left,-1,0},{right,-1,0},{right,1,0},{left,1,0}};
+      // Alternate where the quad's vertices live, so stale indices would miss it.
+      const uint32_t base=i%2*64, quad[]{base,base+1,base+2,base,base+2,base+3};
+      memcpy(vertices.data()+base*12,corners,sizeof(corners));
+      memcpy(indices.data(),quad,sizeof(quad));
+      if (i==1) countAllocations(d);
+      SVGA3dBox vertexBox=resendAll?all:SVGA3dBox{base*12,0,0,sizeof(corners),1,1};
+      SVGA3dBox indexBox=resendAll?all:SVGA3dBox{0,0,0,sizeof(quad),1,1};
+      ok &= svga3_vlkn_surface_dma_upload(d,2,0,&vertexBox,vertices.data()+vertexBox.x,vertexBox.w)==SVGA3_VLKN_SUCCESS;
+      ok &= svga3_vlkn_surface_dma_upload(d,3,0,&indexBox,indices.data(),indexBox.w)==SVGA3_VLKN_SUCCESS;
+      const float color[]{(i%3)/2.0f,(i%5)/4.0f,1.0f,1.0f};
+      ok &= svga3_vlkn_context_set_shader_const(d,1,0,SVGA3D_SHADERTYPE_PS,SVGA3D_CONST_TYPE_FLOAT,reinterpret_cast<const uint32_t*>(color))==SVGA3_VLKN_SUCCESS;
+      ok &= svga3_vlkn_context_draw(d,1,range.primType,&decl,1,&range,1)==SVGA3_VLKN_SUCCESS;
+    }
+    d->backend->dispatch().vkAllocateMemory=realAllocateMemory;
+    const unsigned allocations=allocationCount;
+    std::vector<uint32_t> pixels(columns*4);
+    ok &= svga3_vlkn_surface_dma_download(d,1,0,nullptr,pixels.data(),columns*4)==SVGA3_VLKN_SUCCESS;
+    unsigned wrong=0;
+    for (uint32_t at=0;at<pixels.size();++at) {
+      const uint32_t i=at%columns, expected[]{255,(i%5)*255/4,(i%3)*255/2};
+      for (unsigned c=0;c<3;++c) wrong += std::abs(int(pixels[at]>>(8*c)&255)-int(expected[c]))>1;
+    }
+    std::vector<uint8_t> read(bytes);
+    ok &= svga3_vlkn_surface_dma_download(d,2,0,&all,read.data(),bytes)==SVGA3_VLKN_SUCCESS && read==vertices;
+    ok &= svga3_vlkn_surface_dma_download(d,3,0,&all,read.data(),bytes)==SVGA3_VLKN_SUCCESS && read==indices;
+    /* Uncached memory is too slow to compare, so a full resend renames there. */
+    const bool mayAllocate=resendAll && !d->backend->hasCachedBufferMemory();
+    if (wrong || (allocations && !mayAllocate))
+      printf("interleaved updates (resend all=%d): %u wrong channels, %u allocations\n",resendAll,wrong,allocations);
+    ok &= !wrong && (!allocations || mayAllocate);
+  }
+  d->contextMgr->clear(); d->surfaceMgr->clear(); d->backend->shutdown();
+  ok &= !d->backend->validationErrors() && !d->backend->validationWarnings();
+  svga3_vlkn_device_destroy(d);
+  printf("small updates between draws: %s\n",ok?"PASS":"FAIL");
+  return ok;
+}
+// Random uploads against a reference copy, with pending GPU use, a small
+// staging buffer and submissions at random points. The CPU's view and the
+// GPU's own copy must both match after every step.
+static bool pending_update_regression(size_t stagingBytes, uint32_t bytes) {
+  using Bounds=svga3_vlkn::VlknSurface::IndexBounds;
+  Svga3VlknConfig cfg{};cfg.enableValidationLayers=true;cfg.stagingBufferSize=stagingBytes;
+  auto *d=svga3_vlkn_device_create(&cfg);if(!d)return false;
+  bool ok=true;
+  SVGA3dSize size{bytes,1,1};
+  for(uint32_t sid:{1u,2u,3u})
+    ok &= svga3_vlkn_surface_define(d,sid,SVGA3D_SURFACE_HINT_VERTEXBUFFER,SVGA3D_BUFFER,&size,1)==SVGA3_VLKN_SUCCESS;
+  uint32_t seed=99;
+  auto next=[&]{seed=seed*1103515245u+12345u;return seed>>8;};
+  std::vector<uint8_t> want(bytes),got(bytes);
+  auto *surface=d->surfaceMgr->getSurface(1);
+  auto upload=[&](uint32_t at,uint32_t count,bool resendAll){
+    SVGA3dBox box{resendAll?0:at,0,0,resendAll?bytes:count,1,1};
+    return svga3_vlkn_surface_dma_upload(d,1,0,&box,want.data()+box.x,box.w)==SVGA3_VLKN_SUCCESS;};
+  // Stands in for a draw: the GPU reads a range, or all of it, as of now.
+  std::vector<uint8_t> drawn;uint32_t drawnAt=0;
+  auto bind=[&](bool ranged){
+    const auto cb=d->backend->getActiveCommandBuffer();const uint64_t serial=d->backend->recordingSerial();
+    const uint32_t count=ranged?1+next()%30000:bytes,at=next()%(bytes-count+1);
+    if(drawn.empty()){
+      const VkBufferCopy region{at,at,count};auto *reader=d->surfaceMgr->getSurface(3);
+      d->backend->dispatch().vkCmdCopyBuffer(cb,surface->buffer(),reader->buffer(),1,&region);
+      d->backend->recordHostReadBarrier(cb,reader->buffer(),at,count);
+      drawnAt=at;drawn.assign(want.begin()+at,want.begin()+at+count);
+    }
+    if(ranged)surface->markBoundRangeForDraw(serial,at,count);else surface->markBoundForDraw(serial);};
+  auto drawView=[&]{
+    if(drawn.empty())return true;
+    const auto *reader=static_cast<const uint8_t*>(d->surfaceMgr->getSurface(3)->bufferMapped());
+    const bool same=d->backend->waitIdle()==SVGA3_VLKN_SUCCESS&&!memcmp(reader+drawnAt,drawn.data(),drawn.size());
+    drawn.clear();return same;};
+  auto cpuView=[&]{
+    SVGA3dBox box{0,0,0,bytes,1,1};
+    return svga3_vlkn_surface_dma_download(d,1,0,&box,got.data(),bytes)==SVGA3_VLKN_SUCCESS&&got==want;};
+  auto gpuView=[&]{
+    const SVGA3dCopyBox box{0,0,0,bytes,1,1,0,0,0};
+    SVGA3dBox whole{0,0,0,bytes,1,1};
+    return d->surfaceMgr->copy(1,2,&box,1)==SVGA3_VLKN_SUCCESS&&
+           svga3_vlkn_surface_dma_download(d,2,0,&whole,got.data(),bytes)==SVGA3_VLKN_SUCCESS&&got==want;};
+  for(auto &b:want)b=uint8_t(next());
+  ok = ok&&upload(0,bytes,true)&&cpuView()&&gpuView();
+
+  // Reading back a pending update must not wait for the GPU.
+  bind(false);
+  const uint64_t completed=d->backend->completedSubmissionSerial();
+  memset(want.data()+5000,0x5a,777);
+  ok = ok&&upload(5000,777,false)&&cpuView()&&d->backend->completedSubmissionSerial()==completed;
+  // An unsynchronized upload still has to follow the pending one it overlaps.
+  surface->setUploadHints(false,true);
+  memset(want.data()+5100,0xa5,100);
+  ok = ok&&upload(5100,100,false);
+  surface->setUploadHints(false,false);
+  ok = ok&&cpuView()&&gpuView();
+  if(!ok)printf("pending update readback failed\n");
+
+  for(int step=0;ok&&step<1500;++step){
+    if(next()%3)bind(next()%2);
+    const uint32_t kind=next()%16;
+    const uint32_t count=1+next()%(kind==0?bytes-1:kind<4?20000:400),at=next()%(bytes-count);
+    for(uint32_t i=0;i<count;++i)want[at+i]=uint8_t(next());
+    if(kind==5)want[(at+bytes/2)%bytes]^=1; // a second, distant edit
+    surface->setUploadHints(false,drawn.empty()&&next()%4==0); // no pending reader, as promised
+    ok &= upload(at,count,kind==5||next()%3==0);
+    surface->setUploadHints(false,false);
+    if(next()%8==0)ok &= d->backend->submitCommandBuffer()==SVGA3_VLKN_SUCCESS;
+    if(next()%4==0)ok &= cpuView();
+    if(next()%4==0){
+      const uint32_t first=next()%(bytes/2-1),n=1+next()%(bytes/2-first);
+      Bounds bounds{};uint32_t low=UINT32_MAX,high=0;
+      for(uint32_t i=0;i<n;++i){uint16_t v;memcpy(&v,&want[(first+i)*2],2);low=std::min<uint32_t>(low,v);high=std::max<uint32_t>(high,v);}
+      ok &= surface->indexBounds(first*2,n,2,false,bounds)==SVGA3_VLKN_SUCCESS&&bounds.minimum==low&&bounds.maximum==high;
+    }
+    if(next()%8==0)ok &= drawView();
+    if(next()%32==0)ok &= gpuView();
+    if(!ok)printf("pending updates diverged at step %d (kind %u, %u+%u)\n",step,kind,at,count);
+  }
+  ok = ok&&drawView()&&d->backend->waitIdle()==SVGA3_VLKN_SUCCESS&&cpuView()&&
+       !memcmp(surface->bufferMapped(),want.data(),bytes);
+  d->surfaceMgr->clear();
+  ok &= d->backend->waitIdle()==SVGA3_VLKN_SUCCESS&&!d->backend->resourceBudgets().surfaceBytes();
+  d->backend->shutdown();
+  ok &= !d->backend->validationErrors()&&!d->backend->validationWarnings();
+  svga3_vlkn_device_destroy(d);
+  printf("pending buffer updates, %zu-byte staging: %s\n",stagingBytes,ok?"PASS":"FAIL");
+  return ok;
+}
 int main() {
+  if (!interleaved_update_regression()) return 1;
+  if (!pending_update_regression(4096, 192 << 10) || !pending_update_regression(4096, 768 << 10) ||
+      !pending_update_regression(4 << 20, 768 << 10)) return 1;
   if (!index_bounds_regression(2) || !index_bounds_regression(4)) return 1;
   if (!gamma_and_relative_regression()) return 1;
   if (!constant_epoch_regression()) return 1;
