@@ -1566,20 +1566,22 @@ static void TestFramebufferCacheLifetime() {
 static void TestBufferRenameBudgetAndFailure() {
     Svga3VlknConfig cfg{}; cfg.forceMockBackend = true;
     auto *dev = svga3_vlkn_device_create(&cfg);
-    SVGA3dSize size{64, 1, 1};
+    constexpr uint32_t bytes = 128 * 1024; // too large to patch in place
+    SVGA3dSize size{bytes, 1, 1};
     TEST_CHECK(svga3_vlkn_surface_define(dev, 77, SVGA3D_SURFACE_HINT_VERTEXBUFFER,
         SVGA3D_BUFFER, &size, 1) == SVGA3_VLKN_SUCCESS, "Define rename regression buffer");
     auto *surf = dev->surfaceMgr->getSurface(77);
     auto &backend = *dev->backend;
     auto &budgets = backend.resourceBudgets();
-    uint32_t oldValue = 0x11223344, newValue = 0x55667788;
-    SVGA3dBox box{0,0,0,4,1,1};
-    TEST_CHECK(surf->dmaUpload(0, &box, &oldValue, 4) == SVGA3_VLKN_SUCCESS, "Initialize rename regression bytes");
+    const uint32_t oldValue = 0x11223344, newValue = 0x55667788;
+    const std::vector<uint32_t> oldBytes(bytes / 4, oldValue), newBytes(bytes / 4, newValue);
+    SVGA3dBox box{0,0,0,bytes,1,1};
+    TEST_CHECK(surf->dmaUpload(0, &box, oldBytes.data(), bytes) == SVGA3_VLKN_SUCCESS, "Initialize rename regression bytes");
     uint64_t originalBudget = budgets.surfaceBytes();
     void *oldMapping = surf->bufferMapped();
     backend.getActiveCommandBuffer();
     surf->markBoundForDraw(backend.recordingSerial());
-    TEST_CHECK(surf->dmaUpload(0, &box, &newValue, 4) == SVGA3_VLKN_SUCCESS, "Rename queued buffer on update");
+    TEST_CHECK(surf->dmaUpload(0, &box, newBytes.data(), bytes) == SVGA3_VLKN_SUCCESS, "Rename queued buffer on update");
     TEST_CHECK(*static_cast<uint32_t*>(oldMapping) == oldValue, "Recorded allocation retains original bytes");
     TEST_CHECK(budgets.surfaceBytes() == originalBudget + surf->bufferSize(), "Budget charges retired duplicate allocation");
     TEST_CHECK(backend.flushCommandBuffer() == SVGA3_VLKN_SUCCESS, "Complete renamed allocation references");
@@ -1588,7 +1590,7 @@ static void TestBufferRenameBudgetAndFailure() {
     backend.getActiveCommandBuffer(); surf->markBoundForDraw(backend.recordingSerial());
     auto savedSubmit = backend.dispatch().vkQueueSubmit;
     backend.dispatch().vkQueueSubmit = failRenameSubmit;
-    TEST_CHECK(surf->dmaUpload(0, &box, &oldValue, 4) == SVGA3_VLKN_ERROR_DEVICE_LOST,
+    TEST_CHECK(surf->dmaUpload(0, &box, oldBytes.data(), bytes) == SVGA3_VLKN_ERROR_DEVICE_LOST,
         "Budget fallback propagates failed submission");
     TEST_CHECK(*static_cast<uint32_t*>(surf->bufferMapped()) == newValue,
         "Failed submission cannot overwrite referenced buffer bytes");

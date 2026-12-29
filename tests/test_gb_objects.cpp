@@ -36,6 +36,14 @@ static Svga3VlknStatus packet(Svga3VlknDevice *d, uint32_t cmd, const T &body, s
     return st;
 }
 
+static PFN_vkAllocateMemory realAllocateMemory;
+static unsigned allocationCount;
+static VkResult VKAPI_CALL countAllocateMemory(VkDevice device, const VkMemoryAllocateInfo *info,
+                                              const VkAllocationCallbacks *callbacks, VkDeviceMemory *memory) {
+    ++allocationCount;
+    return realAllocateMemory(device, info, callbacks, memory);
+}
+
 int main() {
     Svga3VlknConfig cfg{};
     cfg.enableValidationLayers = true;
@@ -322,20 +330,20 @@ int main() {
     d->backend->enablePerformanceCounters(true);
     d->backend->resetPerformanceCounters();
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, draw, sizeof(draw), &badOffset) == SVGA3_VLKN_SUCCESS);
-    const auto pipeline = d->dxContexts.at(4).drawPipelines.back().pipeline;
+    const auto pipeline = d->dxPipelines.entries().back().pipeline;
     CHECK(pipeline != VK_NULL_HANDLE);
     const uint32_t rebind[] = {1203, 16, 4, 1, 18, 0, 1203, 16, 4, 2, 18, 256};
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, rebind, sizeof(rebind), &badOffset) == SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, draw, sizeof(draw), &badOffset) == SVGA3_VLKN_SUCCESS);
-    CHECK(d->dxContexts.at(4).drawPipelines.back().pipeline == pipeline);
+    CHECK(d->dxPipelines.entries().back().pipeline == pipeline);
     const uint32_t alternatePipeline[] = {1160, 4, SVGA3D_PRIMITIVE_TRIANGLEFAN, 1152, 8, 3, 0};
     const uint32_t originalPipeline[] = {1160, 4, SVGA3D_PRIMITIVE_TRIANGLELIST, 1152, 8, 3, 0};
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, alternatePipeline, sizeof(alternatePipeline), &badOffset) ==
           SVGA3_VLKN_SUCCESS);
-    CHECK(d->dxContexts.at(4).drawPipelines.back().pipeline != pipeline);
+    CHECK(d->dxPipelines.entries().back().pipeline != pipeline);
     CHECK(svga3_vlkn_command_buffer_execute(d, 4, originalPipeline, sizeof(originalPipeline), &badOffset) ==
           SVGA3_VLKN_SUCCESS);
-    CHECK(d->dxContexts.at(4).drawPipelines.back().pipeline == pipeline);
+    CHECK(d->dxPipelines.entries().back().pipeline == pipeline);
 
     CHECK(d->backend->performanceCounters()->queueSubmissions == 0);
     CHECK(d->backend->performanceCounters()->dxFramebufferCreations == 1);
@@ -747,6 +755,26 @@ int main() {
           SVGA3_VLKN_SUCCESS);
     CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
     CHECK(host1[8 * 16 + 8] == 0xFF00FFFFu);
+    // Mesa resends a whole buffer to change part of it. Each queued draw must
+    // read the constants it was issued with, without a new allocation each time.
+    const uint32_t scissored[] = {1221, 8, 0, 0, 1197, 32, 9, 0x00000103, 0, 0, 0, 0x00000101, 0x3f800000, 0, 1164, 4, 9};
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, scissored, sizeof(scissored), &badOffset) == SVGA3_VLKN_SUCCESS);
+    realAllocateMemory = d->backend->dispatch().vkAllocateMemory;
+    d->backend->dispatch().vkAllocateMemory = countAllocateMemory;
+    const auto columnColor = [](uint32_t x) { return x % 7 * 40 << 16 | x % 5 * 60 << 8 | x % 3 * 120 | 0xFF000000u; };
+    for (uint32_t x = 0; x < 16; ++x) {
+        const float color[] = {x % 7 * 40 / 255.0f, x % 5 * 60 / 255.0f, x % 3 * 120 / 255.0f, 1};
+        memcpy(page(ppnOf(62)), color, sizeof(color));
+        CHECK(packet(d, 1101, Svga3GbImageBox{{23, 0, 0}, {0, 0, 0, 256 + sizeof(cyan), 1, 1}}) == SVGA3_VLKN_SUCCESS);
+        const uint32_t column[] = {1175, 20, 0, x, 0, x + 1, 16, 1152, 8, 3, 0};
+        CHECK(svga3_vlkn_command_buffer_execute(d, 4, column, sizeof(column), &badOffset) == SVGA3_VLKN_SUCCESS);
+    }
+    d->backend->dispatch().vkAllocateMemory = realAllocateMemory;
+    CHECK(allocationCount == 0 || d->backend->prefersBufferRename(256 + sizeof(cyan)));
+    CHECK(svga3_vlkn_surface_dma_download(d, 18, 0, nullptr, host1.data(), 16 * 4) == SVGA3_VLKN_SUCCESS);
+    for (uint32_t x = 6; x < 10; ++x) CHECK(host1[8 * 16 + x] == columnColor(x));
+    const uint32_t unscissored[] = {1198, 4, 9, 1175, 20, 0, 0, 0, 16, 16};
+    CHECK(svga3_vlkn_command_buffer_execute(d, 4, unscissored, sizeof(unscissored), &badOffset) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1098, Svga3GbSid{23}) == SVGA3_VLKN_SUCCESS);
     CHECK(packet(d, 1094, Svga3GbMobId{23}) == SVGA3_VLKN_SUCCESS);
 

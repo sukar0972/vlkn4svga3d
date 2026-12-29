@@ -316,7 +316,85 @@ Svga3VlknStatus updateScreenTarget(::Svga3VlknDevice *dev, const Svga3GbUpdateSc
     return dev->surfaceMgr->blitSurfaceToScreen(image, rect, 0, rect, nullptr, 0, dev->guestMem.get());
 }
 
+/* Only plain 2D render targets, whose single image one clear or copy can
+ * replace. The rest gain nothing from waiting. */
+bool uploadCanWait(::Svga3VlknDevice *dev, uint32_t sid, const GbSurface &s) {
+    constexpr uint32_t target = SVGA3D_SURFACE_HINT_RENDERTARGET | SVGA3D_SURFACE_HINT_DEPTHSTENCIL;
+    const auto *surface = dev->surfaceMgr->getSurface(sid);
+    return surface && surface->image() && !surface->buffer() && !surface->isScanoutImage() &&
+           !surface->isVolumeImage() && (surface->flags() & target) && s.mipLevels == 1 && s.faces == 1 && s.depth == 1;
+}
+
 } // namespace
+
+bool svga3_gb_allows_pending_uploads(uint32_t cmd) {
+    switch (cmd) {
+    /* These handle the surface or MOB they name. */
+    case SVGA_3D_CMD_DEFINE_GB_MOB: case SVGA_3D_CMD_DEFINE_GB_MOB64:
+    case SVGA_3D_CMD_DEFINE_GB_SURFACE: case SVGA_3D_CMD_DEFINE_GB_SURFACE_V2:
+    case SVGA_3D_CMD_DEFINE_GB_SURFACE_V3: case SVGA_3D_CMD_DEFINE_GB_SURFACE_V4:
+    case SVGA_3D_CMD_DESTROY_GB_SURFACE: case SVGA_3D_CMD_SURFACE_DESTROY:
+    case SVGA_3D_CMD_BIND_GB_SURFACE: case SVGA_3D_CMD_UPDATE_GB_IMAGE:
+    case SVGA_3D_CMD_DX_UPDATE_SUBRESOURCE: case SVGA_3D_CMD_DX_PRED_COPY_REGION:
+    case SVGA_3D_CMD_DX_CLEAR_RENDER_TARGET_VIEW: case SVGA_3D_CMD_DX_CLEAR_DEPTH_STENCIL_VIEW:
+    /* These do nothing here. */
+    case SVGA_3D_CMD_NOP:
+    case SVGA_3D_CMD_INVALIDATE_GB_IMAGE: case SVGA_3D_CMD_INVALIDATE_GB_SURFACE:
+    /* These only change context state or read a surface's description. */
+    case SVGA_3D_CMD_DX_SET_CONSTANT_BUFFER: case SVGA_3D_CMD_DX_SET_SHADER_RESOURCES:
+    case SVGA_3D_CMD_DX_SET_SHADER: case SVGA_3D_CMD_DX_SET_SAMPLERS:
+    case SVGA_3D_CMD_DX_SET_INPUT_LAYOUT: case SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS:
+    case SVGA_3D_CMD_DX_SET_INDEX_BUFFER: case SVGA_3D_CMD_DX_SET_TOPOLOGY:
+    case SVGA_3D_CMD_DX_SET_RENDER_TARGETS: case SVGA_3D_CMD_DX_SET_BLEND_STATE:
+    case SVGA_3D_CMD_DX_SET_DEPTH_STENCIL_STATE: case SVGA_3D_CMD_DX_SET_RASTERIZER_STATE:
+    case SVGA_3D_CMD_DX_SET_VIEWPORTS: case SVGA_3D_CMD_DX_SET_SCISSOR_RECTS:
+    case SVGA_3D_CMD_DX_DEFINE_SHADER_RESOURCE_VIEW: case SVGA_3D_CMD_DX_DESTROY_SHADER_RESOURCE_VIEW:
+    case SVGA_3D_CMD_DX_DEFINE_RENDER_TARGET_VIEW: case SVGA_3D_CMD_DX_DESTROY_RENDER_TARGET_VIEW:
+    case SVGA_3D_CMD_DX_DEFINE_DEPTH_STENCIL_VIEW: case SVGA_3D_CMD_DX_DESTROY_DEPTH_STENCIL_VIEW:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool svga3_gb_upload_pending(const ::Svga3VlknDevice *dev, uint32_t sid) {
+    const auto &pending = dev->pendingUploads;
+    return std::find(pending.begin(), pending.end(), sid) != pending.end();
+}
+
+Svga3VlknStatus svga3_gb_finish_upload_outside(::Svga3VlknDevice *dev, uint32_t sid,
+                                             uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    auto &pending = dev->pendingUploads;
+    const auto it = std::find(pending.begin(), pending.end(), sid);
+    if (it == pending.end()) return SVGA3_VLKN_SUCCESS;
+    pending.erase(it);
+    const auto surface = dev->gbSurfaces.find(sid);
+    if (surface == dev->gbSurfaces.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+    const uint32_t width = surface->second.width, height = surface->second.height;
+    x = std::min(x, width); w = std::min(w, width - x);
+    y = std::min(y, height); h = std::min(h, height - y);
+    const Svga3GbBox bands[] = {{0, 0, 0, width, y, 1}, {0, y + h, 0, width, height - y - h, 1},
+                                {0, y, 0, x, h, 1}, {x + w, y, 0, width - x - w, h, 1}};
+    for (const auto &band : bands) {
+        if (!band.w || !band.h) continue;
+        const auto status = transferImage(dev, sid, 0, 0, &band, SVGA3D_WRITE_HOST_VRAM);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
+    return SVGA3_VLKN_SUCCESS;
+}
+
+Svga3VlknStatus svga3_gb_finish_upload(::Svga3VlknDevice *dev, uint32_t sid) {
+    return svga3_gb_finish_upload_outside(dev, sid, 0, 0, 0, 0);
+}
+
+Svga3VlknStatus svga3_gb_finish_uploads(::Svga3VlknDevice *dev) {
+    Svga3VlknStatus result = SVGA3_VLKN_SUCCESS;
+    while (!dev->pendingUploads.empty()) {
+        const auto status = svga3_gb_finish_upload(dev, dev->pendingUploads.front());
+        if (result == SVGA3_VLKN_SUCCESS) result = status;
+    }
+    return result;
+}
 
 Svga3VlknStatus svga3_gb_detach_scanout(::Svga3VlknDevice *dev)
 {
@@ -342,6 +420,8 @@ void svga3_gb_forget_context(::Svga3VlknDevice *dev, uint32_t cid) {
 void svga3_gb_forget_surface(::Svga3VlknDevice *dev, uint32_t sid) {
     if (!dev) return;
     dev->gbSurfaces.erase(sid);
+    auto &pending = dev->pendingUploads;
+    pending.erase(std::remove(pending.begin(), pending.end(), sid), pending.end());
     svga3_dx_forget_surface(dev, sid);
     for (auto &[stid, t] : dev->screenTargets)
         if (t.bound && t.sid == sid) t.bound = false;
@@ -374,7 +454,7 @@ Svga3VlknStatus svga3_gb_prepare_shader(::Svga3VlknDevice *dev, uint32_t cid, ui
 }
 
 Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const uint8_t *payload,
-                                size_t payloadSize, size_t *bytesRead, bool deferPresent) {
+                                size_t payloadSize, size_t *bytesRead, bool commandBuffer) {
     if (!svga3_gb_is_command(cmd)) return SVGA3_VLKN_ERROR_UNSUPPORTED_COMMAND;
     if (!dev || !bytesRead || (!payload && payloadSize) || !dev->guestMem || !dev->surfaceMgr || !dev->contextMgr)
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
@@ -400,19 +480,36 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
 
     case SVGA_3D_CMD_DEFINE_GB_MOB: {
         READ(Svga3GbDefineMob, c);
+        if (mem.hasMob(c.mobid)) {   /* a pending upload may still need the old pages */
+            const auto status = svga3_gb_finish_uploads(dev);
+            if (status != SVGA3_VLKN_SUCCESS) return status;
+        }
         const auto status = svga3_dx_drain_mob_queries(dev, c.mobid);
         if (status != SVGA3_VLKN_SUCCESS) return status;
         return mem.defineMob(c.mobid, c.ptDepth, c.base, c.sizeInBytes);
     }
     case SVGA_3D_CMD_DEFINE_GB_MOB64: {
         READ(Svga3GbDefineMob64, c);
+        if (mem.hasMob(c.mobid)) {
+            const auto status = svga3_gb_finish_uploads(dev);
+            if (status != SVGA3_VLKN_SUCCESS) return status;
+        }
         const auto status = svga3_dx_drain_mob_queries(dev, c.mobid);
         if (status != SVGA3_VLKN_SUCCESS) return status;
         return mem.defineMob(c.mobid, c.ptDepth, c.base, c.sizeInBytes);
     }
     case SVGA_3D_CMD_DESTROY_GB_MOB: {
         READ(Svga3GbMobId, c);
-        if (dev->backend) dev->backend->waitIdle();   /* pending transfers may still read it */
+        /* The guest reuses the pages at once, so nothing may touch them after
+         * this. No GPU wait is needed for that: the GPU never sees MOB pages.
+         * Every user copies them with readGuest/writeGuest on the CPU before
+         * its own command returns: surface uploads (through host staging) and
+         * readbacks (which wait for their copy), shader code, COTables, saved
+         * contexts, and query results (which wait for the draws). Stream
+         * output and presents write host buffers and the framebuffer. Uploads
+         * still pending from a bind were finished before this command. Code
+         * that defers a MOB access past its command must complete it here. */
+        if (dev->backend) dev->backend->reclaimRetired();
         /* On failure the loop below unbinds the queries, so nothing is written later. */
         svga3_dx_drain_mob_queries(dev, c.mobid);
         for (auto &[sid, s] : dev->gbSurfaces)
@@ -472,13 +569,24 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
         READ(Svga3GbBindSurface, c);
         auto it = dev->gbSurfaces.find(c.sid);
         if (it == dev->gbSurfaces.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
-        if (c.mobid == SVGA3D_MOBID_INVALID) { it->second.mobid = c.mobid; return SVGA3_VLKN_SUCCESS; }
+        if (c.mobid == SVGA3D_MOBID_INVALID) {
+            const auto status = svga3_gb_finish_upload(dev, c.sid);
+            it->second.mobid = c.mobid;
+            return status;
+        }
         if (!mem.hasMob(c.mobid)) return SVGA3_VLKN_ERROR_NOT_FOUND;
         if (mem.mobSize(c.mobid) < backingBytes(it->second) || !mem.mobReadable(c.mobid, backingBytes(it->second)))
             return SVGA3_VLKN_ERROR_INVALID_PARAM;   /* checked first: a failed bind changes nothing */
         /* Binding adopts the MOB's contents: Mesa writes a fresh backing
          * store through a CPU map and rebinds instead of sending updates.
-         * Commit the binding only once the upload succeeded. */
+         * Command buffers are run whole before their fence, so there the
+         * upload can wait to see whether anything needs it. */
+        if (commandBuffer && uploadCanWait(dev, c.sid, it->second)) {
+            it->second.mobid = c.mobid;
+            if (!svga3_gb_upload_pending(dev, c.sid)) dev->pendingUploads.push_back(c.sid);
+            return SVGA3_VLKN_SUCCESS;
+        }
+        /* Commit the binding only once the upload succeeded. */
         Svga3VlknStatus st = transferSurface(dev, c.sid, SVGA3D_WRITE_HOST_VRAM, &c.mobid);
         if (st == SVGA3_VLKN_SUCCESS) dev->gbSurfaces[c.sid].mobid = c.mobid;
         return st;
@@ -509,6 +617,11 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
     }
     case SVGA_3D_CMD_UPDATE_GB_IMAGE: {
         READ(Svga3GbImageBox, c);
+        if (svga3_gb_upload_pending(dev, c.image.sid)) {
+            const auto status = svga3_gb_finish_upload(dev, c.image.sid);
+            /* That loaded the only image, this box included. */
+            if (status != SVGA3_VLKN_SUCCESS || (!c.image.face && !c.image.mipmap)) return status;
+        }
         return transferImage(dev, c.image.sid, c.image.face, c.image.mipmap, &c.box, SVGA3D_WRITE_HOST_VRAM);
     }
     case SVGA_3D_CMD_UPDATE_GB_SURFACE: {
@@ -739,7 +852,7 @@ Svga3VlknStatus svga3_gb_dispatch(::Svga3VlknDevice *dev, uint32_t cmd, const ui
     }
     case SVGA_3D_CMD_UPDATE_GB_SCREENTARGET: {
         READ(Svga3GbUpdateScreenTarget, c);
-        return updateScreenTarget(dev, c, deferPresent);
+        return updateScreenTarget(dev, c, commandBuffer);
     }
     default:
         /* Recognised but unused by VGPU9 guests (GART, screen DMA, MOB fences). */

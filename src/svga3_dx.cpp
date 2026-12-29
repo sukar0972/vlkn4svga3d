@@ -36,6 +36,8 @@ static Svga3VlknStatus copyBuffer(::Svga3VlknDevice *dev, const SVGA3dCmdDXBuffe
 
 static Svga3VlknStatus copyRegion(::Svga3VlknDevice *dev, const SVGA3dCmdDXPredCopyRegion &copy)
 {
+    auto pending = svga3_gb_finish_upload(dev, copy.srcSid);
+    if (pending != SVGA3_VLKN_SUCCESS) return pending;
     const auto *src = dev->surfaceMgr->getSurface(copy.srcSid);
     const auto *dst = dev->surfaceMgr->getSurface(copy.dstSid);
     if (!src || !dst) return SVGA3_VLKN_ERROR_NOT_FOUND;
@@ -50,11 +52,19 @@ static Svga3VlknStatus copyRegion(::Svga3VlknDevice *dev, const SVGA3dCmdDXPredC
     if (!src->image() || !dst->image() || !box.w || !box.h || !box.d)
         return SVGA3_VLKN_ERROR_INVALID_PARAM;
 
+    // A color copy replaces every texel in its box. A depth copy may not:
+    // stencil is copied only when both surfaces have it.
+    if (dst->isDepthStencil()) {
+        pending = svga3_gb_finish_upload(dev, copy.dstSid);
+        if (pending != SVGA3_VLKN_SUCCESS) return pending;
+    }
     const uint32_t srcLevels = src->mipLevels();
     const uint32_t dstLevels = dst->mipLevels();
-    return dev->surfaceMgr->copy(copy.srcSid, copy.dstSid, &box, 1,
+    const auto status = dev->surfaceMgr->copy(copy.srcSid, copy.dstSid, &box, 1,
                                  copy.srcSubresource % srcLevels, copy.srcSubresource / srcLevels,
                                  copy.dstSubresource % dstLevels, copy.dstSubresource / dstLevels, true);
+    if (status != SVGA3_VLKN_SUCCESS) return status;
+    return svga3_gb_finish_upload_outside(dev, copy.dstSid, box.x, box.y, box.w, box.h);
 }
 
 static Svga3VlknStatus copyResource(::Svga3VlknDevice *dev, uint32_t dstSid, uint32_t srcSid)
@@ -451,7 +461,8 @@ static Svga3VlknStatus renderTargetCommand(::Svga3VlknDevice *dev, DxContext &co
         const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, target.mip, 1,
                                             target.firstLayer, target.layerCount};
         dev->backend->dispatch().vkCmdClearColorImage(cb, surface->image(), layout, &color, 1, &range);
-        return SVGA3_VLKN_SUCCESS;
+        // Only surfaces with a single image have pending uploads.
+        return svga3_gb_finish_upload_outside(dev, target.sid, 0, 0, surface->width(), surface->height());
     }
 
     default:
@@ -527,6 +538,11 @@ static Svga3VlknStatus depthViewCommand(::Svga3VlknDevice *dev, DxContext &conte
             return SVGA3_VLKN_ERROR_INVALID_PARAM;
         aspects |= VK_IMAGE_ASPECT_STENCIL_BIT;
     }
+    const uint32_t sid = view->second.target.sid;
+    if (aspects != surface->nativeAspectMask()) {   // the clear keeps the other aspect
+        const auto status = svga3_gb_finish_upload(dev, sid);
+        if (status != SVGA3_VLKN_SUCCESS) return status;
+    }
 
     dev->contextMgr->endAllRenderPasses();
     const auto cb = dev->backend->getActiveCommandBuffer();
@@ -537,7 +553,7 @@ static Svga3VlknStatus depthViewCommand(::Svga3VlknDevice *dev, DxContext &conte
     const VkImageSubresourceRange range{aspects, target.mip, 1, target.firstLayer, target.layerCount};
     const VkClearDepthStencilValue value{clear.depth, uint32_t(clear.stencil) & 255};
     dev->backend->dispatch().vkCmdClearDepthStencilImage(cb, surface->image(), layout, &value, 1, &range);
-    return SVGA3_VLKN_SUCCESS;
+    return svga3_gb_finish_upload_outside(dev, sid, 0, 0, surface->width(), surface->height());
 }
 
 static Svga3VlknStatus shaderResourceCommand(::Svga3VlknDevice *dev, DxContext &context,
@@ -1055,6 +1071,7 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
         const auto shader = context.shaders.find(bind[1]);
         if (shader == context.shaders.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
         if (bind[2] == SVGA3D_INVALID_ID) {
+            dev->dxPipelines.releaseShader(*dev->backend, context, shader->second.generation);
             shader->second.code = {};
             shader->second.words.clear();
             shader->second.geometry = {};
@@ -1101,6 +1118,7 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
         }
         status = compileDxShader(words.data(), words.size(), shader->second.type, shader->second.code);
         if (status == SVGA3_VLKN_SUCCESS) {
+            dev->dxPipelines.releaseShader(*dev->backend, context, shader->second.generation);
             shader->second.words = std::move(words);
             shader->second.geometry = geometry;
             shader->second.generation = ++context.shaderGeneration;
@@ -1117,7 +1135,10 @@ static Svga3VlknStatus shaderCommand(::Svga3VlknDevice *dev, DxContext &context,
     memcpy(fields, data, size);
     const uint32_t id = fields[0];
     if (cmd == SVGA_3D_CMD_DX_DESTROY_SHADER) {
-        if (!context.shaders.erase(id)) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        const auto shader = context.shaders.find(id);
+        if (shader == context.shaders.end()) return SVGA3_VLKN_ERROR_NOT_FOUND;
+        dev->dxPipelines.releaseShader(*dev->backend, context, shader->second.generation);
+        context.shaders.erase(shader);
         for (auto &active : context.activeShaders) {
             if (active == id) active = SVGA3D_INVALID_ID;
         }
@@ -1485,6 +1506,7 @@ static Svga3VlknStatus shaderCotableTransfer(::Svga3VlknDevice *dev, DxContext &
             if (status != SVGA3_VLKN_SUCCESS) return status;
         }
     }
+    dev->dxPipelines.release(*dev->backend, context);
     context.shaders.swap(restored.shaders);
     context.shaderGeneration = restored.shaderGeneration;
     for (auto &shader : context.activeShaders) {
@@ -1868,6 +1890,7 @@ static Svga3VlknStatus bindCotable(::Svga3VlknDevice *dev, uint32_t cmd, const u
         break;
     }
     case 10:
+        dev->dxPipelines.release(*dev->backend, context);
         context.shaders.clear();
         context.activeShaders.fill(SVGA3D_INVALID_ID);
         break;
